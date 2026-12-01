@@ -276,17 +276,22 @@ function office_history(string $agentId, int $limit = 120): array
 }
 
 /** Messages a tenant may send from the office per minute (each one is a real model call). */
-const OFFICE_MESSAGES_PER_MINUTE = 20;
+const OFFICE_MESSAGES_PER_MINUTE = 30;
 
 /**
  * Sends a message typed in the office to one of the tenant's agents and returns its real reply.
  * The exchange also lands in the agent's own transcript, so the office shows it like any other turn.
  */
-function office_message(array $agent, string $text): array
+function office_message(array $agent, string $text, string $session = 'office'): array
 {
     $text = trim($text);
-    if ($text === '' || mb_strlen($text) > 2000) {
-        api_fail(422, 'Write a message (up to 2000 characters).');
+    // Meetings relay what the other agents said, so their messages may be longer than a typed one.
+    $max = $session === 'office' ? 2000 : 8000;
+    if ($text === '' || mb_strlen($text) > $max) {
+        api_fail(422, "Write a message (up to $max characters).");
+    }
+    if (!preg_match('/^(office|meet-[a-z0-9]{4,30})$/', $session)) {
+        api_fail(422, 'Invalid conversation');
     }
     if (str_starts_with($text, '/')) {
         api_fail(422, 'Messages starting with "/" are runtime commands and are not sent to agents.');
@@ -303,7 +308,7 @@ function office_message(array $agent, string $text): array
     }
     event($agent['tenant_id'], $agent['id'], 'office_message', 'requested');
     try {
-        $reply = broker('POST', "/agents/{$agent['id']}/message", ['text' => $text], [], 170)['reply'] ?? '';
+        $reply = broker('POST', "/agents/{$agent['id']}/message", ['text' => $text, 'session' => $session], [], 170)['reply'] ?? '';
     } catch (StepError $e) {
         event($agent['tenant_id'], $agent['id'], 'office_message', 'failed', $e->getMessage());
         api_fail($e->getCode() === 409 ? 409 : 502, $e->getCode() === 409 ? "{$agent['name']} is not running." : "{$agent['name']} could not answer right now.");

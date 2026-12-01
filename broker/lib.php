@@ -760,14 +760,17 @@ const AGENT_MESSAGE_TIMEOUT = 120;
 /**
  * Sends one message to a running agent from the 3D office and returns its real reply.
  * It uses the runtime's own one-shot command inside the container, in a dedicated "office"
- * session (separate from Telegram chats), so the agent answers with its own instructions,
+ * session ("office", or one per meeting; separate from Telegram chats), so the agent answers with its own instructions,
  * model and (absence of) tools. The text is passed as a single argument: no shell involved.
  */
-function message_agent(string $container, string $runtime, string $text, string $user, ?callable $transport = null): string
+function message_agent(string $container, string $runtime, string $text, string $user, ?callable $transport = null, string $session = 'office'): string
 {
+    if (!preg_match('/^[a-z0-9-]{1,40}$/', $session)) {
+        throw new RuntimeException('invalid session');
+    }
     $cmd = match ($runtime) {
-        'openclaw' => ['openclaw', 'agent', '--session-key', 'office', '--json', '--timeout', (string)AGENT_MESSAGE_TIMEOUT, '--message=' . $text],
-        'hermes' => ['hermes', 'chat', '-Q', '--continue', 'office', '--create-if-missing', '--query=' . $text],
+        'openclaw' => ['openclaw', 'agent', '--session-key', $session, '--json', '--timeout', (string)AGENT_MESSAGE_TIMEOUT, '--message=' . $text],
+        'hermes' => ['hermes', 'chat', '-Q', '--continue', $session, '--create-if-missing', '--query=' . $text],
         default => throw new RuntimeException("unknown runtime $runtime"),
     };
     $out = exec_stdout($container, $cmd, $user, true, $transport, AGENT_MESSAGE_TIMEOUT + 30);

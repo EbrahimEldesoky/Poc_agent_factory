@@ -116,10 +116,14 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .cmd { display: flex; gap: 6px; background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); padding: 6px; }
 .cmd input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; padding: 8px 10px; outline: none; }
 .chatlog, .tips { background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); padding: 10px 12px; position: relative; }
-.chatlog ol { list-style: none; margin: 0; padding: 0 22px 0 0; max-height: 180px; overflow: auto; display: grid; gap: 5px; font-size: 13px; }
+.chatlog ol { list-style: none; margin: 0; padding: 0 22px 0 0; max-height: 260px; overflow: auto; display: grid; gap: 5px; font-size: 13px; }
 .chatlog li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .chatlog .you { display: inline-block; background: #eef1f8; border-radius: 6px; padding: 0 6px; font-weight: 600; margin-right: 4px; }
 .chatlog li.err, .chatlog .err { color: var(--red); }
+.chatlog li.meeting { background: #f1f0fb; border-radius: 8px; padding: 6px 8px; }
+.chatlog li.solution { background: #e8f7ee; border-radius: 8px; padding: 8px 10px; }
+.chatlog li.muted { color: var(--muted); }
+.tbtn.mini { padding: 1px 8px; font-size: 12px; margin-left: 6px; }
 .chatlog-close { position: absolute; top: 6px; right: 6px; border: 0; background: none; cursor: pointer; color: var(--muted); }
 .tips { font-size: 13px; }
 .tips ul { margin: 4px 0 8px; padding-left: 18px; color: var(--muted); }

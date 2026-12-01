@@ -277,8 +277,11 @@ if ($route('GET', '/agents/([0-9a-f-]+)/activity')) {
 if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
     $id = agent_id($m[1]);
     [$cname] = names($id);
-    $text = body()['text'] ?? null;
-    if (!is_string($text) || trim($text) === '' || mb_strlen($text) > 2000 || str_starts_with(ltrim($text), '/')) {
+    $b = body();
+    $text = $b['text'] ?? null;
+    $session = $b['session'] ?? 'office';
+    if (!is_string($text) || trim($text) === '' || mb_strlen($text) > 8000 || str_starts_with(ltrim($text), '/')
+        || !is_string($session) || !preg_match('/^[a-z0-9-]{1,40}$/', $session)) {
         fail(422, 'Invalid message');
     }
     $c = container($cname);
@@ -286,7 +289,7 @@ if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
         fail(409, 'Agent is not running');
     }
     try {
-        $reply = message_agent($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', trim($text), $c['Config']['User'] ?: '1000:1000');
+        $reply = message_agent($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', trim($text), $c['Config']['User'] ?: '1000:1000', null, $session);
     } catch (RuntimeException $e) {
         logline("office message to agent $id failed");
         fail(502, 'The agent could not answer right now.');

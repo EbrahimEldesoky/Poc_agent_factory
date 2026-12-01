@@ -147,6 +147,7 @@ interface Seat {
   idleVariant: Pose;
   idleVariantUntil: number;
   say: {text: string; kind: 'wait' | 'agent' | 'error'; until: number} | null;
+  inMeeting: boolean;        // taking part in a discussion between agents (stays at the table to think)
 }
 const seats = new Map<string, Seat>();
 let agents: OfficeAgent[] = [];
@@ -206,6 +207,7 @@ function rebuild(list: OfficeAgent[]): void {
       agent: a, index: i, color, desk, ch, label, bubble, ring, screenSig: '',
       place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
       nextAmbient: now + 60 + Math.random() * 180, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
+      inMeeting: false,
     };
     seats.set(a.id, seat);
     renderLabel(seat);
@@ -264,7 +266,10 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
   if (s.asleep) return {pose: 'sleep', seated: isSeated(s)};
   if (s.place === 'coffee') return {pose: 'drink', seated: false};
   if (s.place === 'sofa') return {pose: 'lean', seated: true};
-  if (s.place === 'meeting') return s.spot?.seated ? {pose: 'listen', seated: true} : {pose: 'stand', seated: false};
+  if (s.place === 'meeting') {
+    const thinking = BUSY.includes(s.agent.status);
+    return s.spot?.seated ? {pose: thinking ? 'think' : 'listen', seated: true} : {pose: 'stand', seated: false};
+  }
   switch (s.agent.status) {
     case 'working':
     case 'searching':
@@ -296,7 +301,8 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   if (busy) {
     s.asleep = false;
     if (s.gesture === 'dance' || s.gesture === 'stretch') s.gesture = null;
-    if (s.place !== 'desk') sendTo(s, 'desk', false);
+    // In a discussion the agent thinks at the meeting table; otherwise it goes back to its desk.
+    if (s.place !== 'desk' && !s.inMeeting) sendTo(s, 'desk', false);
   }
   // A gesture asked while walking is kept for the arrival.
   if (s.gesture && s.path.length) s.gestureUntil += dt;
@@ -871,6 +877,12 @@ const RX = {
   stretch: /\b(etire toi|etirez vous|stretch)\b/,
 };
 
+const DISCUSS = /\b(parle|parlez|parler|discute|discutez|discuter|discussion|talk|discuss|debat|debattez|debattre|reflechissez|brainstorm|brainstormez|mettez vous d accord|trouvez une solution|trouve une solution|cherchez une solution|travaillez ensemble|collaborez|echangez|work it out|figure out)\b/;
+/** "Alex, parle avec Sam et trouvez une solution…": a real discussion between the named agents. */
+function isDiscussion(text: string, who: Seat[]): boolean {
+  return who.length >= 2 && DISCUSS.test(norm(text));
+}
+
 function parseOrder(text: string): Order | null {
   const t = norm(text);
   if (/\?\s*$/.test(text)) return null; // a question is a conversation, not an order
@@ -893,7 +905,12 @@ function parseOrder(text: string): Order | null {
 function addressees(text: string): Seat[] {
   const t = norm(text);
   if (RX.everyone.test(t)) return [...seats.values()];
-  const named = [...seats.values()].filter((s) => new RegExp(`(^|[^a-z0-9])${norm(s.agent.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(t));
+  // In the order they are named: the first one named leads (opens a meeting and writes its solution).
+  const named = [...seats.values()]
+    .map((s) => ({s, at: t.search(new RegExp(`(^|[^a-z0-9])${norm(s.agent.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`))}))
+    .filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.s);
   if (named.length) return named;
   if (selected && seats.has(selected)) return [seats.get(selected) as Seat];
   return seats.size === 1 ? [...seats.values()] : [];
@@ -908,6 +925,10 @@ function stripNames(text: string, who: Seat[]): string {
   }
   return out || text.trim();
 }
+
+/** Escaped text with **bold** rendered (the models often answer in Markdown). */
+const rich = (t: string) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+const plain = (t: string) => t.replace(/\*\*(.+?)\*\*/g, '$1');
 
 const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee corner', meeting: 'the meeting table', sofa: 'the sofa'};
 function logLine(html: string, cls = ''): void {
@@ -964,7 +985,7 @@ async function talkTo(s: Seat, text: string): Promise<void> {
   try {
     const r = await post<{reply: string}>(`/agents/${s.agent.id}/message`, {text});
     s.say = {text: r.reply, kind: 'agent', until: performance.now() / 1000 + Math.min(25, 8 + r.reply.length / 25)};
-    logLine(`<b style="color:${s.color}">${esc(s.agent.name)}</b> ${esc(r.reply)}`, 'agent');
+    logLine(`<b style="color:${s.color}">${esc(s.agent.name)}</b> ${rich(r.reply)}`, 'agent');
   } catch (e) {
     s.say = {text: (e as Error).message, kind: 'error', until: performance.now() / 1000 + 8};
     logLine(`<b>${esc(s.agent.name)}</b> <span class="err">${esc((e as Error).message)}</span>`, 'err');
@@ -975,9 +996,121 @@ async function talkTo(s: Seat, text: string): Promise<void> {
 function renderBubble(s: Seat): void {
   if (!s.say) return;
   s.bubble.className = `say ${s.say.kind}`;
-  s.bubble.innerHTML = s.say.kind === 'wait' ? '<span class="think"><i></i><i></i><i></i></span>' : esc(clip(s.say.text, 180));
+  s.bubble.innerHTML = s.say.kind === 'wait' ? '<span class="think"><i></i><i></i><i></i></span>' : esc(clip(plain(s.say.text), 180));
   s.bubble.title = s.say.text;
 }
+
+// ---------------------------------------------------------------- discussions between agents
+// The platform relays what each agent says to the others. Every line is produced by the speaking
+// agent's own model, in a session dedicated to this meeting (separate from Telegram and office chat).
+const MEETING_ROUNDS = 3;
+let meeting: {id: string; seats: Seat[]; stopped: boolean} | null = null;
+
+const agrees = (t: string) => /^\W*(accord|agreed|d accord)\b/.test(norm(t));
+const who = (s: Seat) => `${s.agent.name} (${s.agent.job})`;
+
+async function runDiscussion(seatsIn: Seat[], instruction: string): Promise<void> {
+  if (meeting) {
+    logLine('A meeting is already running. Stop it first.', 'err');
+    return;
+  }
+  const team = seatsIn.slice(0, 4);
+  const off = team.filter((s) => !['active', 'unhealthy'].includes(s.agent.state));
+  if (off.length) {
+    logLine(`${off.map((s) => esc(s.agent.name)).join(', ')} ${off.length > 1 ? 'are' : 'is'} not running: switch ${off.length > 1 ? 'them' : 'it'} on first.`, 'err');
+    return;
+  }
+  const m = {id: 'meet-' + Date.now().toString(36), seats: team, stopped: false};
+  meeting = m;
+  for (const s of team) {
+    s.inMeeting = true;
+    s.asleep = false;
+    sendTo(s, 'meeting', true);
+  }
+  if (!selected) {
+    // Aim below the table so it sits in the upper half, above the conversation log.
+    const c = new THREE.Vector3(layout.meeting.x, 0, layout.meeting.z);
+    flyTo(c.clone().add(new THREE.Vector3(2.4, 5.4, 6.4)), c.clone().add(new THREE.Vector3(0.2, -0.4, 1.4)), 1200);
+  }
+  logLine(`🗣 <b>Meeting</b> ${team.map((s) => `<b style="color:${s.color}">${esc(s.agent.name)}</b>`).join(', ')} — “${esc(instruction)}”
+    <button class="tbtn mini" id="meeting-stop">Stop</button>`, 'meeting');
+  const said: {name: string; text: string}[] = [];
+  const heard = new Map<Seat, number>(); // how much of the transcript each agent has already seen
+  const lastWords = new Map<Seat, string>();
+  const transcript = (from: number) => said.slice(from).map((l) => `${l.name} : ${l.text}`).join('\n\n');
+  try {
+    for (let round = 1; round <= MEETING_ROUNDS && !m.stopped; round++) {
+      for (const s of team) {
+        if (m.stopped) break;
+        const others = team.filter((x) => x !== s).map(who).join(', ');
+        const seen = heard.get(s);
+        const prompt = seen === undefined
+          ? `Réunion d'équipe dans le bureau Agent Factory. Tu es ${s.agent.name}. Participants : ${others}.\n`
+            + `Consigne de l'utilisateur : « ${instruction} »\n`
+            + 'Vous devez discuter ensemble et trouver une solution concrète.\n'
+            + (said.length ? `Ce qui a déjà été dit :\n${transcript(0)}\n\n` : 'Tu ouvres la discussion.\n')
+            + 'Réponds maintenant à tes collègues en 2 à 4 phrases, de façon concrète, dans la langue de la consigne.'
+          : `Suite de la réunion. Depuis ta dernière intervention :\n${transcript(seen)}\n\n`
+            + 'Réagis en 2 à 4 phrases : construis sur leurs idées ou dis ce qui coince. '
+            + 'Si vous êtes tous d\'accord sur une solution, commence ta réponse par « ACCORD : ».';
+        const reply = await speak(s, prompt, m.id);
+        if (reply === null) {
+          m.stopped = true;
+          break;
+        }
+        said.push({name: s.agent.name, text: reply});
+        heard.set(s, said.length);
+        lastWords.set(s, reply);
+      }
+      if (round >= 2 && team.every((s) => agrees(lastWords.get(s) ?? ''))) break;
+    }
+    if (!m.stopped) {
+      const lead = team[0];
+      const summary = await speak(lead, `Fin de la réunion. Voici les derniers échanges :\n${transcript(heard.get(lead) ?? 0)}\n\n`
+        + 'Rédige la solution retenue par l\'équipe en 3 à 6 points concrets, sans introduction, dans la langue de la consigne.', m.id, true);
+      if (summary !== null) {
+        logLine(`✅ <b>Solution</b> <span class="muted">(written by ${esc(lead.agent.name)})</span>\n${rich(summary)}`, 'solution');
+      }
+    } else {
+      logLine('Meeting stopped.', 'muted');
+    }
+  } finally {
+    meeting = null;
+    $('#meeting-stop')?.remove();
+    // Back to their desks a little later (visual).
+    setTimeout(() => {
+      for (const s of team) {
+        s.inMeeting = false;
+        if (s.place === 'meeting') sendTo(s, 'desk', false);
+      }
+    }, 8000);
+  }
+}
+
+/** One turn: the agent's real model answers; shown in its bubble and in the log. null = failed. */
+async function speak(s: Seat, prompt: string, session: string, isSummary = false): Promise<string | null> {
+  s.say = {text: '…', kind: 'wait', until: Infinity};
+  renderBubble(s);
+  try {
+    const r = await post<{reply: string}>(`/agents/${s.agent.id}/message`, {text: prompt, session});
+    s.say = {text: r.reply, kind: 'agent', until: performance.now() / 1000 + Math.min(30, 10 + r.reply.length / 22)};
+    renderBubble(s);
+    if (!isSummary) logLine(`<b style="color:${s.color}">${esc(s.agent.name)}</b> ${rich(r.reply)}`, 'agent');
+    return r.reply;
+  } catch (e) {
+    s.say = {text: (e as Error).message, kind: 'error', until: performance.now() / 1000 + 8};
+    renderBubble(s);
+    logLine(`<b>${esc(s.agent.name)}</b> <span class="err">${esc((e as Error).message)}</span>`, 'err');
+    return null;
+  }
+}
+
+$('#chatlog').addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).id === 'meeting-stop' && meeting) {
+    meeting.stopped = true;
+    logLine('Stopping after the current turn…', 'muted');
+  }
+});
 
 let csrf = '';
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -999,6 +1132,10 @@ $('#cmd').addEventListener('submit', (e) => {
   logLine(`<span class="you">You</span> ${esc(text)}`, 'you');
   if (!who.length) {
     logLine('Who is it for? Start with an agent\'s name (“Alex, …”), say “everyone”, or click an agent first.', 'err');
+    return;
+  }
+  if (isDiscussion(text, who)) {
+    void runDiscussion(who, text);
     return;
   }
   const order = parseOrder(text);

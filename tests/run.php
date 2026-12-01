@@ -856,6 +856,10 @@ test('office messages: refused when empty, a runtime command, agent off, or too 
     $agent = ['id' => 'a1', 'tenant_id' => 't1', 'name' => 'Alex', 'state' => 'active'];
     assert_throws(HttpError::class, fn() => office_message($agent, '   '), 422);
     assert_throws(HttpError::class, fn() => office_message($agent, '/model gpt'), 422);
+    // Meetings get their own session; anything else is refused before reaching the agent.
+    assert_throws(HttpError::class, fn() => office_message($agent, 'hi', 'telegram'), 422);
+    assert_throws(HttpError::class, fn() => office_message($agent, 'hi', 'meet-../../x'), 422);
+    assert_throws(HttpError::class, fn() => office_message($agent, str_repeat('a', 2001)), 422);
     assert_throws(HttpError::class, fn() => office_message(['state' => 'inactive'] + $agent, 'hi'), 409);
     $recent = OFFICE_MESSAGES_PER_MINUTE;
     assert_throws(HttpError::class, fn() => office_message($agent, 'hi'), 429);
