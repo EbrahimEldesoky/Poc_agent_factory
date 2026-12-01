@@ -7,6 +7,7 @@ require_once __DIR__ . '/../api/src/db.php';
 require_once __DIR__ . '/../api/src/agentfather.php';
 require_once __DIR__ . '/../api/src/jobs.php';
 require_once __DIR__ . '/../api/src/security.php';
+require_once __DIR__ . '/../api/src/office.php';
 require_once __DIR__ . '/../broker/lib.php';
 
 $passed = 0;
@@ -767,6 +768,56 @@ test('a failed delete switches the agent off and only Delete can retry it', func
     assert_true(str_starts_with($set[2], 'Delete failed:'));
     assert_throws(HttpError::class, fn() => switch_job_type('delete_failed', false), 409);
     assert_throws(HttpError::class, fn() => switch_job_type('delete_failed', true), 409);
+});
+
+test('office status comes only from the platform state and real events', function () {
+    $now = 1_800_000_000;
+    $ev = fn(string $kind, int $age, array $meta = []) => ['kind' => $kind, 'ts' => $now - $age, 'meta' => $meta];
+    // Platform state wins: a switched-off or failing agent never looks busy.
+    assert_eq('paused', office_status('inactive', $ev('task.started', 1), true, $now)['status']);
+    assert_eq('unavailable', office_status('unhealthy', $ev('agent.thinking', 1), true, $now)['status']);
+    assert_eq('failed', office_status('delete_failed', null, false, $now)['status']);
+    // No live feed: say so instead of guessing.
+    assert_eq('unavailable', office_status('active', $ev('agent.thinking', 1), false, $now)['status']);
+    // Live, real events.
+    assert_eq('waiting', office_status('active', null, true, $now)['status']);
+    assert_eq('thinking', office_status('active', $ev('task.started', 3), true, $now)['status']);
+    assert_eq('thinking', office_status('active', $ev('agent.thinking', 3, ['reasoning' => true]), true, $now)['status']);
+    assert_eq('working', office_status('active', $ev('agent.action_started', 2, ['tool' => 'read_file']), true, $now)['status']);
+    assert_eq('searching', office_status('active', $ev('agent.action_started', 2, ['tool' => 'web_search']), true, $now)['status']);
+    assert_eq('completed', office_status('active', $ev('agent.completed', 5), true, $now)['status']);
+    assert_eq('waiting', office_status('active', $ev('agent.completed', OFFICE_COMPLETED_HOLD + 1), true, $now)['status']);
+    assert_eq('failed', office_status('active', $ev('agent.failed', 5), true, $now)['status']);
+    // A turn that never finished does not stay "thinking" forever.
+    assert_eq('waiting', office_status('active', $ev('task.started', OFFICE_TURN_TIMEOUT + 1), true, $now)['status']);
+});
+
+test('office search details come from the tool arguments, never invented', function () {
+    assert_eq(['query' => 'travel agencies albania', 'url' => null], office_search_target(['args' => '{"query":"travel agencies albania"}']));
+    assert_eq(['query' => null, 'url' => 'https://example.org'], office_search_target(['args' => '{"url":"https://example.org"}']));
+    assert_eq(['query' => null, 'url' => null], office_search_target(['args' => 'not json']));
+    assert_true(office_is_search_tool('web_fetch') && !office_is_search_tool('read_file') && !office_is_search_tool(null));
+});
+
+test('broker validates what the activity reader returns', function () {
+    $out = json_encode(['cursor' => '42', 'events' => [
+        ['key' => 'm:1', 'ts' => 1, 'kind' => 'task.started', 'text' => 'hi', 'meta' => []],
+        ['key' => 'm:2', 'ts' => 2, 'kind' => 'made.up', 'text' => 'x', 'meta' => []],       // unknown kind: dropped
+        ['ts' => 3, 'kind' => 'agent.completed', 'text' => 'no key'],                        // no key: dropped
+    ]]);
+    $frame = fn(int $stream, string $data) => chr($stream) . "\0\0\0" . pack('N', strlen($data)) . $data;
+    $transport = function (string $method, string $path) use ($out, $frame): array {
+        return match (true) {
+            str_ends_with($path, '/exec') => [201, '{"Id":"e1"}'],
+            str_ends_with($path, '/start') => [200, $frame(1, $out) . $frame(2, 'warning on stderr')],
+            str_ends_with($path, '/json') => [200, '{"ExitCode":0}'],
+            default => [404, '{}'],
+        };
+    };
+    $res = read_activity('af-agent-x', 'hermes', '0', '10000:10000', $transport);
+    assert_eq('42', $res['cursor']);
+    assert_eq(['task.started'], array_column($res['events'], 'kind'));
+    assert_throws(RuntimeException::class, fn() => read_activity('af-agent-x', 'other', '0', 'u', $transport));
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

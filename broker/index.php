@@ -249,19 +249,8 @@ if ($route('GET', '/agents/([0-9a-f-]+)/status')) {
     $last = null;
     if ($c['State']['Running']) {
         // Real platform-side signal: newest session-transcript write inside the agent volume.
-        $ex = docker_ok('POST', "/containers/$cname/exec", [
-            'Cmd' => ['sh', '-c', "find " . STATE_DIR . "/agents /opt/data/sessions -type f -printf '%T@\\n' 2>/dev/null | sort -n | tail -1"],
-            'User' => $c['Config']['User'] ?: '1000:1000', 'AttachStdout' => true, 'AttachStderr' => false,
-        ]);
-        [, $raw] = docker('POST', "/exec/{$ex['Id']}/start", ['Detach' => false, 'Tty' => false]);
-        $stdout = '';
-        for ($i = 0; $i + 8 <= strlen($raw);) {
-            $len = unpack('N', substr($raw, $i + 4, 4))[1];
-            if ($raw[$i] === "\x01") {
-                $stdout .= substr($raw, $i + 8, $len);
-            }
-            $i += 8 + $len;
-        }
+        $stdout = exec_stdout($cname, ['sh', '-c', "find " . STATE_DIR . "/agents /opt/data/sessions -type f -printf '%T@\\n' 2>/dev/null | sort -n | tail -1"],
+            $c['Config']['User'] ?: '1000:1000', false);
         $last = trim($stdout) !== '' ? (float)trim($stdout) : null;
     }
     out([
@@ -270,6 +259,28 @@ if ($route('GET', '/agents/([0-9a-f-]+)/status')) {
         'health' => $c['State']['Health']['Status'] ?? null,
         'last_activity' => $last,
     ]);
+}
+
+// Real activity of a running agent, read from the runtime's own transcript (read-only).
+if ($route('GET', '/agents/([0-9a-f-]+)/activity')) {
+    $id = agent_id($m[1]);
+    [$cname] = names($id);
+    $c = container($cname);
+    if (!$c || !$c['State']['Running']) {
+        fail(409, 'Agent is not running');
+    }
+    $after = preg_match('/^\d{1,16}$/', (string)($_GET['after'] ?? '')) ? (string)$_GET['after'] : '0';
+    out(read_activity($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', $after, $c['Config']['User'] ?: '1000:1000'));
+}
+
+// Last lines of the agent's own output (its execution log).
+if ($route('GET', '/agents/([0-9a-f-]+)/logs')) {
+    $id = agent_id($m[1]);
+    [$cname] = names($id);
+    if (!container($cname)) {
+        fail(404, 'Container does not exist.');
+    }
+    out(['lines' => container_logs($cname, max(1, min(200, (int)($_GET['tail'] ?? 80))))]);
 }
 
 fail(404, 'not found');

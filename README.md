@@ -101,6 +101,25 @@ Browser ──► web (nginx + TypeScript page) ──► api (PHP + AgentFather
 5. Any failure → rollback (container, network, volume removed), agent `Failed` with the reason.
    Switching a Failed agent On re-runs `create`.
 
+## 3D office (`/office`)
+
+Every character is one of your agents; the office grows to give each one a desk. Statuses, monitor screens,
+the activity feed, results and logs all come from real data, never from a simulation:
+
+- The worker polls each running agent every 2 s. The broker runs a small read-only reader inside the
+  container (`broker/activity/openclaw.js`, `broker/activity/hermes.py`) that turns the runtime's own SQLite
+  transcript into events: message received, thinking (with the model's real reasoning when it gives one),
+  tool call started / finished, reply, failure. Events are stored in `agent_activity` (secrets masked).
+- `GET /api/office?after=<id>` returns the user's agents with a derived status (Working, Thinking,
+  Searching, Waiting, Completed, Failed, Paused, Unavailable) and the new events; the page polls it every 1.5 s.
+- "Searching" and the browser preview only appear when a real web tool is called; the agents created by
+  AgentFather have no tools, so they show Thinking / Completed. Progress shows "not reported" unless the
+  runtime reports one. If an agent's activity cannot be read, it says "Live activity unavailable".
+- Coffee breaks and idle moves are ambient only: they happen while an agent is really waiting and stop
+  as soon as a real event arrives.
+- Three.js r170 is bundled from npm and served by the web container (no CDN); characters and furniture are
+  built from primitives, so there are no third-party 3D assets.
+
 ## Security rules → how they are met
 
 | Rule | Implementation |

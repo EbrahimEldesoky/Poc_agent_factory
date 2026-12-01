@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D AI Office · Agent Factory</title>
+<link rel="stylesheet" href="/office.css">
+<script type="importmap">
+{ "imports": { "three": "/vendor/three.module.js", "three/examples/jsm/": "/vendor/jsm/" } }
+</script>
+</head>
+<body>
+<div id="stage" aria-label="3D office"></div>
+<div id="labels" aria-hidden="true"></div>
+
+<header class="topbar">
+  <a class="brand" href="/" title="Back to the dashboard"><span class="logo">AF</span><span class="brand-name">Agent Factory</span></a>
+  <span class="sep"></span>
+  <span class="office-name" id="office-name">AI Office</span>
+  <div class="stats" id="stats" aria-live="polite">
+    <span><b id="st-agents">0</b> agents</span>
+    <span><b id="st-active">0</b> active</span>
+    <span><b id="st-done">0</b> completed tasks</span>
+  </div>
+  <div class="top-actions">
+    <button class="tbtn" id="btn-list" aria-expanded="false">Agents</button>
+    <button class="tbtn" id="btn-settings" aria-expanded="false" aria-label="Office settings">⚙</button>
+    <a class="tbtn" href="/">Dashboard</a>
+  </div>
+</header>
+
+<nav class="agent-list" id="agent-list" hidden aria-label="Agents in the office"><ul id="agent-list-items"></ul></nav>
+
+<div class="settings" id="settings" hidden role="dialog" aria-label="Office settings">
+  <label>Office name <input id="set-name" maxlength="40"></label>
+  <label class="tog"><input type="checkbox" id="set-ambient" checked> Ambient behaviors <small>(coffee breaks and idle moves, only while an agent is waiting)</small></label>
+  <label class="tog"><input type="checkbox" id="set-labels" checked> Name and status above agents</label>
+  <label class="tog"><input type="checkbox" id="set-shadows" checked> Soft shadows</label>
+  <button class="tbtn" id="set-reset">Reset camera</button>
+</div>
+
+<section class="panel" id="panel" hidden role="dialog" aria-label="Agent details">
+  <header class="p-head">
+    <span class="avatar" id="p-avatar"></span>
+    <div class="p-title"><h2 id="p-name"></h2><small id="p-meta"></small></div>
+    <button class="p-close" id="p-close" aria-label="Close">✕</button>
+  </header>
+  <div class="p-status"><span class="pill" id="p-status"></span><span class="live" id="p-live"></span></div>
+  <dl class="p-facts">
+    <dt>Current task</dt><dd id="p-task"></dd>
+    <dt>Current activity</dt><dd id="p-activity"></dd>
+    <dt>Progress</dt><dd id="p-progress"></dd>
+    <dt>Last completed</dt><dd id="p-last"></dd>
+  </dl>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="feed" class="on">Activity</button>
+    <button role="tab" data-tab="browser">Browser</button>
+    <button role="tab" data-tab="logs">Logs</button>
+    <button role="tab" data-tab="result">Result</button>
+  </div>
+  <div class="tab-body" id="tab-feed"><ol class="feed" id="feed"></ol></div>
+  <div class="tab-body" id="tab-browser" hidden></div>
+  <div class="tab-body" id="tab-logs" hidden><pre class="logs" id="logs"></pre></div>
+  <div class="tab-body" id="tab-result" hidden></div>
+</section>
+
+<div class="empty" id="empty" hidden>
+  <h2>Your office is empty</h2>
+  <p>Every agent you create gets a desk here. Create one with AgentFather from the dashboard.</p>
+  <a class="tbtn primary" href="/">Go to the dashboard</a>
+</div>
+<div class="loading" id="loading">Opening the office…</div>
+
+<script type="module" src="/office.js"></script>
+</body>
+</html>

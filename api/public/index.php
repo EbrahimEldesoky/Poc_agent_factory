@@ -9,6 +9,7 @@ require_once __DIR__ . '/../src/db.php';
 require_once __DIR__ . '/../src/jobs.php';
 require_once __DIR__ . '/../src/agentfather.php';
 require_once __DIR__ . '/../src/security.php';
+require_once __DIR__ . '/../src/office.php';
 
 const COOKIE = 'af_session';
 
@@ -279,6 +280,28 @@ if ($route('GET', '/api/agents/([0-9a-f-]+)')) {
         $e['duration_ms'] = $e['duration_ms'] !== null ? (int)$e['duration_ms'] : null;
     }
     json_out(public_agent($a, active_job($a['id'], $u['tenant_id'])) + ['events' => $events]);
+}
+
+// ---------------------------------------------------------------- 3D office (real activity only)
+if ($route('GET', '/api/office')) {
+    $after = (int)($_GET['after'] ?? 0);
+    json_out(office_snapshot($u['tenant_id'], max(0, $after)));
+}
+
+if ($route('GET', '/api/agents/([0-9a-f-]+)/activity')) {
+    $a = get_agent($m[1], $u);
+    json_out(office_history($a['id']));
+}
+
+// The agent's own execution log (last lines), secrets masked.
+if ($route('GET', '/api/agents/([0-9a-f-]+)/logs')) {
+    $a = get_agent($m[1], $u);
+    try {
+        $lines = broker('GET', "/agents/{$a['id']}/logs", null, ['tail' => 80])['lines'] ?? [];
+    } catch (StepError $e) {
+        fail($e->getCode() === 404 ? 404 : 502, 'Logs unavailable: ' . $e->getMessage());
+    }
+    json_out(['lines' => array_map(fn($l) => redact((string)$l), $lines)]);
 }
 
 if ($route('POST', '/api/agents/([0-9a-f-]+)/switch')) {

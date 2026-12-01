@@ -42,6 +42,16 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT 'claude-
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS allowed_users jsonb NOT NULL DEFAULT '[]';
 -- Job lease for worker restart recovery.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
+-- 3D office: real activity read from each runtime's transcript (never synthesized).
+CREATE TABLE IF NOT EXISTS agent_activity (
+  id bigserial PRIMARY KEY, tenant_id uuid NOT NULL, agent_id uuid NOT NULL,
+  source_key text NOT NULL, ts timestamptz NOT NULL, kind text NOT NULL, text text,
+  meta jsonb NOT NULL DEFAULT '{}', UNIQUE (agent_id, source_key));
+CREATE INDEX IF NOT EXISTS agent_activity_tenant ON agent_activity (tenant_id, id);
+CREATE INDEX IF NOT EXISTS agent_activity_agent_ts ON agent_activity (agent_id, ts DESC, id DESC);
+CREATE TABLE IF NOT EXISTS agent_activity_cursor (
+  agent_id uuid PRIMARY KEY, cursor text NOT NULL DEFAULT '0', live boolean NOT NULL DEFAULT false,
+  checked_at timestamptz, error text);
 -- 'unhealthy': container running but its health check fails. 'delete_failed': a delete to retry.
 -- Widen older databases once (the check looks for the newest state).
 DO $$ BEGIN

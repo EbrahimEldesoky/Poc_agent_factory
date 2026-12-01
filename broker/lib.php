@@ -664,6 +664,96 @@ function model_env(array $model, string $runtime, string $secretsDir = SECRETS_D
     return "$var={$c['value']}";
 }
 
+/**
+ * Splits Docker's multiplexed (non-TTY) stream into its frames, in order.
+ * @return list<array{0: int, 1: string}> [stream (1 stdout, 2 stderr), data]
+ */
+function docker_frames(string $raw): array
+{
+    $frames = [];
+    for ($i = 0; $i + 8 <= strlen($raw);) {
+        $len = unpack('N', substr($raw, $i + 4, 4))[1];
+        $frames[] = [ord($raw[$i]), substr($raw, $i + 8, $len)];
+        $i += 8 + $len;
+    }
+    return $frames;
+}
+
+/** Runs a command in a running container and returns its stdout. Throws on a non-zero exit when $strict. */
+function exec_stdout(string $container, array $cmd, string $user, bool $strict = true, ?callable $transport = null): string
+{
+    $ex = docker_ok('POST', "/containers/$container/exec", [
+        'Cmd' => $cmd, 'User' => $user, 'AttachStdout' => true, 'AttachStderr' => true,
+    ], 'application/json', 30, $transport);
+    [, $raw] = docker('POST', "/exec/{$ex['Id']}/start", ['Detach' => false, 'Tty' => false], 'application/json', 30, $transport);
+    $out = $err = '';
+    foreach (docker_frames($raw) as [$stream, $data]) {
+        if ($stream === 1) {
+            $out .= $data;
+        } else {
+            $err .= $data;
+        }
+    }
+    if ($strict) {
+        $code = docker_ok('GET', "/exec/{$ex['Id']}/json", null, 'application/json', 30, $transport)['ExitCode'] ?? null;
+        if ($code !== 0) {
+            throw new RuntimeException('exec failed (exit ' . var_export($code, true) . '): ' . substr(trim($err), -300));
+        }
+    }
+    return $out;
+}
+
+const ACTIVITY_KINDS = ['task.started', 'agent.thinking', 'agent.action_started', 'agent.action_completed', 'agent.completed', 'agent.failed'];
+
+/**
+ * Reads new activity events of a running agent with the reader script for its runtime
+ * (broker/activity/*), which only opens the runtime's SQLite read-only. Output is validated.
+ * @return array{cursor: string, events: list<array{key: string, ts: int, kind: string, text: string, meta: array}>}
+ */
+function read_activity(string $container, string $runtime, string $after, string $user, ?callable $transport = null): array
+{
+    $cmd = match ($runtime) {
+        'hermes' => ['python3', '-I', '-c', (string)file_get_contents(__DIR__ . '/activity/hermes.py'), $after],
+        'openclaw' => ['node', '-e', (string)file_get_contents(__DIR__ . '/activity/openclaw.js'), $after],
+        default => throw new RuntimeException("unknown runtime $runtime"),
+    };
+    $data = json_decode(trim(exec_stdout($container, $cmd, $user, true, $transport)), true);
+    if (!is_array($data) || !is_array($data['events'] ?? null)) {
+        throw new RuntimeException('activity reader returned invalid output');
+    }
+    $events = [];
+    foreach ($data['events'] as $e) {
+        if (!is_array($e) || !is_string($e['key'] ?? null) || !in_array($e['kind'] ?? null, ACTIVITY_KINDS, true)) {
+            continue;
+        }
+        $events[] = [
+            'key' => substr($e['key'], 0, 200),
+            'ts' => (int)($e['ts'] ?? 0),
+            'kind' => $e['kind'],
+            'text' => mb_substr(is_string($e['text'] ?? null) ? $e['text'] : '', 0, 2100),
+            'meta' => is_array($e['meta'] ?? null) ? $e['meta'] : [],
+        ];
+    }
+    $cursor = (string)($data['cursor'] ?? $after);
+    return ['cursor' => preg_match('/^\d{1,16}$/', $cursor) ? $cursor : $after, 'events' => $events];
+}
+
+/** Last $tail lines the agent printed (stdout and stderr, in order), without terminal colours. */
+function container_logs(string $container, int $tail, ?callable $transport = null): array
+{
+    [$code, $raw] = docker('GET', "/containers/$container/logs?stdout=1&stderr=1&timestamps=1&tail=$tail", null, 'application/json', 30, $transport);
+    if ($code >= 400) {
+        throw new RuntimeException("Docker logs failed: HTTP $code");
+    }
+    $text = '';
+    foreach (docker_frames($raw) as [, $data]) {
+        $text .= $data;
+    }
+    $text = preg_replace('/\e\[[0-9;?]*[ -\/]*[@-~]/', '', $text);
+    $lines = array_values(array_filter(explode("\n", $text), fn($l) => trim($l) !== ''));
+    return array_map(fn($l) => mb_substr($l, 0, 500), array_slice($lines, -$tail));
+}
+
 /** Pinned image (repo:tag@digest) for a runtime. */
 function runtime_image(string $runtime): string
 {

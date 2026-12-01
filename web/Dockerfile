@@ -4,7 +4,10 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json .
 COPY src ./src
-RUN npx tsc -p tsconfig.json && cp node_modules/qrcode-generator/qrcode.js dist/qrcode.js
+RUN npx tsc -p tsconfig.json && cp node_modules/qrcode-generator/qrcode.js dist/qrcode.js \
+ && mkdir -p dist/vendor/jsm/controls \
+ && cp node_modules/three/build/three.module.js dist/vendor/three.module.js \
+ && cp node_modules/three/examples/jsm/controls/OrbitControls.js dist/vendor/jsm/controls/OrbitControls.js
 
 # Unprivileged nginx: runs as uid 101 and listens on 8080, so the web container never needs root.
 FROM nginxinc/nginx-unprivileged:1.27.3-alpine

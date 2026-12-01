@@ -42,10 +42,16 @@ req GET /api/health; check "API health through nginx" '[ "$code" = 200 ]'
 
 echo "== Authentication"
 req GET /api/agents; check "anonymous request rejected (401)" '[ "$code" = 401 ]'
+req GET /api/office; check "3D office data needs a session (401)" '[ "$code" = 401 ]'
 req POST /api/login '{"email":"'"$OWNER_EMAIL"'","password":"wrong-password"}'; check "wrong password rejected (401)" '[ "$code" = 401 ]'
 req POST /api/login "$(python3 -c 'import json,os;print(json.dumps({"email":os.environ["OWNER_EMAIL"],"password":os.environ["OWNER_PASSWORD"]}))')"
 check "owner can sign in" '[ "$code" = 200 ]'
 TOKEN_FROM_LOGIN=$(json "d.get('csrf_token','')")
+
+echo "== 3D office"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/office"); check "office page served (200)" '[ "$code" = 200 ]'
+check "Three.js r170 served from the app (no CDN)" 'curl -sf "$BASE/vendor/three.module.js" -o "$BODY" && grep -q "Three.js Authors" "$BODY" && grep -q "REVISION = .170." "$BODY"'
+req GET /api/office; check "office snapshot for the signed-in user" '[ "$code" = 200 ] && [ "$(json "d[\"stats\"][\"agents\"]")" = 0 ] && [ "$(json "len(d[\"events\"])")" = 0 ]'
 
 echo "== CSRF and CORS"
 req POST /api/agentfather/sessions ''; check "state change without CSRF token rejected (403)" '[ "$code" = 403 ]'
