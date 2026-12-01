@@ -12,6 +12,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/agentfather.php'; // redact()
+require_once __DIR__ . '/security.php';  // api_fail()
 
 /** An in-progress turn older than this is considered abandoned (no reply ever came). */
 const OFFICE_TURN_TIMEOUT = 600;
@@ -182,6 +183,18 @@ function office_snapshot(string $tenant, int $after): array
     $lastTask = $latest("AND kind='task.started'");
     $lastDone = $latest("AND kind='agent.completed'");
     $lastSearch = $latest("AND kind IN ('agent.action_started','agent.action_completed') AND meta->>'tool' ~* 'search|brows|web|fetch|navigat|google|url'");
+    // A message sent from the office and not answered yet: the agent is answering it right now
+    // (known immediately, before its transcript is read).
+    $inFlight = [];
+    foreach (q(
+        "SELECT DISTINCT ON (agent_id) agent_id, state, extract(epoch from timestamp)::bigint AS ts FROM events
+         WHERE tenant_id=? AND type='office_message' AND timestamp > now() - interval '3 minutes' ORDER BY agent_id, id DESC",
+        $tenant
+    ) as $r) {
+        if ($r['state'] === 'requested' && $now - (int)$r['ts'] < 170) {
+            $inFlight[$r['agent_id']] = true;
+        }
+    }
     $counts = array_column(
         q("SELECT agent_id, count(*) AS n FROM agent_activity WHERE tenant_id=? AND kind='agent.completed' GROUP BY agent_id", $tenant),
         'n',
@@ -195,6 +208,9 @@ function office_snapshot(string $tenant, int $after): array
         $live = $running && in_array($a['live'], [true, 't', 'true', 1, '1'], true) && $a['checked_at'] !== null && $now - (int)$a['checked_at'] <= OFFICE_LIVE_MAX_AGE;
         $l = isset($last[$id]) ? ['kind' => $last[$id]['kind'], 'ts' => (int)$last[$id]['ts_unix'], 'meta' => $last[$id]['meta']] : null;
         $st = office_status($a['state'], $l, $live, $now);
+        if (isset($inFlight[$id]) && in_array($st['status'], ['waiting', 'completed', 'unavailable'], true) && $running) {
+            $st = ['status' => 'thinking', 'detail' => 'Answering your message'];
+        }
         $task = $lastTask[$id] ?? null;
         $done = $lastDone[$id] ?? null;
         $taskOpen = $task !== null && $now - (int)$task['ts_unix'] < OFFICE_TURN_TIMEOUT
@@ -257,4 +273,41 @@ function office_history(string $agentId, int $limit = 120): array
 {
     $rows = q('SELECT * FROM agent_activity WHERE agent_id=? ORDER BY ts DESC, id DESC LIMIT ?', $agentId, $limit);
     return array_map('office_event_out', array_reverse($rows));
+}
+
+/** Messages a tenant may send from the office per minute (each one is a real model call). */
+const OFFICE_MESSAGES_PER_MINUTE = 20;
+
+/**
+ * Sends a message typed in the office to one of the tenant's agents and returns its real reply.
+ * The exchange also lands in the agent's own transcript, so the office shows it like any other turn.
+ */
+function office_message(array $agent, string $text): array
+{
+    $text = trim($text);
+    if ($text === '' || mb_strlen($text) > 2000) {
+        api_fail(422, 'Write a message (up to 2000 characters).');
+    }
+    if (str_starts_with($text, '/')) {
+        api_fail(422, 'Messages starting with "/" are runtime commands and are not sent to agents.');
+    }
+    if (!in_array($agent['state'], ['active', 'unhealthy'], true)) {
+        api_fail(409, "{$agent['name']} is not running, so it cannot answer. Switch it on first.");
+    }
+    $recent = q1(
+        "SELECT count(*) AS n FROM events WHERE tenant_id=? AND type='office_message' AND timestamp > now() - interval '1 minute'",
+        $agent['tenant_id']
+    );
+    if ((int)($recent['n'] ?? 0) >= OFFICE_MESSAGES_PER_MINUTE) {
+        api_fail(429, 'Too many messages in a minute. Wait a moment.');
+    }
+    event($agent['tenant_id'], $agent['id'], 'office_message', 'requested');
+    try {
+        $reply = broker('POST', "/agents/{$agent['id']}/message", ['text' => $text], [], 170)['reply'] ?? '';
+    } catch (StepError $e) {
+        event($agent['tenant_id'], $agent['id'], 'office_message', 'failed', $e->getMessage());
+        api_fail($e->getCode() === 409 ? 409 : 502, $e->getCode() === 409 ? "{$agent['name']} is not running." : "{$agent['name']} could not answer right now.");
+    }
+    event($agent['tenant_id'], $agent['id'], 'office_message', 'completed');
+    return ['agent_id' => $agent['id'], 'reply' => redact((string)$reply)];
 }

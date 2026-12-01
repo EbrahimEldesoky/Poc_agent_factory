@@ -4,7 +4,7 @@
 // moment a real event arrives.
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
-import {Materials, computeLayout, buildRoom, addDesk, Character, type Layout, type DeskParts, type Pose} from './office-scene.js';
+import {Materials, computeLayout, buildRoom, addDesk, Character, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
 
 // ---------------------------------------------------------------- API types
 type Status = 'working' | 'thinking' | 'searching' | 'waiting' | 'completed' | 'failed' | 'paused' | 'starting' | 'stopping' | 'unavailable';
@@ -116,11 +116,14 @@ function defaultView(L: Layout): {pos: THREE.Vector3; target: THREE.Vector3} {
   // On tall screens, centre on the desks (where the agents are) rather than on the whole room.
   const deskX = L.desks.length ? L.desks.reduce((sum, d) => sum + d.x, 0) / L.desks.length : 0;
   const tx = THREE.MathUtils.lerp(-L.width * 0.04, deskX, aspect < 1 ? 0.85 : 0.2);
-  return {pos: new THREE.Vector3(tx + L.width * 0.26, span * k, L.depth * 0.32 + span * k * 0.62), target: new THREE.Vector3(tx, 0, -L.depth * 0.12)};
+  // Shifted toward the front so the meeting table stays above the talk bar.
+  const dz = L.depth * 0.12;
+  return {pos: new THREE.Vector3(tx + L.width * 0.26, span * k, L.depth * 0.32 + span * k * 0.62 + dz), target: new THREE.Vector3(tx, 0, -L.depth * 0.12 + dz)};
 }
 
 // ---------------------------------------------------------------- per-agent visual state
-type Mode = 'desk' | 'toCoffee' | 'coffee' | 'toDesk' | 'stretch';
+type Place = 'desk' | 'coffee' | 'meeting' | 'sofa';
+type Gesture = 'wave' | 'dance' | 'stretch' | 'cheer';
 interface Seat {
   agent: OfficeAgent;
   index: number;
@@ -128,26 +131,36 @@ interface Seat {
   desk: DeskParts;
   ch: Character;
   label: HTMLDivElement;
-  mode: Mode;
+  bubble: HTMLDivElement;
+  ring: THREE.Mesh;
+  screenSig: string;
+  place: Place;              // where the character is, or is walking to
+  spot: Spot | null;         // its place there (null at its own desk)
   path: THREE.Vector3[];
-  modeUntil: number;
+  stayUntil: number;         // an ambient visit ends by itself; 0 = stays (user order)
+  ordered: boolean;          // the current place was asked by the user
+  asleep: boolean;           // visual nap asked by the user (the agent keeps working for real)
+  gesture: Gesture | null;
+  gestureUntil: number;
   nextAmbient: number;
   idleSince: number;
-  cheerUntil: number;
   idleVariant: Pose;
   idleVariantUntil: number;
-  screenSig: string;
-  ring: THREE.Mesh;
+  say: {text: string; kind: 'wait' | 'agent' | 'error'; until: number} | null;
 }
 const seats = new Map<string, Seat>();
 let agents: OfficeAgent[] = [];
 let cursor = 0;
 let selected: string | null = null;
 const clock = new THREE.Clock();
+const BUSY: Status[] = ['thinking', 'working', 'searching'];
 
 function rebuild(list: OfficeAgent[]): void {
   // Called when the set of agents changes: the office grows to give everyone a desk.
-  for (const s of seats.values()) s.label.remove();
+  for (const s of seats.values()) {
+    s.label.remove();
+    s.bubble.remove();
+  }
   seats.clear();
   scene.remove(deskGroup);
   deskGroup = new THREE.Group();
@@ -160,15 +173,15 @@ function rebuild(list: OfficeAgent[]): void {
     Object.assign(sun.shadow.camera, {left: -span, right: span, top: span, bottom: -span, near: 1, far: 80});
     sun.shadow.camera.updateProjectionMatrix();
     sun.position.set(L.width * 0.25, 22, L.depth * 0.45);
-    const first = !layout.desks.length && !camera.position.lengthSq();
     layout = L;
-    if (first || !camera.position.lengthSq()) {
+    if (!camera.position.lengthSq()) {
       const v = defaultView(L);
       camera.position.copy(v.pos);
       controls.target.copy(v.target);
     }
   }
   layout = L;
+  const now = performance.now() / 1000;
   list.forEach((a, i) => {
     const slot = L.desks[i];
     const color = COLORS[i % COLORS.length];
@@ -184,25 +197,74 @@ function rebuild(list: OfficeAgent[]): void {
     deskGroup.add(ring);
     const label = document.createElement('div');
     label.className = 'lbl';
-    $('#labels').appendChild(label);
-    seats.set(a.id, {
-      agent: a, index: i, color, desk, ch, label, mode: 'desk', path: [], modeUntil: 0,
-      nextAmbient: performance.now() / 1000 + 60 + Math.random() * 180, idleSince: performance.now() / 1000,
-      cheerUntil: 0, idleVariant: 'idle', idleVariantUntil: 0, screenSig: '', ring,
-    });
-    renderLabel(seats.get(a.id) as Seat);
+    const bubble = document.createElement('div');
+    bubble.className = 'say';
+    bubble.hidden = true;
+    bubble.dataset.agent = a.id;
+    $('#labels').append(label, bubble);
+    const seat: Seat = {
+      agent: a, index: i, color, desk, ch, label, bubble, ring, screenSig: '',
+      place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
+      nextAmbient: now + 60 + Math.random() * 180, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
+    };
+    seats.set(a.id, seat);
+    renderLabel(seat);
   });
   renderAgentList();
 }
-
 // ---------------------------------------------------------------- behaviour (driven by real status)
-function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
-  if (s.mode !== 'desk') {
-    if (s.mode === 'coffee') return {pose: 'drink', seated: false};
-    if (s.mode === 'stretch') return {pose: 'stretch', seated: false};
-    return {pose: 'walk', seated: false};
+function deskSpot(s: Seat): Spot {
+  const c = layout.desks[s.index].chair;
+  return {pos: new THREE.Vector3(c.x, 0, c.z - 0.02), facing: Math.PI, seated: true};
+}
+const isSeated = (s: Seat) => s.place === 'desk' || s.place === 'sofa' || (s.place === 'meeting' && !!s.spot?.seated);
+
+/** Simple office routing: step out of the chair, follow the aisle in front of the desks, then go in. */
+function route(s: Seat, to: THREE.Vector3): THREE.Vector3[] {
+  const p = s.ch.root.position;
+  const aisle = layout.desks[s.index].aisleZ;
+  const chair = layout.desks[s.index].chair;
+  const pts: THREE.Vector3[] = [];
+  if (p.distanceTo(chair) < 0.6) pts.push(new THREE.Vector3(chair.x, 0, chair.z + 0.35));
+  pts.push(new THREE.Vector3(p.x, 0, aisle), new THREE.Vector3(to.x, 0, aisle));
+  if (to.distanceTo(chair) < 0.6) pts.push(new THREE.Vector3(chair.x, 0, chair.z + 0.35));
+  pts.push(to.clone());
+  return pts;
+}
+
+function freeSpot(spots: Spot[], place: Place, me: Seat): Spot {
+  const taken = new Set([...seats.values()].filter((x) => x !== me && x.place === place).map((x) => x.spot));
+  return spots.find((sp) => !taken.has(sp)) ?? spots[spots.length - 1];
+}
+
+function coffeeSpots(): Spot[] {
+  return [0, 1, 2, 3].map((k) => ({pos: layout.coffee.clone().add(new THREE.Vector3(-k * 0.65, 0, k > 1 ? 0.7 : 0)), facing: layout.coffeeFacing, seated: false}));
+}
+
+function sendTo(s: Seat, place: Place, ordered: boolean, stay = 0): void {
+  if (place === 'desk') {
+    s.spot = null;
+    s.path = route(s, deskSpot(s).pos);
+  } else {
+    const spot = freeSpot(place === 'meeting' ? layout.meetingSpots : place === 'sofa' ? layout.sofaSpots : coffeeSpots(), place, s);
+    s.spot = spot;
+    s.path = route(s, spot.pos);
   }
-  if (now < s.cheerUntil) return {pose: 'cheer', seated: true};
+  s.place = place;
+  s.ordered = ordered && place !== 'desk';
+  s.stayUntil = stay;
+}
+
+function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
+  if (s.path.length) return {pose: 'walk', seated: false};
+  if (s.gesture && now < s.gestureUntil) {
+    if (s.gesture === 'dance' || s.gesture === 'stretch') return {pose: s.gesture, seated: false};
+    return {pose: s.gesture, seated: isSeated(s)};
+  }
+  if (s.asleep) return {pose: 'sleep', seated: isSeated(s)};
+  if (s.place === 'coffee') return {pose: 'drink', seated: false};
+  if (s.place === 'sofa') return {pose: 'lean', seated: true};
+  if (s.place === 'meeting') return s.spot?.seated ? {pose: 'listen', seated: true} : {pose: 'stand', seated: false};
   switch (s.agent.status) {
     case 'working':
     case 'searching':
@@ -226,43 +288,33 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
   }
 }
 
-function routeTo(s: Seat, to: 'coffee' | 'desk'): THREE.Vector3[] {
-  const slot = layout.desks[s.index];
-  const coffee = layout.coffee.clone().add(new THREE.Vector3(-(s.index % 3) * 0.65, 0, 0));
-  const out = [new THREE.Vector3(slot.chair.x, 0, slot.chair.z + 0.35), new THREE.Vector3(slot.chair.x, 0, slot.aisleZ),
-    new THREE.Vector3(coffee.x, 0, slot.aisleZ), new THREE.Vector3(coffee.x, 0, coffee.z)];
-  return to === 'coffee' ? out : out.reverse().slice(1).concat([slot.chair.clone()]);
-}
-
 function updateBehaviour(s: Seat, now: number, dt: number): void {
-  const st = s.agent.status;
-  const idle = st === 'waiting' && s.agent.live;
+  const busy = BUSY.includes(s.agent.status);
+  const idle = s.agent.status === 'waiting' && s.agent.live;
   if (!idle) s.idleSince = now;
-  // A real event takes priority: whoever is away goes straight back to the desk.
-  if (!idle && (s.mode === 'toCoffee' || s.mode === 'coffee' || s.mode === 'stretch')) {
-    s.mode = 'toDesk';
-    s.path = routeTo(s, 'desk');
-    if (s.mode === 'toDesk' && s.ch.root.position.distanceTo(layout.desks[s.index].chair) < 0.5) s.path = [layout.desks[s.index].chair.clone()];
+  // Real work always wins: the agent wakes up and goes back to its desk to do it.
+  if (busy) {
+    s.asleep = false;
+    if (s.gesture === 'dance' || s.gesture === 'stretch') s.gesture = null;
+    if (s.place !== 'desk') sendTo(s, 'desk', false);
   }
-  if (s.mode === 'desk' && idle && settings.ambient && now - s.idleSince > 40 && now > s.nextAmbient) {
-    if (Math.random() < 0.6) {
-      s.mode = 'toCoffee';
-      s.path = routeTo(s, 'coffee');
-    } else {
-      s.mode = 'stretch';
-      s.modeUntil = now + 4;
+  // A gesture asked while walking is kept for the arrival.
+  if (s.gesture && s.path.length) s.gestureUntil += dt;
+  if (s.gesture && now > s.gestureUntil) s.gesture = null;
+  // An ambient visit (not ordered) ends by itself.
+  if (!s.ordered && s.place !== 'desk' && s.stayUntil && now > s.stayUntil && !s.path.length) sendTo(s, 'desk', false);
+  // Ambient life while really idle: a coffee or a stretch now and then.
+  if (s.place === 'desk' && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 40 && now > s.nextAmbient) {
+    if (Math.random() < 0.6) sendTo(s, 'coffee', false, now + 9 + Math.random() * 6);
+    else {
+      s.gesture = 'stretch';
+      s.gestureUntil = now + 4;
     }
     s.nextAmbient = now + 150 + Math.random() * 240;
   }
-  if (s.mode === 'stretch' && now > s.modeUntil) s.mode = 'desk';
-  if (s.mode === 'coffee' && now > s.modeUntil) {
-    s.mode = 'toDesk';
-    s.path = routeTo(s, 'desk');
-  }
-  if (s.mode === 'toCoffee' || s.mode === 'toDesk') {
-    const speed = s.mode === 'toDesk' && !idle ? 2.2 : 1.2;
-    const p = s.ch.root.position;
-    let step = speed * dt;
+  const p = s.ch.root.position;
+  if (s.path.length) {
+    let step = (busy ? 2.2 : 1.25) * dt;
     while (step > 0 && s.path.length) {
       const target = s.path[0];
       const d = p.distanceTo(target);
@@ -273,25 +325,16 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
       } else {
         const dir = target.clone().sub(p).normalize();
         p.addScaledVector(dir, step);
-        const yaw = Math.atan2(dir.x, dir.z);
-        s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, yaw, 1 - Math.exp(-dt * 10));
+        s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, Math.atan2(dir.x, dir.z), 1 - Math.exp(-dt * 10));
         step = 0;
       }
     }
-    if (!s.path.length) {
-      if (s.mode === 'toCoffee') {
-        s.mode = 'coffee';
-        s.modeUntil = now + 9 + Math.random() * 6;
-        s.ch.root.rotation.y = layout.coffeeFacing;
-      } else {
-        s.mode = 'desk';
-      }
-    }
+    return;
   }
-  if (s.mode === 'desk') {
-    const chair = layout.desks[s.index].chair;
-    s.ch.root.position.lerp(new THREE.Vector3(chair.x, 0, chair.z - 0.02), 1 - Math.exp(-dt * 8));
-    s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, Math.PI, 1 - Math.exp(-dt * 8));
+  const spot = s.place === 'desk' ? deskSpot(s) : s.spot;
+  if (spot) {
+    p.lerp(spot.pos, 1 - Math.exp(-dt * 8));
+    s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, spot.facing, 1 - Math.exp(-dt * 8));
   }
 }
 
@@ -457,9 +500,9 @@ function screenSignature(a: OfficeAgent): string {
 // ---------------------------------------------------------------- labels, list, stats
 function renderLabel(s: Seat): void {
   const a = s.agent;
-  s.label.className = `lbl s-${a.status}${selected === a.id ? ' sel' : ''}`;
+  s.label.className = `lbl s-${a.status}${selected === a.id ? ' sel' : ''}${s.asleep ? ' asleep' : ''}`;
   s.label.innerHTML = `<span class="dot"></span><b>${esc(a.name)}</b><span class="st">${esc(STATUS_LABEL[a.status])}</span>`
-    + '<span class="think"><i></i><i></i><i></i></span><span class="ok">✓</span>';
+    + '<span class="think"><i></i><i></i><i></i></span><span class="ok">✓</span><span class="zz" title="Napping (visual only)">💤</span>';
 }
 
 function renderAgentList(): void {
@@ -676,7 +719,10 @@ async function poll(): Promise<void> {
     if (prev !== a.status) {
       renderLabel(s);
       // A fresh, real completion gets a short success gesture.
-      if (a.status === 'completed' && prev !== 'completed') s.cheerUntil = now + 1.6;
+      if (a.status === 'completed' && prev !== 'completed') {
+        s.gesture = 'cheer';
+        s.gestureUntil = now + 1.6;
+      }
     }
   }
   // New events (after the first load): feed of the open panel.
@@ -720,7 +766,13 @@ function frame(): void {
     tmp.project(camera);
     const visible = settings.labels && tmp.z < 1 && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1;
     s.label.style.opacity = visible ? '1' : '0';
-    if (visible) s.label.style.transform = `translate(${((tmp.x + 1) / 2) * innerWidth}px, ${((1 - tmp.y) / 2) * innerHeight}px) translate(-50%, -100%)`;
+    const sx = ((tmp.x + 1) / 2) * innerWidth;
+    const sy = ((1 - tmp.y) / 2) * innerHeight;
+    if (visible) s.label.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -100%)`;
+    if (s.say && now > s.say.until) s.say = null;
+    s.bubble.hidden = !s.say || !(tmp.z < 1);
+    if (s.say) s.bubble.style.transform = `translate(${sx}px, ${sy - 30}px) translate(-50%, -100%)`;
+    if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
   placePanel();
   renderer.render(scene, camera);
@@ -797,6 +849,175 @@ for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'],
 $('#set-reset').addEventListener('click', () => {
   const v = defaultView(layout);
   flyTo(v.pos, v.target);
+});
+
+// ---------------------------------------------------------------- talking to the agents
+// Orders (go to the meeting table, nap, wake up, wave…) only move the characters: they are visual.
+// Anything else addressed to an agent is a real message: its own model answers.
+type Order = {kind: 'move'; place: Place} | {kind: 'sleep'} | {kind: 'wake'} | {kind: 'gesture'; gesture: Gesture};
+const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’']/g, ' ');
+const RX = {
+  everyone: /\b(tout le monde|tous|toutes|everyone|everybody|all of you|team|equipe|l equipe)\b/,
+  move: /\b(va|vas|allez|aller|go|move|rejoins|rejoignez|rejoindre|venez|viens|retourne|retournez|retourner|reviens|revenez|revenir|back|come|filez|file|installe|installez|assieds|asseyez|prenez|prends|take)\b/,
+  meeting: /\b(reunion|meeting|salle de reunion|table de reunion)\b/,
+  coffee: /\b(cafe|coffee|cuisine|kitchen|machine a cafe)\b/,
+  sofa: /\b(canape|sofa|banquette|lounge|coin detente|detente)\b/,
+  desk: /\b(bureau|bureaux|poste|postes|desk|desks|place|places)\b/,
+  toWork: /\b(au travail|au boulot|back to work|retour au bureau|retournez travailler)\b/,
+  sleep: /\b(dors|dormez|dormir|dodo|sieste|sleep|nap|reposez vous|repose toi|faites une sieste)\b/,
+  wake: /\b(reveille|reveillez|reveiller|wake|debout|leve toi|levez vous)\b/,
+  wave: /\b(salue|saluez|saluer|dis bonjour|dites bonjour|wave|say hi|say hello|coucou)\b/,
+  dance: /\b(danse|dansez|danser|dance)\b/,
+  stretch: /\b(etire toi|etirez vous|stretch)\b/,
+};
+
+function parseOrder(text: string): Order | null {
+  const t = norm(text);
+  if (/\?\s*$/.test(text)) return null; // a question is a conversation, not an order
+  if (RX.wake.test(t)) return {kind: 'wake'};
+  if (RX.sleep.test(t)) return {kind: 'sleep'};
+  if (RX.dance.test(t)) return {kind: 'gesture', gesture: 'dance'};
+  if (RX.wave.test(t)) return {kind: 'gesture', gesture: 'wave'};
+  if (RX.stretch.test(t)) return {kind: 'gesture', gesture: 'stretch'};
+  if (RX.toWork.test(t)) return {kind: 'move', place: 'desk'};
+  if (RX.move.test(t)) {
+    if (RX.meeting.test(t)) return {kind: 'move', place: 'meeting'};
+    if (RX.coffee.test(t)) return {kind: 'move', place: 'coffee'};
+    if (RX.sofa.test(t)) return {kind: 'move', place: 'sofa'};
+    if (RX.desk.test(t)) return {kind: 'move', place: 'desk'};
+  }
+  return null;
+}
+
+/** Agents named in the text ("Sam et Alex …"), everyone, or else the selected / only agent. */
+function addressees(text: string): Seat[] {
+  const t = norm(text);
+  if (RX.everyone.test(t)) return [...seats.values()];
+  const named = [...seats.values()].filter((s) => new RegExp(`(^|[^a-z0-9])${norm(s.agent.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(t));
+  if (named.length) return named;
+  if (selected && seats.has(selected)) return [seats.get(selected) as Seat];
+  return seats.size === 1 ? [...seats.values()] : [];
+}
+
+function stripNames(text: string, who: Seat[]): string {
+  let out = text.trim();
+  for (let k = 0; k < 3; k++) {
+    for (const s of who) {
+      out = out.replace(new RegExp(`^(hey|hi|salut|bonjour|dis|dites)?\\s*${s.agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(,|:|et|and|&)?\\s*`, 'i'), '');
+    }
+  }
+  return out || text.trim();
+}
+
+const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee corner', meeting: 'the meeting table', sofa: 'the sofa'};
+function logLine(html: string, cls = ''): void {
+  const ol = $('#chatlog');
+  const li = document.createElement('li');
+  li.className = cls;
+  li.innerHTML = html;
+  ol.appendChild(li);
+  while (ol.children.length > 40) ol.firstElementChild?.remove();
+  $('#chatlog-wrap').hidden = false;
+  ol.scrollTop = ol.scrollHeight;
+}
+
+function applyOrder(who: Seat[], order: Order): void {
+  const now = performance.now() / 1000;
+  const names = who.map((s) => esc(s.agent.name)).join(', ');
+  for (const s of who) {
+    if (order.kind === 'move') {
+      s.asleep = false;
+      sendTo(s, order.place, true);
+    } else if (order.kind === 'sleep') {
+      s.asleep = true;
+      s.gesture = null;
+    } else if (order.kind === 'wake') {
+      const was = s.asleep;
+      s.asleep = false;
+      if (was) {
+        s.gesture = 'stretch';
+        s.gestureUntil = now + 3;
+      }
+    } else {
+      s.asleep = false;
+      s.gesture = order.gesture;
+      s.gestureUntil = now + (order.gesture === 'dance' ? 7 : order.gesture === 'wave' ? 3.5 : 4);
+    }
+    renderLabel(s);
+  }
+  const what = order.kind === 'move' ? `go to ${PLACE_LABEL[order.place]}` : order.kind === 'sleep' ? 'take a nap'
+    : order.kind === 'wake' ? 'wake up' : order.gesture === 'dance' ? 'dance' : order.gesture === 'wave' ? 'wave' : 'stretch';
+  logLine(`<b>${names}</b> → ${what} <span class="muted">· visual only, the agents keep answering on Telegram</span>`, 'order');
+  const busy = who.filter((s) => BUSY.includes(s.agent.status));
+  if (busy.length && order.kind !== 'wake') {
+    logLine(`<span class="muted">${busy.map((s) => esc(s.agent.name)).join(', ')} ${busy.length > 1 ? 'are' : 'is'} working right now and will do it after the current task.</span>`);
+  }
+}
+
+async function talkTo(s: Seat, text: string): Promise<void> {
+  if (!['active', 'unhealthy'].includes(s.agent.state)) {
+    logLine(`<b>${esc(s.agent.name)}</b> is ${esc(STATUS_LABEL[s.agent.status].toLowerCase())}: switch it on to talk to it.`, 'err');
+    return;
+  }
+  s.say = {text: '…', kind: 'wait', until: Infinity};
+  renderBubble(s);
+  try {
+    const r = await post<{reply: string}>(`/agents/${s.agent.id}/message`, {text});
+    s.say = {text: r.reply, kind: 'agent', until: performance.now() / 1000 + Math.min(25, 8 + r.reply.length / 25)};
+    logLine(`<b style="color:${s.color}">${esc(s.agent.name)}</b> ${esc(r.reply)}`, 'agent');
+  } catch (e) {
+    s.say = {text: (e as Error).message, kind: 'error', until: performance.now() / 1000 + 8};
+    logLine(`<b>${esc(s.agent.name)}</b> <span class="err">${esc((e as Error).message)}</span>`, 'err');
+  }
+  renderBubble(s);
+}
+
+function renderBubble(s: Seat): void {
+  if (!s.say) return;
+  s.bubble.className = `say ${s.say.kind}`;
+  s.bubble.innerHTML = s.say.kind === 'wait' ? '<span class="think"><i></i><i></i><i></i></span>' : esc(clip(s.say.text, 180));
+  s.bubble.title = s.say.text;
+}
+
+let csrf = '';
+async function post<T>(path: string, body: unknown): Promise<T> {
+  if (!csrf) csrf = (await api<{csrf_token: string}>('/me')).csrf_token;
+  const r = await fetch('/api' + path, {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(body)});
+  if (r.status === 401) location.href = '/login';
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((data as {detail?: string}).detail || `HTTP ${r.status}`);
+  return data as T;
+}
+
+$('#cmd').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $<HTMLInputElement>('#cmd-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  const who = addressees(text);
+  logLine(`<span class="you">You</span> ${esc(text)}`, 'you');
+  if (!who.length) {
+    logLine('Who is it for? Start with an agent\'s name (“Alex, …”), say “everyone”, or click an agent first.', 'err');
+    return;
+  }
+  const order = parseOrder(text);
+  if (order) applyOrder(who, order);
+  else {
+    const msg = stripNames(text, who);
+    for (const s of who) void talkTo(s, msg);
+  }
+});
+$('#cmd-help').addEventListener('click', () => {
+  const el = $('#cmd-tips');
+  el.hidden = !el.hidden;
+});
+$('#chatlog-close').addEventListener('click', () => {
+  $('#chatlog-wrap').hidden = true;
+});
+$('#labels').addEventListener('click', (e) => {
+  const id = (e.target as HTMLElement).closest<HTMLElement>('.say')?.dataset.agent;
+  if (id) focusAgent(id);
 });
 
 // ---------------------------------------------------------------- start

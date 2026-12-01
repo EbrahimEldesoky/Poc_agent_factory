@@ -820,5 +820,52 @@ test('broker validates what the activity reader returns', function () {
     assert_throws(RuntimeException::class, fn() => read_activity('af-agent-x', 'other', '0', 'u', $transport));
 });
 
+test('office messages: real reply parsing for both runtimes', function () {
+    $frame = fn(string $data) => chr(1) . "\0\0\0" . pack('N', strlen($data)) . $data;
+    $mk = function (string $stdout, int $exit = 0) use ($frame): callable {
+        return function (string $method, string $path, mixed $body = null) use ($stdout, $exit, $frame): array {
+            if (str_ends_with($path, '/exec')) {
+                // The message is one argv element, never a shell string.
+                assert_true(!in_array('sh', $body['Cmd'], true), 'no shell');
+                return [201, '{"Id":"e1"}'];
+            }
+            return str_ends_with($path, '/start') ? [200, $frame($stdout)] : [200, json_encode(['ExitCode' => $exit])];
+        };
+    };
+    $oc = '[gateway] noise' . "\n" . json_encode(['status' => 'ok', 'result' => ['payloads' => [['text' => 'Bonjour'], ['text' => 'Je suis Alex']]]]);
+    assert_eq("Bonjour\n\nJe suis Alex", message_agent('c', 'openclaw', 'Hi', '1000:1000', $mk($oc)));
+    assert_eq('Bonjour !', message_agent('c', 'hermes', 'Hi', '10000:10000', $mk("Bonjour !\n\nsession_id: local-abc\n")));
+    assert_throws(RuntimeException::class, fn() => message_agent('c', 'hermes', 'Hi', 'u', $mk("Hermes couldn't start the model connection")));
+    assert_throws(RuntimeException::class, fn() => message_agent('c', 'openclaw', 'Hi', 'u', $mk(json_encode(['status' => 'error', 'summary' => 'x']))));
+    assert_throws(RuntimeException::class, fn() => message_agent('c', 'openclaw', 'Hi', 'u', $mk('', 1)));
+});
+
+test('office messages: refused when empty, a runtime command, agent off, or too many', function () {
+    $sent = 0;
+    $recent = 0;
+    set_pdo(new MockPdo(function (string $sql) use (&$recent): array {
+        if (str_starts_with($sql, "SELECT count(*) AS n FROM events WHERE tenant_id=? AND type='office_message'")) {
+            return ['rows' => [['n' => $recent]]];
+        }
+        return ['rows' => []];
+    }));
+    set_broker_handler(function () use (&$sent): array {
+        $sent++;
+        return ['reply' => 'Hello, my key is sk-ant-abcdefghijklmnopqrstuvwxyz'];
+    });
+    $agent = ['id' => 'a1', 'tenant_id' => 't1', 'name' => 'Alex', 'state' => 'active'];
+    assert_throws(HttpError::class, fn() => office_message($agent, '   '), 422);
+    assert_throws(HttpError::class, fn() => office_message($agent, '/model gpt'), 422);
+    assert_throws(HttpError::class, fn() => office_message(['state' => 'inactive'] + $agent, 'hi'), 409);
+    $recent = OFFICE_MESSAGES_PER_MINUTE;
+    assert_throws(HttpError::class, fn() => office_message($agent, 'hi'), 429);
+    assert_eq(0, $sent, 'nothing reached the agent');
+    $recent = 0;
+    $out = office_message($agent, 'hi');
+    assert_eq(1, $sent);
+    assert_true(!str_contains($out['reply'], 'sk-ant-'), 'secrets in replies are masked');
+    set_broker_handler(null);
+});
+
 echo "\nSummary: $passed passed, $failed failed\n";
 exit($failed > 0 ? 1 : 0);

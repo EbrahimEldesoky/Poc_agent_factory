@@ -293,6 +293,16 @@ if ($route('GET', '/api/agents/([0-9a-f-]+)/activity')) {
     json_out(office_history($a['id']));
 }
 
+// Talk to an agent from the office: its real model answers (separate "office" session).
+if ($route('POST', '/api/agents/([0-9a-f-]+)/message')) {
+    $a = get_agent($m[1], $u);
+    $text = body()['text'] ?? null;
+    if (!is_string($text)) {
+        fail(422, 'Invalid request: text');
+    }
+    json_out(office_message($a, $text));
+}
+
 // The agent's own execution log (last lines), secrets masked.
 if ($route('GET', '/api/agents/([0-9a-f-]+)/logs')) {
     $a = get_agent($m[1], $u);

@@ -110,6 +110,27 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .result { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; background: #f6f8fb; border-radius: 10px; padding: 10px; }
 .note { color: var(--muted); font-size: 13px; }
 
+/* ---------- talking to the agents */
+.talk { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(720px, calc(100% - 24px)); z-index: 5;
+  display: grid; gap: 8px; }
+.cmd { display: flex; gap: 6px; background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); padding: 6px; }
+.cmd input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; padding: 8px 10px; outline: none; }
+.chatlog, .tips { background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); padding: 10px 12px; position: relative; }
+.chatlog ol { list-style: none; margin: 0; padding: 0 22px 0 0; max-height: 180px; overflow: auto; display: grid; gap: 5px; font-size: 13px; }
+.chatlog li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.chatlog .you { display: inline-block; background: #eef1f8; border-radius: 6px; padding: 0 6px; font-weight: 600; margin-right: 4px; }
+.chatlog li.err, .chatlog .err { color: var(--red); }
+.chatlog-close { position: absolute; top: 6px; right: 6px; border: 0; background: none; cursor: pointer; color: var(--muted); }
+.tips { font-size: 13px; }
+.tips ul { margin: 4px 0 8px; padding-left: 18px; color: var(--muted); }
+.say { position: absolute; left: 0; top: 0; max-width: 260px; background: #fff; color: var(--ink); border-radius: 12px; padding: 7px 10px;
+  font-size: 12.5px; line-height: 1.35; box-shadow: 0 6px 18px rgba(20, 30, 50, 0.2); pointer-events: auto; cursor: pointer; will-change: transform; }
+.say::after { content: ""; position: absolute; left: 50%; bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-bottom: 0; border-top-color: #fff; }
+.say.error { color: var(--red); }
+.say .think { display: inline-flex; }
+.zz { display: none; }
+.lbl.asleep .zz { display: inline; }
+
 /* ---------- empty / loading */
 .empty, .loading { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--card); border-radius: 16px;
   box-shadow: var(--shadow); padding: 22px 26px; text-align: center; z-index: 4; max-width: calc(100% - 32px); }
@@ -120,7 +141,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 @media (max-width: 820px) {
   .stats { order: 3; width: 100%; margin-left: 0; justify-content: space-between; font-size: 12px; }
   .brand-name, .sep { display: none; }
-  .panel { left: 8px !important; right: 8px; bottom: 8px; top: auto !important; width: auto; max-height: 62%; transform: none !important; }
+  .panel { left: 8px !important; right: 8px; bottom: 70px; top: auto !important; width: auto; max-height: 55%; transform: none !important; }
+  .talk { bottom: 8px; }
+  .chatlog ol { max-height: 120px; }
   .agent-list { top: 112px; }
   .settings { top: 112px; left: 12px; right: 12px; width: auto; }
 }

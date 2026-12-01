@@ -193,12 +193,23 @@ function pendant(parent: THREE.Object3D, M: Materials, x: number, z: number): vo
 
 // ---------------------------------------------------------------- layout
 export interface DeskSlot { x: number; z: number; chair: THREE.Vector3; aisleZ: number; }
+/** A place an agent can be sent to: where it stands or sits, and which way it faces. */
+export interface Spot { pos: THREE.Vector3; facing: number; seated: boolean; }
 export interface Layout {
   width: number; depth: number; height: number;
   desks: DeskSlot[];
   coffee: THREE.Vector3; // where an agent stands to take a coffee
   coffeeFacing: number;
   center: THREE.Vector3;
+  meeting: {x: number; z: number; rot: number};
+  meetingSpots: Spot[];
+  sofa: {x: number; z: number};
+  sofaSpots: Spot[];
+}
+
+/** Local (x, z) in a group at (gx, gz) rotated by `rot` around Y, to world. */
+function toWorld(gx: number, gz: number, rot: number, x: number, z: number): THREE.Vector3 {
+  return new THREE.Vector3(gx + x * Math.cos(rot) + z * Math.sin(rot), 0, gz - x * Math.sin(rot) + z * Math.cos(rot));
 }
 
 export function computeLayout(n: number): Layout {
@@ -218,11 +229,22 @@ export function computeLayout(n: number): Layout {
     const z = bz + 5.6 + r * dz;
     desks.push({x, z, chair: new THREE.Vector3(x, 0, z + 0.62), aisleZ: z + 1.35});
   }
+  const meeting = {x: width / 2 - 5.4, z: depth / 2 - 2.9, rot: -0.15};
+  // Four chairs (two per side, facing the table), then standing places around it.
+  const seatLocal: [number, number, number, boolean][] = [
+    [-0.8, 0.98, Math.PI, true], [0.8, 0.98, Math.PI, true], [-0.8, -0.98, 0, true], [0.8, -0.98, 0, true],
+    [2.05, 0, -Math.PI / 2, false], [-2.05, 0, Math.PI / 2, false], [2.05, 0.7, -Math.PI / 2, false], [-2.05, 0.7, Math.PI / 2, false],
+    [2.05, -0.7, -Math.PI / 2, false], [-2.05, -0.7, Math.PI / 2, false],
+  ];
+  const meetingSpots = seatLocal.map(([x, z, f, seated]) => ({pos: toWorld(meeting.x, meeting.z, meeting.rot, x, z), facing: f + meeting.rot, seated}));
+  const sofa = {x: bx + 0.55, z: bz + 5.2};
+  const sofaSpots = [-0.6, 0, 0.6].map((x) => ({pos: toWorld(sofa.x, sofa.z, Math.PI / 2, x, 0.12), facing: Math.PI / 2, seated: true}));
   return {
     width, depth, height: 3.4, desks,
     coffee: new THREE.Vector3(width / 2 - 3.75, 0, bz + 1.15),
     coffeeFacing: Math.PI,
     center: new THREE.Vector3(0, 0, 0),
+    meeting, meetingSpots, sofa, sofaSpots,
   };
 }
 
@@ -263,7 +285,7 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   box(room, M.screenOff, 0.92, 0.52, 0.01, bx + W * 0.55, 2.1, bz + 0.065, false);
 
   // Lounge: bench sofa with cushions along the left wall, a bin.
-  const sofa = group(room, bx + 0.55, 0, bz + 5.2, Math.PI / 2);
+  const sofa = group(room, L.sofa.x, 0, L.sofa.z, Math.PI / 2);
   box(sofa, M.wood, 2.2, 0.4, 0.7, 0, 0.2, 0);
   box(sofa, M.wood, 2.2, 0.55, 0.12, 0, 0.55, -0.3);
   box(sofa, M.wood, 0.12, 0.6, 0.7, -1.04, 0.5, 0);
@@ -343,7 +365,7 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   });
 
   // Meeting table (two wooden tables), front right, with four chairs.
-  const mt = group(room, W / 2 - 5.4, 0, D / 2 - 2.9, -0.15);
+  const mt = group(room, L.meeting.x, 0, L.meeting.z, L.meeting.rot);
   deskTable(mt, M, 3.2, 1.3, M.wood, M.metal);
   box(mt, M.white, 0.24, 0.02, 0.17, -0.6, 0.77, 0.1, false);
   box(mt, M.black, 0.12, 0.02, 0.2, 0.2, 0.77, -0.2, false);
@@ -389,7 +411,8 @@ export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, ag
 }
 
 // ---------------------------------------------------------------- characters
-export type Pose = 'type' | 'think' | 'idle' | 'lean' | 'cheer' | 'slump' | 'paused' | 'walk' | 'drink' | 'stand' | 'stretch';
+export type Pose = 'type' | 'think' | 'idle' | 'lean' | 'cheer' | 'slump' | 'paused' | 'walk' | 'drink' | 'stand' | 'stretch'
+  | 'sleep' | 'wave' | 'dance' | 'listen';
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
@@ -541,6 +564,30 @@ export class Character {
         break;
       case 'stand':
         T.neckY = s(t * 0.4 + phase) * 0.3;
+        break;
+      case 'sleep':
+        // Napping: seated, forearms folded, head resting on them; slow breathing.
+        T.torsoX = seated ? 0.62 + s(t * 1.3) * 0.02 : 0.15; T.neckX = 0.35; T.neckZ = 0.25;
+        T.shLx = -1.1; T.shLz = 0.55; T.elLx = -1.9; T.shRx = -1.1; T.shRz = -0.55; T.elRx = -1.9;
+        break;
+      case 'wave':
+        // Hello: right arm up, hand waving.
+        T.neckX = -0.05; T.neckY = 0.15;
+        T.shRx = -2.9; T.shRz = 0.25 + s(t * 10) * 0.35; T.elRx = -0.35 + s(t * 10 + 0.6) * 0.25;
+        T.shLx = seated ? -0.4 : 0; T.shLz = seated ? 0.2 : -0.08; T.elLx = seated ? -0.8 : 0;
+        break;
+      case 'dance': {
+        // A small, friendly dance: sway, bounce, arms in rhythm.
+        const b = s(t * 6 + phase);
+        T.pelvisY = 0.9 + Math.abs(b) * 0.05; T.torsoY = s(t * 3 + phase) * 0.35; T.torsoX = -0.05; T.neckZ = b * 0.15;
+        T.shLx = -1.2 + b * 0.6; T.shLz = -0.5; T.elLx = -1.2; T.shRx = -1.2 - b * 0.6; T.shRz = 0.5; T.elRx = -1.2;
+        T.hipLx = b * 0.25; T.hipRx = -b * 0.25; T.kneeLx = Math.max(0, b) * 0.4; T.kneeRx = Math.max(0, -b) * 0.4;
+        break;
+      }
+      case 'listen':
+        // In a meeting: attentive, turning to whoever is talking now and then, hands on the table.
+        T.torsoX = 0.06; T.neckY = s(t * 0.27 + phase) * 0.45; T.neckX = 0.02;
+        T.shLx = -0.6; T.shLz = 0.25; T.elLx = -0.9; T.shRx = -0.6; T.shRz = -0.25; T.elRx = -0.9;
         break;
     }
     const k = 1 - Math.exp(-dt * 9);

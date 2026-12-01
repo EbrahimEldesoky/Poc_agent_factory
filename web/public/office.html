@@ -64,6 +64,29 @@
   <div class="tab-body" id="tab-result" hidden></div>
 </section>
 
+<div class="talk">
+  <div class="chatlog" id="chatlog-wrap" hidden>
+    <button class="chatlog-close" id="chatlog-close" aria-label="Hide the conversation">✕</button>
+    <ol id="chatlog" aria-live="polite"></ol>
+  </div>
+  <div class="tips" id="cmd-tips" hidden>
+    <b>Orders</b> move the characters (visual only, the agents keep working):
+    <ul>
+      <li>“Sam et Alex, allez à la table de réunion” · “everyone, go to the coffee corner”</li>
+      <li>“Alex, va sur le canapé” · “tout le monde au travail”</li>
+      <li>“Alex dors” · “Alex réveille-toi” · “Sam, salue” · “everyone dance”</li>
+    </ul>
+    <b>Anything else</b> is sent to the agent for real and its model answers:
+    <ul><li>“Alex, quels sont vos horaires ?” · “Sam, présente-toi”</li></ul>
+    Start with a name, say “everyone”, or click an agent first.
+  </div>
+  <form class="cmd" id="cmd" autocomplete="off">
+    <input id="cmd-input" maxlength="2000" placeholder="Talk to your agents… “Alex, présente-toi” or “Sam et Alex, allez en réunion”" aria-label="Message or order for your agents">
+    <button class="tbtn" type="button" id="cmd-help" aria-label="Examples">?</button>
+    <button class="tbtn primary" type="submit">Send</button>
+  </form>
+</div>
+
 <div class="empty" id="empty" hidden>
   <h2>Your office is empty</h2>
   <p>Every agent you create gets a desk here. Create one with AgentFather from the dashboard.</p>

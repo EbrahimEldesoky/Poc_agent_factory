@@ -680,12 +680,12 @@ function docker_frames(string $raw): array
 }
 
 /** Runs a command in a running container and returns its stdout. Throws on a non-zero exit when $strict. */
-function exec_stdout(string $container, array $cmd, string $user, bool $strict = true, ?callable $transport = null): string
+function exec_stdout(string $container, array $cmd, string $user, bool $strict = true, ?callable $transport = null, int $timeout = 30): string
 {
     $ex = docker_ok('POST', "/containers/$container/exec", [
         'Cmd' => $cmd, 'User' => $user, 'AttachStdout' => true, 'AttachStderr' => true,
     ], 'application/json', 30, $transport);
-    [, $raw] = docker('POST', "/exec/{$ex['Id']}/start", ['Detach' => false, 'Tty' => false], 'application/json', 30, $transport);
+    [, $raw] = docker('POST', "/exec/{$ex['Id']}/start", ['Detach' => false, 'Tty' => false], 'application/json', $timeout, $transport);
     $out = $err = '';
     foreach (docker_frames($raw) as [$stream, $data]) {
         if ($stream === 1) {
@@ -752,6 +752,43 @@ function container_logs(string $container, int $tail, ?callable $transport = nul
     $text = preg_replace('/\e\[[0-9;?]*[ -\/]*[@-~]/', '', $text);
     $lines = array_values(array_filter(explode("\n", $text), fn($l) => trim($l) !== ''));
     return array_map(fn($l) => mb_substr($l, 0, 500), array_slice($lines, -$tail));
+}
+
+/** How long a message from the office may take to be answered (model call included). */
+const AGENT_MESSAGE_TIMEOUT = 120;
+
+/**
+ * Sends one message to a running agent from the 3D office and returns its real reply.
+ * It uses the runtime's own one-shot command inside the container, in a dedicated "office"
+ * session (separate from Telegram chats), so the agent answers with its own instructions,
+ * model and (absence of) tools. The text is passed as a single argument: no shell involved.
+ */
+function message_agent(string $container, string $runtime, string $text, string $user, ?callable $transport = null): string
+{
+    $cmd = match ($runtime) {
+        'openclaw' => ['openclaw', 'agent', '--session-key', 'office', '--json', '--timeout', (string)AGENT_MESSAGE_TIMEOUT, '--message=' . $text],
+        'hermes' => ['hermes', 'chat', '-Q', '--continue', 'office', '--create-if-missing', '--query=' . $text],
+        default => throw new RuntimeException("unknown runtime $runtime"),
+    };
+    $out = exec_stdout($container, $cmd, $user, true, $transport, AGENT_MESSAGE_TIMEOUT + 30);
+    if ($runtime === 'openclaw') {
+        $json = json_decode(substr($out, (int)strpos($out, '{')), true);
+        if (!is_array($json) || ($json['status'] ?? '') !== 'ok') {
+            throw new RuntimeException('the agent did not answer: ' . substr(trim((string)($json['summary'] ?? $out)), 0, 200));
+        }
+        $parts = array_filter(array_map(fn($p) => is_array($p) ? (string)($p['text'] ?? '') : '', $json['result']['payloads'] ?? []));
+        $reply = implode("\n\n", $parts);
+    } else {
+        // Hermes prints the answer, a blank line, then "session_id: ...".
+        $reply = trim((string)preg_replace('/\n*session_id:\s*\S+\s*$/', '', trim($out)));
+        if (str_starts_with($reply, "Hermes couldn't")) {
+            throw new RuntimeException('the agent did not answer: ' . substr($reply, 0, 200));
+        }
+    }
+    if (trim($reply) === '') {
+        throw new RuntimeException('the agent returned an empty answer');
+    }
+    return mb_substr(trim($reply), 0, 8000);
 }
 
 /** Pinned image (repo:tag@digest) for a runtime. */
