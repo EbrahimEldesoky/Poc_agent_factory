@@ -5,6 +5,12 @@
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
 import {Materials, computeLayout, buildRoom, addDesk, Character, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
+import {makePerson} from './office-people.js';
+import {environment, upgradeMaterials, dressOffice, makeComposer} from './office-env.js';
+import type {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
+
+/** A simple character (instant) or a realistic person (once its files are loaded): same interface. */
+type Body = Pick<Character, 'root' | 'meshes' | 'animate' | 'headWorld'>;
 
 // ---------------------------------------------------------------- API types
 type Status = 'working' | 'thinking' | 'searching' | 'waiting' | 'completed' | 'failed' | 'paused' | 'starting' | 'stopping' | 'unavailable';
@@ -59,7 +65,7 @@ async function api<T>(path: string): Promise<T> {
 }
 
 // ---------------------------------------------------------------- settings (per viewer, browser only)
-const settings = {ambient: true, labels: true, shadows: true, name: 'AI Office'};
+const settings = {ambient: true, labels: true, shadows: true, quality: innerWidth > 820, name: 'AI Office'};
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem('af-office') || '{}'));
 } catch { /* private mode: defaults */ }
@@ -91,7 +97,9 @@ controls.minDistance = 2.5;
 controls.maxDistance = 45;
 controls.screenSpacePanning = false;
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x7f93a8, 1.15));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x7f93a8, 0.7));
+environment(renderer, scene);
+let composer: EffectComposer | null = settings.quality ? makeComposer(renderer, scene, camera) : null;
 const sun = new THREE.DirectionalLight(0xfff6ea, 1.9);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -129,7 +137,7 @@ interface Seat {
   index: number;
   color: string;
   desk: DeskParts;
-  ch: Character;
+  ch: Body;
   label: HTMLDivElement;
   bubble: HTMLDivElement;
   ring: THREE.Mesh;
@@ -170,6 +178,8 @@ function rebuild(list: OfficeAgent[]): void {
   if (!roomGroup || L.width !== layout.width || L.depth !== layout.depth) {
     if (roomGroup) scene.remove(roomGroup);
     roomGroup = buildRoom(scene, M, L);
+    upgradeMaterials(M, L);
+    dressOffice(roomGroup, L);
     const span = Math.max(L.width, L.depth) * 0.75;
     Object.assign(sun.shadow.camera, {left: -span, right: span, top: span, bottom: -span, near: 1, far: 80});
     sun.shadow.camera.updateProjectionMatrix();
@@ -211,6 +221,15 @@ function rebuild(list: OfficeAgent[]): void {
     };
     seats.set(a.id, seat);
     renderLabel(seat);
+    // Swap in the realistic person when it is ready (keeps the simple one if loading fails).
+    void makePerson(i, a.id).then((person) => {
+      if (seats.get(a.id) !== seat) return; // the office was rebuilt meanwhile
+      person.root.position.copy(seat.ch.root.position);
+      person.root.rotation.copy(seat.ch.root.rotation);
+      deskGroup.remove(seat.ch.root);
+      deskGroup.add(person.root);
+      seat.ch = person;
+    }).catch((e) => console.warn('realistic avatar unavailable, keeping the simple one', e));
   });
   renderAgentList();
 }
@@ -781,7 +800,8 @@ function frame(): void {
     if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
   placePanel();
-  renderer.render(scene, camera);
+  if (composer) composer.render();
+  else renderer.render(scene, camera);
 }
 
 // ---------------------------------------------------------------- input
@@ -802,6 +822,7 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  composer?.setSize(innerWidth, innerHeight);
 });
 $('#p-close').addEventListener('click', closePanel);
 addEventListener('keydown', (e) => {
@@ -837,12 +858,16 @@ nameInput.addEventListener('input', () => {
   $('#office-name').textContent = settings.name;
   saveSettings();
 });
-for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'], ['#set-shadows', 'shadows']] as const) {
+for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'], ['#set-shadows', 'shadows'], ['#set-quality', 'quality']] as const) {
   const cb = $<HTMLInputElement>(id);
   cb.checked = settings[key];
   cb.addEventListener('change', () => {
     settings[key] = cb.checked;
     saveSettings();
+    if (key === 'quality') {
+      composer?.dispose();
+      composer = cb.checked ? makeComposer(renderer, scene, camera) : null;
+    }
     if (key === 'shadows') {
       renderer.shadowMap.enabled = cb.checked;
       scene.traverse((o) => {

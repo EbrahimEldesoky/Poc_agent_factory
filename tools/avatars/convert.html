@@ -1,0 +1,183 @@
+<!doctype html>
+<!--
+  Dev tool: converts Microsoft Rocketbox avatars (MIT) to web-ready GLB with Three.js only.
+  Serve a folder containing this page, `three/` (web/node_modules/three) and `in/` (downloaded
+  Rocketbox files), open it in Chrome, then call from the console or a script:
+    await convertAvatar('in/Business_Male_01/Export/Business_Male_01.fbx')   -> base64 GLB (mesh + textures, no animation)
+    await convertAnims('in/Business_Male_01/Export/Business_Male_01.fbx', ['in/anims_m/m_walk_neutral.fbx', ...]) -> base64 GLB (skeleton + clips)
+  Not used at runtime.
+-->
+<meta charset="utf-8">
+<script type="importmap">{ "imports": { "three": "./three/build/three.module.js", "three/addons/": "./three/examples/jsm/" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import {FBXLoader} from 'three/addons/loaders/FBXLoader.js';
+import {TGALoader} from 'three/addons/loaders/TGALoader.js';
+import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
+
+const TEX = 1024;
+
+function loader() {
+  const manager = new THREE.LoadingManager();
+  manager.addHandler(/\.tga$/i, new TGALoader(manager));
+  // Rocketbox FBX files point at absolute 3ds Max paths: always use the avatar's Textures folder.
+  let texDir = '';
+  manager.setURLModifier((url) => (/\.tga$/i.test(url) && texDir ? texDir + url.split(/[\\/]/).pop() : url));
+  const fbx = new FBXLoader(manager);
+  return {load: (url) => {
+    texDir = url.replace(/Export\/[^/]+$/, 'Textures/');
+    return fbx.loadAsync(url);
+  }};
+}
+
+/** Texture (DataTexture from TGA, or image) drawn into a size x size canvas. */
+function toCanvas(tex, size = TEX) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const img = tex.image;
+  if (img && img.data) {
+    const big = document.createElement('canvas');
+    big.width = img.width;
+    big.height = img.height;
+    const data = new Uint8ClampedArray(img.width * img.height * 4);
+    const src = img.data;
+    const ch = src.length / (img.width * img.height);
+    for (let i = 0, j = 0; i < data.length; i += 4, j += ch) {
+      data[i] = src[j]; data[i + 1] = src[j + 1]; data[i + 2] = src[j + 2]; data[i + 3] = ch === 4 ? src[j + 3] : 255;
+    }
+    big.getContext('2d').putImageData(new ImageData(data, img.width, img.height), 0, 0);
+    // DataTextures are stored bottom-up (flipY false): draw them upside down to get a normal image.
+    if (!tex.flipY) {
+      g.translate(0, size);
+      g.scale(1, -1);
+    }
+    g.drawImage(big, 0, 0, size, size);
+  } else if (img) {
+    g.drawImage(img, 0, 0, size, size);
+  }
+  return c;
+}
+
+function canvasTexture(c, colorSpace, alpha = false) {
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = colorSpace;
+  // flipY stays true (three's convention for these UVs): GLTFExporter flips the image itself.
+  // JPEG for opaque maps (much smaller); PNG only where the alpha channel matters.
+  t.userData.mimeType = alpha ? 'image/png' : 'image/jpeg';
+  return t;
+}
+
+/** Phong (FBX) -> Standard (glTF PBR). Opacity maps are merged into the colour alpha. */
+function standardize(root) {
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const out = mats.map((m) => {
+      const s = new THREE.MeshStandardMaterial({name: m.name, roughness: 0.75, metalness: 0, color: 0xffffff});
+      if (m.map) {
+        const c = toCanvas(m.map);
+        if (m.alphaMap) {
+          // Rocketbox opacity textures carry their own alpha channel (lashes, hair strands).
+          // Only when the alpha map is a separate grey image is it copied into the colour alpha.
+          const sameImage = m.alphaMap.image === m.map.image || m.alphaMap.name === m.map.name;
+          const hasAlpha = m.alphaMap.image?.data && m.alphaMap.image.data.length === m.alphaMap.image.width * m.alphaMap.image.height * 4;
+          if (!sameImage || !hasAlpha) {
+            const a = toCanvas(m.alphaMap);
+            const g = c.getContext('2d');
+            const px = g.getImageData(0, 0, TEX, TEX);
+            const ap = a.getContext('2d').getImageData(0, 0, TEX, TEX).data;
+            for (let i = 0; i < px.data.length; i += 4) px.data[i + 3] = hasAlpha ? ap[i + 3] : ap[i];
+            g.putImageData(px, 0, 0);
+          }
+          s.transparent = false;
+          s.alphaTest = 0.4;
+        }
+        s.map = canvasTexture(c, THREE.SRGBColorSpace, !!m.alphaMap);
+      }
+      if (m.normalMap) s.normalMap = canvasTexture(toCanvas(m.normalMap), THREE.NoColorSpace);
+      s.side = m.alphaMap ? THREE.DoubleSide : THREE.FrontSide;
+      return s;
+    });
+    o.material = Array.isArray(o.material) ? out : out[0];
+  });
+}
+
+async function exportGLB(input, animations = []) {
+  const buf = await new GLTFExporter().parseAsync(input, {binary: true, animations, maxTextureSize: TEX, onlyVisible: false});
+  let s = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+/** FBXLoader resolves before its textures: wait until every map has its pixels. */
+async function texturesReady(root, ms = 60000) {
+  const maps = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      for (const k of ['map', 'normalMap', 'alphaMap']) if (m[k]) maps.push(m[k]);
+    }
+  });
+  // A TGA still loading is a 1x1 placeholder without pixels: only real data counts.
+  const ok = (t) => !!t.image && ((t.image.data && t.image.data.length > 4) || (t.image instanceof HTMLImageElement && t.image.complete && t.image.naturalWidth > 0));
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 200))) {
+    if (maps.every(ok)) return maps.length;
+  }
+  throw new Error('textures did not load: ' + maps.filter((t) => !ok(t)).map((t) => t.name).join(', '));
+}
+
+window.convertAvatar = async (url) => {
+  const root = await loader().load(url);
+  await texturesReady(root);
+  root.animations = [];
+  standardize(root);
+  let h = new THREE.Box3().setFromObject(root);
+  return {glb: await exportGLB(root), height: h.max.y - h.min.y};
+};
+
+// Body bones only (no face, no fingers); positions only for the root and pelvis.
+const BODY = /^Bip0\d(_(Pelvis|Spine\d?|Neck|Head|[LR]_(Clavicle|UpperArm|Forearm|Hand|Thigh|Calf|Foot|Toe0)))?$/;
+const MAX_SECONDS = 12;
+const FPS = 20;
+
+/** Keeps body tracks and resamples them at FPS over at most MAX_SECONDS (clips are played in loops). */
+function lighten(clip) {
+  const end = Math.min(clip.duration, MAX_SECONDS);
+  const times = [];
+  for (let t = 0; t <= end + 1e-6; t += 1 / FPS) times.push(Math.min(t, end));
+  const tracks = [];
+  for (const tr of clip.tracks) {
+    const [bone, prop] = tr.name.split('.');
+    if (!BODY.test(bone)) continue;
+    if (prop === 'scale' || (prop === 'position' && !/^Bip0\d(_Pelvis)?$/.test(bone))) continue;
+    const size = tr.getValueSize();
+    const it = tr.createInterpolant();
+    const values = new Float32Array(times.length * size);
+    times.forEach((t, i) => values.set(it.evaluate(t), i * size));
+    const Track = prop === 'quaternion' ? THREE.QuaternionKeyframeTrack : THREE.VectorKeyframeTrack;
+    tracks.push(new Track(tr.name, times, values));
+  }
+  return new THREE.AnimationClip(clip.name, end, tracks);
+}
+
+window.convertAnims = async (rigUrl, clipUrls) => {
+  const L = loader();
+  const rig = await L.load(rigUrl);
+  // Keep only the skeleton: clips bind to bones by name, shared by every avatar of the gender.
+  const meshes = [];
+  rig.traverse((o) => { if (o.isMesh) meshes.push(o); });
+  meshes.forEach((m) => m.parent.remove(m));
+  const clips = [];
+  for (const url of clipUrls) {
+    const src = await L.load(url);
+    const clip = src.animations[0];
+    if (!clip) continue;
+    clip.name = url.split('/').pop().replace(/\.fbx$/i, '').replace(/^[mf]_/, '');
+    clips.push(lighten(clip));
+  }
+  return {glb: await exportGLB(rig, clips), clips: clips.map((c) => `${c.name} ${c.duration.toFixed(1)}s ${c.tracks.length} tracks`)};
+};
+window.ready = true;
+</script>

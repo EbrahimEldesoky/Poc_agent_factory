@@ -1,0 +1,135 @@
+// Realistic people for the 3D office: Microsoft Rocketbox avatars (MIT, see assets/people/LICENSE-Rocketbox.md)
+// with motion-captured animations. They replace the simple characters once their files are loaded.
+import * as THREE from 'three';
+import {GLTFLoader, type GLTF} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js';
+import type {Pose} from './office-scene.js';
+
+const BASE = '/assets/people/';
+/** Alternating women and men, so a small team already looks varied. */
+export const AVATARS = [
+  'business_female_01', 'business_male_01', 'business_female_02', 'business_male_02',
+  'business_female_03', 'business_male_03', 'business_female_04', 'business_male_04',
+];
+
+/** Which captured clip plays for each pose (the same names exist for both genders). */
+const CLIP: Record<Pose, string[]> = {
+  type: ['sit_table_idle_neutral_01'],
+  think: ['sit_table_gestic_thoughtful'],
+  idle: ['sit_table_breathe_01', 'sit_table_idle_look_around'],
+  lean: ['sit_chair_idle_relaxed_01'],
+  cheer: ['cheer_01'],
+  slump: ['sit_table_gestic_shrug_01'],
+  paused: ['sit_chair_idle_waiting_01'],
+  walk: ['walk_neutral'],
+  drink: ['drink_drinking'],
+  stand: ['idle_breathe_01'],
+  stretch: ['idle_stretch_arms_01'],
+  sleep: ['sit_chair_idle_relaxed_01'],
+  wave: ['wave_01'],
+  dance: ['dancing_neutral'],
+  listen: ['sit_table_breathe_01', 'sit_table_idle_look_around'],
+};
+/** Seated poses whose clip is a standing one would make the person float: use a seated clip instead. */
+const SEATED_FALLBACK: Partial<Record<Pose, string>> = {cheer: 'sit_table_idle_neutral_01', wave: 'sit_table_breathe_01'};
+
+const loader = new GLTFLoader();
+const cache = new Map<string, Promise<GLTF>>();
+const load = (name: string) => {
+  let p = cache.get(name);
+  if (!p) cache.set(name, (p = loader.loadAsync(BASE + name + '.glb')));
+  return p;
+};
+
+export class Person {
+  root = new THREE.Group();
+  meshes: THREE.Mesh[] = [];
+  private mixer: THREE.AnimationMixer;
+  private clips = new Map<string, THREE.AnimationClip>();
+  private current: THREE.AnimationAction | null = null;
+  private currentName = '';
+  private variantUntil = 0;
+  private head: THREE.Object3D | null = null;
+  private bones: Record<string, THREE.Object3D | undefined> = {};
+
+  constructor(avatar: GLTF, anims: GLTF, agentId: string) {
+    const body = clone(avatar.scene);
+    body.scale.setScalar(0.01); // Rocketbox works in centimetres
+    this.root.add(body);
+    body.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+        m.frustumCulled = false; // skinned: the bind-pose bounds do not follow the animation
+        m.userData.agentId = agentId;
+        this.meshes.push(m);
+      }
+    });
+    for (const name of ['Bip01_Head', 'Bip01_L_Forearm', 'Bip01_R_Forearm', 'Bip01_L_Hand', 'Bip01_R_Hand', 'Bip01_Neck']) {
+      this.bones[name] = body.getObjectByName(name);
+    }
+    this.head = this.bones.Bip01_Head ?? null;
+    this.mixer = new THREE.AnimationMixer(body);
+    for (const c of anims.animations) this.clips.set(c.name, c);
+  }
+
+  /** Same contract as the simple Character: called every frame with the pose the agent's state asks for. */
+  animate(pose: Pose, t: number, dt: number, phase: number, seated: boolean): void {
+    let name = CLIP[pose][0];
+    if (seated && SEATED_FALLBACK[pose]) name = SEATED_FALLBACK[pose] as string;
+    const variants = CLIP[pose];
+    if (!seated || !SEATED_FALLBACK[pose]) {
+      if (variants.length > 1) {
+        if (t > this.variantUntil || !variants.includes(this.currentName)) {
+          name = variants[Math.floor((t * 0.37 + phase) % variants.length)];
+          this.variantUntil = t + 10 + ((phase * 7) % 6);
+        } else {
+          name = this.currentName;
+        }
+      }
+    }
+    if (name !== this.currentName) this.play(name, pose === 'walk' ? 0.25 : 0.45);
+    this.mixer.update(dt);
+    this.overlay(pose, t, phase);
+  }
+
+  private play(name: string, fade: number): void {
+    const clip = this.clips.get(name);
+    if (!clip) return;
+    const next = this.mixer.clipAction(clip);
+    next.reset().setEffectiveWeight(1).fadeIn(fade).play();
+    if (this.current && this.current !== next) this.current.fadeOut(fade);
+    this.current = next;
+    this.currentName = name;
+  }
+
+  /** Small procedural touches on top of the captured motion (typing fingers, a nodding nap). */
+  private overlay(pose: Pose, t: number, phase: number): void {
+    if (pose === 'type') {
+      // Typing: quick alternating taps of the forearms and hands, on top of the seated clip.
+      const a = Math.sin(t * 16 + phase) * 0.05;
+      const b = Math.sin(t * 16 + phase + 1.9) * 0.05;
+      this.bones.Bip01_L_Hand?.rotateZ(a);
+      this.bones.Bip01_R_Hand?.rotateZ(b);
+      this.bones.Bip01_L_Forearm?.rotateZ(a * 0.5);
+      this.bones.Bip01_R_Forearm?.rotateZ(b * 0.5);
+    } else if (pose === 'sleep') {
+      // Napping: head dropped forward, slow breathing.
+      this.bones.Bip01_Neck?.rotateZ(0.35);
+      this.head?.rotateZ(0.3 + Math.sin(t * 1.2) * 0.03);
+    }
+  }
+
+  headWorld(out: THREE.Vector3): THREE.Vector3 {
+    if (this.head) return this.head.getWorldPosition(out).add(new THREE.Vector3(0, 0.14, 0));
+    return this.root.getWorldPosition(out).add(new THREE.Vector3(0, 1.7, 0));
+  }
+}
+
+/** Loads (once) the avatar and its gender's clips, then builds a person for an agent. */
+export async function makePerson(index: number, agentId: string): Promise<Person> {
+  const avatar = AVATARS[index % AVATARS.length];
+  const [a, c] = await Promise.all([load(avatar), load(avatar.includes('female') ? 'anims_female' : 'anims_male')]);
+  return new Person(a, c, agentId);
+}

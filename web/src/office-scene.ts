@@ -167,6 +167,7 @@ function cubeShelf(parent: THREE.Object3D, M: Materials, x: number, z: number, c
 
 function plant(parent: THREE.Object3D, M: Materials, x: number, z: number, scale = 1): void {
   const g = group(parent, x, 0, z);
+  g.userData.replaceable = 'plant';
   g.scale.setScalar(scale);
   cyl(g, M.pot, 0.16, 0.12, 0.3, 0, 0.15, 0);
   for (let i = 0; i < 4; i++) cyl(g, M.leaf, 0.012, 0.015, 1.4 + i * 0.12, (i - 1.5) * 0.03, 0.95 + i * 0.06, 0, 6);
@@ -182,9 +183,10 @@ function plant(parent: THREE.Object3D, M: Materials, x: number, z: number, scale
 }
 
 function pendant(parent: THREE.Object3D, M: Materials, x: number, z: number): void {
-  cyl(parent, M.black, 0.012, 0.012, 0.7, x, 2.65, z, 6);
+  cyl(parent, M.black, 0.012, 0.012, 0.7, x, 2.65, z, 6).userData.replaceable = 'lamp';
   const shade = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.24, 24, 1, true), M.lamp);
   shade.position.set(x, 2.25, z);
+  shade.userData.replaceable = 'lamp';
   parent.add(shade);
   const light = new THREE.PointLight(0xfff1d6, 6, 7, 2);
   light.position.set(x, 2.1, z);
@@ -286,6 +288,7 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
 
   // Lounge: bench sofa with cushions along the left wall, a bin.
   const sofa = group(room, L.sofa.x, 0, L.sofa.z, Math.PI / 2);
+  sofa.userData.replaceable = 'sofa';
   box(sofa, M.wood, 2.2, 0.4, 0.7, 0, 0.2, 0);
   box(sofa, M.wood, 2.2, 0.55, 0.12, 0, 0.55, -0.3);
   box(sofa, M.wood, 0.12, 0.6, 0.7, -1.04, 0.5, 0);
@@ -297,6 +300,7 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   // Back-left: cube shelves, plant, round table with two log stools.
   cubeShelf(room, M, bx + 4.2, bz + 0.25, 4, 2);
   cubeShelf(room, M, bx + 2.3, bz + 0.25, 2, 2);
+  room.children[room.children.length - 1].userData.replaceable = 'smallShelf';
   plant(room, M, bx + 6.2, bz + 0.5, 1);
   const rt = group(room, bx + 8.0, 0, bz + 1.4);
   cyl(rt, M.white, 0.45, 0.45, 0.03, 0, 0.74, 0, 32);
@@ -378,6 +382,8 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   // Pendant lamps.
   pendant(room, M, bx + W * 0.3, bz + 3.2);
   pendant(room, M, bx + W * 0.5, bz + 3.0);
+  room.userData.pendants = [[bx + W * 0.3, bz + 3.2], [bx + W * 0.5, bz + 3.0]];
+  room.userData.plants = [[bx + 6.2, bz + 0.5]];
   return room;
 }
 
