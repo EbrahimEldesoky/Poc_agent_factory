@@ -1,4 +1,5 @@
 ^api\.anthropic\.com$
 ^generativelanguage\.googleapis\.com$
 ^api\.groq\.com$
+^api\.openai\.com$
 ^api\.telegram\.org$

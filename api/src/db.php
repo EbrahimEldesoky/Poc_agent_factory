@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS agentfather_sessions (
   created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS jobs (
   id uuid PRIMARY KEY, tenant_id uuid NOT NULL, agent_id uuid NOT NULL,
-  type text NOT NULL CHECK (type IN ('create','enable','disable','delete')),
+  type text NOT NULL CHECK (type IN ('create','enable','disable','delete','reconfigure')),
   state text NOT NULL CHECK (state IN ('queued','running','completed','failed','rolling_back')),
   current_step text, error text, idempotency_key text UNIQUE NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
@@ -36,10 +36,41 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (email, ip)
 );
--- Added after the brief's 5-table model: runtime choice, model choice, Telegram allowlist.
+CREATE TABLE IF NOT EXISTS agentfather_chats (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  title text NOT NULL DEFAULT 'Agent Father',
+  hermes_session_id text NOT NULL,
+  messages jsonb NOT NULL DEFAULT '[]',
+  pending_question jsonb,
+  active_turn_id uuid,
+  active_turn_expires_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE agentfather_chats ADD COLUMN IF NOT EXISTS pending_question jsonb;
+CREATE TABLE IF NOT EXISTS agentfather_proposals (
+  id uuid PRIMARY KEY,
+  chat_id uuid NOT NULL,
+  tenant_id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  agent_id uuid,
+  action_type text NOT NULL CHECK (action_type IN ('create','edit','skills','features','switch','redeploy','delete')),
+  title text NOT NULL,
+  summary text NOT NULL,
+  payload jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','applied','rejected')),
+  result_note text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  applied_at timestamptz
+);
+-- Added after the brief's 5-table model: runtime choice, model choice, Telegram allowlist, skills, features.
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS runtime text NOT NULL DEFAULT 'openclaw' CHECK (runtime IN ('openclaw','hermes'));
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT 'claude-sonnet-4-6';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS allowed_users jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS skills jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS features jsonb NOT NULL DEFAULT '{}';
 -- Job lease for worker restart recovery.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
 -- 3D office: real activity read from each runtime's transcript (never synthesized).
@@ -60,6 +91,14 @@ DO $$ BEGIN
     ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_state_check;
     ALTER TABLE agents ADD CONSTRAINT agents_state_check
       CHECK (state IN ('starting','active','unhealthy','stopping','inactive','failed','delete_failed','deleted'));
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'jobs_type_check'
+                 AND pg_get_constraintdef(oid) LIKE '%reconfigure%') THEN
+    ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_type_check;
+    ALTER TABLE jobs ADD CONSTRAINT jobs_type_check
+      CHECK (type IN ('create','enable','disable','delete','reconfigure'));
   END IF;
 END $$;
 -- At most one in-flight job per agent: the DB enforces it, not the UI.
