@@ -140,7 +140,7 @@ function defaultView(L: Layout): {pos: THREE.Vector3; target: THREE.Vector3} {
 }
 
 // ---------------------------------------------------------------- per-agent visual state
-type Place = 'desk' | 'coffee' | 'meeting' | 'sofa' | 'father';
+type Place = 'desk' | 'coffee' | 'meeting' | 'sofa' | 'father' | 'booth' | 'board' | 'bar';
 type Gesture = 'wave' | 'dance' | 'stretch' | 'cheer';
 interface Seat {
   agent: OfficeAgent;
@@ -206,7 +206,7 @@ function rebuild(list: OfficeAgent[]): void {
   list.forEach((a, i) => {
     const slot = L.desks[i];
     const color = COLORS[i % COLORS.length];
-    const desk = addDesk(deskGroup, M, slot, a.id);
+    const desk = addDesk(deskGroup, M, slot, a.id, {width: 2.3, bench: true});
     const ch = new Character(M, color, i * 3 + 1, a.id);
     ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
     ch.root.rotation.y = Math.PI;
@@ -226,7 +226,7 @@ function rebuild(list: OfficeAgent[]): void {
     const seat: Seat = {
       agent: a, index: i, color, desk, ch, label, bubble, ring, screenSig: '',
       place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
-      nextAmbient: now + 60 + Math.random() * 180, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
+      nextAmbient: now + 15 + Math.random() * 45, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
       inMeeting: false,
     };
     seats.set(a.id, seat);
@@ -295,7 +295,7 @@ function freeSpot(spots: Spot[], place: Place, me: Seat): Spot {
 }
 
 function coffeeSpots(): Spot[] {
-  return [0, 1, 2, 3].map((k) => ({pos: layout.coffee.clone().add(new THREE.Vector3(-k * 0.65, 0, k > 1 ? 0.7 : 0)), facing: layout.coffeeFacing, seated: false}));
+  return [0, 1, 2, 3].map((k) => ({pos: layout.coffee.clone().add(new THREE.Vector3(-k * 0.65, 0, 0.35 + (k > 1 ? 0.7 : 0))), facing: layout.coffeeFacing, seated: false}));
 }
 
 function sendTo(s: Seat, place: Place, ordered: boolean, stay = 0): void {
@@ -303,8 +303,8 @@ function sendTo(s: Seat, place: Place, ordered: boolean, stay = 0): void {
     s.spot = null;
     s.path = route(s, deskSpot(s).pos);
   } else {
-    const spots = place === 'meeting' ? layout.meetingSpots : place === 'sofa' ? layout.sofaSpots
-      : place === 'father' ? layout.father.visitors : coffeeSpots();
+    const spots = {meeting: layout.meetingSpots, sofa: layout.sofaSpots, father: layout.father.visitors,
+      booth: layout.boothSpots, board: layout.boardSpots, bar: layout.barSpots, coffee: coffeeSpots(), desk: []}[place];
     const spot = freeSpot(spots, place, s);
     s.spot = spot;
     s.path = route(s, spot.pos);
@@ -322,6 +322,10 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
   }
   if (s.asleep) return {pose: 'sleep', seated: isSeated(s)};
   if (s.place === 'coffee') return {pose: 'drink', seated: false};
+  if (s.place === 'booth') return {pose: 'phone', seated: false};
+  if (s.place === 'board') return {pose: 'present', seated: false};
+  // At the high table people take turns: one talks while the other listens.
+  if (s.place === 'bar') return {pose: Math.floor(now / 6 + s.index * 0.5) % 2 === 0 ? 'talk' : 'hear', seated: false};
   if (s.place === 'sofa') return {pose: 'lean', seated: true};
   if (s.place === 'father') return s.spot?.seated ? {pose: 'listen', seated: true} : {pose: 'stand', seated: false};
   if (s.place === 'meeting') {
@@ -367,14 +371,26 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   if (s.gesture && now > s.gestureUntil) s.gesture = null;
   // An ambient visit (not ordered) ends by itself.
   if (!s.ordered && s.place !== 'desk' && s.stayUntil && now > s.stayUntil && !s.path.length) sendTo(s, 'desk', false);
-  // Ambient life while really idle: a coffee or a stretch now and then.
-  if (s.place === 'desk' && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 40 && now > s.nextAmbient) {
-    if (Math.random() < 0.6) sendTo(s, 'coffee', false, now + 9 + Math.random() * 6);
+  // Ambient life while really idle (never during real work): coffee, lounge, a call in a booth,
+  // the whiteboard, a chat at the high table with another idle colleague, a stretch.
+  if (s.place === 'desk' && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 25 && now > s.nextAmbient) {
+    const r = Math.random();
+    const partner = r < 0.3 ? idlePartner(s, now) : null;
+    const stay = (a: number, b: number) => now + a + Math.random() * (b - a);
+    if (partner) {
+      const until = stay(20, 35);
+      sendTo(s, 'bar', false, until);
+      sendTo(partner, 'bar', false, until);
+      partner.nextAmbient = until + 40 + Math.random() * 60;
+    } else if (r < 0.48) sendTo(s, 'coffee', false, stay(10, 16));
+    else if (r < 0.64) sendTo(s, 'sofa', false, stay(20, 35));
+    else if (r < 0.79) sendTo(s, 'booth', false, stay(15, 25));
+    else if (r < 0.9) sendTo(s, 'board', false, stay(12, 20));
     else {
       s.gesture = 'stretch';
       s.gestureUntil = now + 4;
     }
-    s.nextAmbient = now + 150 + Math.random() * 240;
+    s.nextAmbient = now + 50 + Math.random() * 90;
   }
   const p = s.ch.root.position;
   if (s.path.length) {
@@ -402,6 +418,13 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
     p.lerp(spot.pos, 1 - Math.exp(-dt * 8));
     s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, spot.facing, 1 - Math.exp(-dt * 8));
   }
+}
+
+/** Another agent really idle at its desk, free for a chat. */
+function idlePartner(me: Seat, now: number): Seat | null {
+  const free = [...seats.values()].filter((x) => x !== me && x.place === 'desk' && !x.path.length && !x.asleep && !x.ordered
+    && x.agent.status === 'waiting' && x.agent.live && now - x.idleSince > 15);
+  return free.length ? free[Math.floor(Math.random() * free.length)] : null;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
@@ -818,8 +841,17 @@ async function poll(): Promise<void> {
     const mine = snap.events.filter((e) => e.agent_id === selected && !feed.some((f) => f.id === e.id));
     if (mine.length) feed = feed.concat(mine).slice(-300);
   }
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? 'Agent Father';
+  for (const e of [...snap.events, ...(snap.agent_father?.events ?? [])]) dashEvents.push({who: nameOf(e.agent_id), kind: e.kind, ts: e.ts});
+  if (cursor === 0) {
+    // First load: seed "Latest" with each agent's last real action.
+    dashEvents = agents.filter((a) => a.current_action).map((a) => ({who: a.name, kind: (a.current_action as Ev).kind, ts: (a.current_action as Ev).ts}))
+      .sort((x, y) => x.ts.localeCompare(y.ts));
+  }
+  dashEvents = dashEvents.slice(-20);
   cursor = snap.cursor;
   if (snap.agent_father) applyFather(snap.agent_father);
+  drawDashboard(snap.stats);
   if (selected) renderPanel();
   renderAgentList();
 }
@@ -1115,6 +1147,63 @@ function renderSay(el: HTMLDivElement, say: {text: string; kind: string} | null)
   el.title = say.text;
 }
 
+// ---------------------------------------------------------------- live dashboard on the brick wall
+let dashEvents: {who: string; kind: string; ts: string}[] = [];
+function drawDashboard(st: Snapshot['stats']): void {
+  const d = roomGroup?.userData.dashboard as {canvas: HTMLCanvasElement; tex: THREE.CanvasTexture} | undefined;
+  if (!d) return;
+  const g = d.canvas.getContext('2d') as CanvasRenderingContext2D;
+  const W = 1024;
+  g.fillStyle = '#0f1218';
+  g.fillRect(0, 0, W, 576);
+  g.fillStyle = '#ff7cbf';
+  g.font = '700 30px "Avenir Next", "Segoe UI", sans-serif';
+  g.fillText('AGENT FACTORY · LIVE', 40, 58);
+  g.fillStyle = '#7d8696';
+  g.font = '22px "Avenir Next", "Segoe UI", sans-serif';
+  g.textAlign = 'right';
+  g.fillText(new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}), W - 40, 58);
+  g.textAlign = 'left';
+  const tiles: [string, string, string][] = [
+    [String(st.agents), 'agents', '#e6e9ef'], [String(st.active), 'active', '#3fd68a'], [String(st.completed_tasks), 'tasks done', '#7aa7ff'],
+  ];
+  tiles.forEach(([n, label, color], i) => {
+    const x = 40 + i * 320;
+    g.fillStyle = '#181d26';
+    g.beginPath();
+    g.roundRect(x, 90, 290, 130, 16);
+    g.fill();
+    g.fillStyle = color;
+    g.font = '700 64px "Avenir Next", "Segoe UI", sans-serif';
+    g.fillText(n, x + 24, 172);
+    g.fillStyle = '#9aa3b2';
+    g.font = '24px "Avenir Next", "Segoe UI", sans-serif';
+    g.fillText(label, x + 24, 204);
+  });
+  // Who is doing what right now (real statuses), and the latest real events.
+  g.font = '24px "Avenir Next", "Segoe UI", sans-serif';
+  const people = [...(father?.state ? [{name: 'Agent Father', status: father.state.status}] : []), ...agents.map((a) => ({name: a.name, status: a.status}))];
+  people.slice(0, 6).forEach((p, i) => {
+    const y = 270 + i * 46;
+    g.fillStyle = {thinking: '#a78bfa', working: '#60a5fa', searching: '#22d3ee', completed: '#3fd68a', failed: '#f87171'}[p.status as string] ?? '#6b7280';
+    g.beginPath();
+    g.arc(52, y - 8, 8, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#e6e9ef';
+    g.fillText(clip(p.name, 18), 72, y);
+    g.fillStyle = '#9aa3b2';
+    g.fillText(STATUS_LABEL[p.status as Status] ?? p.status, 300, y);
+  });
+  g.fillStyle = '#9aa3b2';
+  g.font = '22px "Avenir Next", "Segoe UI", sans-serif';
+  g.fillText('Latest', 560, 262);
+  dashEvents.slice(-6).reverse().forEach((e, i) => {
+    g.fillStyle = '#e6e9ef';
+    g.fillText(`${hhmmss(e.ts).slice(0, 5)}  ${clip(e.who, 12)} · ${(KIND_LABEL[e.kind] ?? ['', e.kind])[1].toLowerCase()}`, 560, 300 + i * 42);
+  });
+  d.tex.needsUpdate = true;
+}
+
 // ---------------------------------------------------------------- render loop
 const tmp = new THREE.Vector3();
 function frame(): void {
@@ -1249,7 +1338,10 @@ const RX = {
   father: /\b(agent ?father|agentfather)\b/,
   meeting: /\b(reunion|meeting|salle de reunion|table de reunion)\b/,
   coffee: /\b(cafe|coffee|cuisine|kitchen|machine a cafe)\b/,
-  sofa: /\b(canape|sofa|banquette|lounge|coin detente|detente)\b/,
+  sofa: /\b(canape|sofa|banquette|lounge|coin detente|detente|fauteuil)\b/,
+  booth: /\b(cabine|cabines|phone booth|booth|telephoner|telephone|appel|call)\b/,
+  board: /\b(tableau|whiteboard|board|paperboard)\b/,
+  bar: /\b(bar|mange debout|high table)\b/,
   desk: /\b(bureau|bureaux|poste|postes|desk|desks|place|places)\b/,
   toWork: /\b(au travail|au boulot|back to work|retour au bureau|retournez travailler)\b/,
   sleep: /\b(dors|dormez|dormir|dodo|sieste|sleep|nap|reposez vous|repose toi|faites une sieste)\b/,
@@ -1274,6 +1366,7 @@ function parseOrder(text: string): Order | null {
   if (RX.wave.test(t)) return {kind: 'gesture', gesture: 'wave'};
   if (RX.stretch.test(t)) return {kind: 'gesture', gesture: 'stretch'};
   if (RX.toWork.test(t)) return {kind: 'move', place: 'desk'};
+  if (/\b(telephone|telephoner|appelle|passe un appel|make a call|take a call)\b/.test(t)) return {kind: 'move', place: 'booth'};
   if (RX.move.test(t) || /\b(voir|see|visit|rendre visite)\b/.test(t)) {
     if (RX.father.test(t)) return {kind: 'move', place: 'father'};
   }
@@ -1281,6 +1374,9 @@ function parseOrder(text: string): Order | null {
     if (RX.meeting.test(t)) return {kind: 'move', place: 'meeting'};
     if (RX.coffee.test(t)) return {kind: 'move', place: 'coffee'};
     if (RX.sofa.test(t)) return {kind: 'move', place: 'sofa'};
+    if (RX.booth.test(t)) return {kind: 'move', place: 'booth'};
+    if (RX.board.test(t)) return {kind: 'move', place: 'board'};
+    if (RX.bar.test(t)) return {kind: 'move', place: 'bar'};
     if (RX.desk.test(t)) return {kind: 'move', place: 'desk'};
   }
   return null;
@@ -1321,7 +1417,8 @@ function stripNames(text: string, who: Seat[]): string {
 const rich = (t: string) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const plain = (t: string) => t.replace(/\*\*(.+?)\*\*/g, '$1');
 
-const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee corner', meeting: 'the meeting table', sofa: 'the sofa', father: "Agent Father's office"};
+const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee bar', meeting: 'the meeting table', sofa: 'the lounge',
+  father: "Agent Father's office", booth: 'a phone booth', board: 'the whiteboard', bar: 'the high table'};
 function logLine(html: string, cls = ''): void {
   const ol = $('#chatlog');
   const li = document.createElement('li');

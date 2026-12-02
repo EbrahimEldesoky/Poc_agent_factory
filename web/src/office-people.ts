@@ -17,7 +17,7 @@ const CLIP: Record<Pose, string[]> = {
   type: ['sit_table_idle_neutral_01'],
   think: ['sit_table_gestic_thoughtful'],
   idle: ['sit_table_breathe_01', 'sit_table_idle_look_around'],
-  lean: ['sit_chair_idle_relaxed_01'],
+  lean: ['sit_chair_idle_relaxed_01', 'sit_chair_breathe_01'],
   cheer: ['cheer_01'],
   slump: ['sit_table_gestic_shrug_01'],
   paused: ['sit_chair_idle_waiting_01'],
@@ -29,6 +29,10 @@ const CLIP: Record<Pose, string[]> = {
   wave: ['wave_01'],
   dance: ['dancing_neutral'],
   listen: ['sit_table_breathe_01', 'sit_table_idle_look_around'],
+  phone: ['cell_phone_talk_01', 'cell_phone_textmessage'],
+  present: ['gestic_presentation_left_01'],
+  talk: ['gestic_talk_neutral_01'],
+  hear: ['gestic_listen_neutral_01'],
 };
 /** Seated poses whose clip is a standing one would make the person float: use a seated clip instead. */
 const SEATED_FALLBACK: Partial<Record<Pose, string>> = {cheer: 'sit_table_idle_neutral_01', wave: 'sit_table_breathe_01'};
@@ -107,9 +111,11 @@ export class Person {
 
   /** Same contract as the simple Character: called every frame with the pose the agent's state asks for. */
   animate(pose: Pose, t: number, dt: number, phase: number, seated: boolean): void {
-    let name = CLIP[pose][0];
+    // Only the clips this gender has (e.g. women text rather than phone in Rocketbox).
+    const variants = CLIP[pose].filter((n) => this.clips.has(n));
+    if (!variants.length) variants.push(CLIP.stand[0]);
+    let name = variants[0];
     if (seated && SEATED_FALLBACK[pose]) name = SEATED_FALLBACK[pose] as string;
-    const variants = CLIP[pose];
     if (!seated || !SEATED_FALLBACK[pose]) {
       if (variants.length > 1) {
         if (t > this.variantUntil || !variants.includes(this.currentName)) {
