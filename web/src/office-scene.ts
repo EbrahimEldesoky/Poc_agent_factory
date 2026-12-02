@@ -206,7 +206,9 @@ export interface Layout {
   meeting: {x: number; z: number; rot: number};
   meetingSpots: Spot[];
   /** Agent Father's private glass office (front-left corner) and where he sits. */
-  father: {x0: number; x1: number; z0: number; z1: number; desk: THREE.Vector3; chair: Spot};
+  father: {x0: number; x1: number; z0: number; z1: number; desk: THREE.Vector3; chair: Spot;
+    /** Door in the side glass wall: a point just outside and just inside, and the visitors' places. */
+    doorOut: THREE.Vector3; doorIn: THREE.Vector3; visitors: Spot[]};
   sofa: {x: number; z: number};
   sofaSpots: Spot[];
 }
@@ -248,8 +250,18 @@ export function computeLayout(n: number): Layout {
   const fz1 = depth / 2;
   const fz0 = fz1 - 4.4;
   const fdesk = new THREE.Vector3((fx0 + fx1) / 2 + 0.2, 0, (fz0 + fz1) / 2);
+  const doorZ = fz0 + 0.85;
+  // Visitors face him (towards -x): two chairs, then standing places behind them.
+  const visitors: Spot[] = [
+    {pos: new THREE.Vector3(fdesk.x + 1.05, 0, fdesk.z - 0.45), facing: -Math.PI / 2, seated: true},
+    {pos: new THREE.Vector3(fdesk.x + 1.05, 0, fdesk.z + 0.45), facing: -Math.PI / 2, seated: true},
+    {pos: new THREE.Vector3(fdesk.x + 1.75, 0, fdesk.z - 0.9), facing: -Math.PI / 2, seated: false},
+    {pos: new THREE.Vector3(fdesk.x + 1.75, 0, fdesk.z + 0.9), facing: -Math.PI / 2, seated: false},
+    {pos: new THREE.Vector3(fdesk.x + 1.75, 0, fdesk.z), facing: -Math.PI / 2, seated: false},
+  ];
   const father = {x0: fx0, x1: fx1, z0: fz0, z1: fz1, desk: fdesk,
-    chair: {pos: new THREE.Vector3(fdesk.x - 0.62, 0, fdesk.z), facing: Math.PI / 2, seated: true}};
+    chair: {pos: new THREE.Vector3(fdesk.x - 0.62, 0, fdesk.z), facing: Math.PI / 2, seated: true},
+    doorOut: new THREE.Vector3(fx1 + 0.6, 0, doorZ), doorIn: new THREE.Vector3(fx1 - 0.6, 0, doorZ), visitors};
   return {
     width, depth, height: 3.4, desks, father,
     coffee: new THREE.Vector3(width / 2 - 3.75, 0, bz + 1.15),
@@ -413,7 +425,7 @@ function buildFatherOffice(room: THREE.Object3D, M: Materials, L: Layout): void 
     room.add(m);
   };
   // Front wall (along x at z0) and side wall (along z at x1) with a door opening.
-  const door0 = f.z0 + 0.35;
+  const door0 = f.doorIn.z - 0.5;
   const door1 = door0 + 1.0;
   pane((f.x0 + f.x1) / 2, f.z0, f.x1 - f.x0, true);
   pane(f.x1, (door1 + f.z1) / 2, f.z1 - door1, false);
@@ -441,8 +453,9 @@ function buildFatherOffice(room: THREE.Object3D, M: Materials, L: Layout): void 
   signFront.rotation.y = Math.PI;
   room.add(signFront);
   // Two visitor chairs facing his desk, a rug.
-  officeChair(room, M, f.desk.x + 1.05, f.desk.z - 0.45, -Math.PI / 2);
-  officeChair(room, M, f.desk.x + 1.05, f.desk.z + 0.45, -Math.PI / 2);
+  // Visitor chairs, turned towards him (the backrest on the door side).
+  officeChair(room, M, f.visitors[0].pos.x, f.visitors[0].pos.z, Math.PI / 2);
+  officeChair(room, M, f.visitors[1].pos.x, f.visitors[1].pos.z, Math.PI / 2);
   const rug = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.6), new THREE.MeshStandardMaterial({color: 0x8a6f5a, roughness: 1}));
   rug.rotation.x = -Math.PI / 2;
   rug.position.set(f.desk.x + 0.1, 0.006, f.desk.z);

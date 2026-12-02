@@ -140,7 +140,7 @@ function defaultView(L: Layout): {pos: THREE.Vector3; target: THREE.Vector3} {
 }
 
 // ---------------------------------------------------------------- per-agent visual state
-type Place = 'desk' | 'coffee' | 'meeting' | 'sofa';
+type Place = 'desk' | 'coffee' | 'meeting' | 'sofa' | 'father';
 type Gesture = 'wave' | 'dance' | 'stretch' | 'cheer';
 interface Seat {
   agent: OfficeAgent;
@@ -249,11 +249,27 @@ function deskSpot(s: Seat): Spot {
   const c = layout.desks[s.index].chair;
   return {pos: new THREE.Vector3(c.x, 0, c.z - 0.02), facing: Math.PI, seated: true};
 }
-const isSeated = (s: Seat) => s.place === 'desk' || s.place === 'sofa' || (s.place === 'meeting' && !!s.spot?.seated);
+const isSeated = (s: Seat) => s.place === 'desk' || s.place === 'sofa' || ((s.place === 'meeting' || s.place === 'father') && !!s.spot?.seated);
 
 /** Simple office routing: step out of the chair, follow the aisle in front of the desks, then go in. */
+const insideFather = (v: THREE.Vector3) => {
+  const f = layout.father;
+  return v.x < f.x1 && v.x > f.x0 && v.z > f.z0 && v.z < f.z1;
+};
+
+/** Paths in and out of Agent Father's office go through its door. */
 function route(s: Seat, to: THREE.Vector3): THREE.Vector3[] {
-  const p = s.ch.root.position;
+  const f = layout.father;
+  const from = s.ch.root.position;
+  const head = insideFather(from) ? [f.doorIn.clone(), f.doorOut.clone()] : [];
+  if (insideFather(to)) {
+    const outside = routeOutside(s, head.length ? f.doorOut : from, f.doorOut);
+    return [...head, ...outside, f.doorIn.clone(), to.clone()];
+  }
+  return [...head, ...routeOutside(s, head.length ? f.doorOut : from, to)];
+}
+
+function routeOutside(s: Seat, p: THREE.Vector3, to: THREE.Vector3): THREE.Vector3[] {
   const aisle = layout.desks[s.index].aisleZ;
   const chair = layout.desks[s.index].chair;
   const pts: THREE.Vector3[] = [];
@@ -287,7 +303,9 @@ function sendTo(s: Seat, place: Place, ordered: boolean, stay = 0): void {
     s.spot = null;
     s.path = route(s, deskSpot(s).pos);
   } else {
-    const spot = freeSpot(place === 'meeting' ? layout.meetingSpots : place === 'sofa' ? layout.sofaSpots : coffeeSpots(), place, s);
+    const spots = place === 'meeting' ? layout.meetingSpots : place === 'sofa' ? layout.sofaSpots
+      : place === 'father' ? layout.father.visitors : coffeeSpots();
+    const spot = freeSpot(spots, place, s);
     s.spot = spot;
     s.path = route(s, spot.pos);
   }
@@ -305,6 +323,7 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
   if (s.asleep) return {pose: 'sleep', seated: isSeated(s)};
   if (s.place === 'coffee') return {pose: 'drink', seated: false};
   if (s.place === 'sofa') return {pose: 'lean', seated: true};
+  if (s.place === 'father') return s.spot?.seated ? {pose: 'listen', seated: true} : {pose: 'stand', seated: false};
   if (s.place === 'meeting') {
     const thinking = BUSY.includes(s.agent.status);
     return s.spot?.seated ? {pose: thinking ? 'think' : 'listen', seated: true} : {pose: 'stand', seated: false};
@@ -1045,6 +1064,7 @@ function renderFatherPanel(): void {
 
 const FATHER_RX = /\b(agent ?father|agentfather|le pere|the father)\b/;
 const mentionsFather = (text: string) => FATHER_RX.test(norm(text));
+const FATHER_FIRST = /^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfather)\b/;
 
 /** "Agent Father, …": orders stay visual (he keeps his office), anything else goes to his real chat. */
 function handleFather(text: string): void {
@@ -1226,6 +1246,7 @@ const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u
 const RX = {
   everyone: /\b(tout le monde|tous|toutes|everyone|everybody|all of you|team|equipe|l equipe)\b/,
   move: /\b(va|vas|allez|aller|go|move|rejoins|rejoignez|rejoindre|venez|viens|retourne|retournez|retourner|reviens|revenez|revenir|back|come|filez|file|installe|installez|assieds|asseyez|prenez|prends|take)\b/,
+  father: /\b(agent ?father|agentfather)\b/,
   meeting: /\b(reunion|meeting|salle de reunion|table de reunion)\b/,
   coffee: /\b(cafe|coffee|cuisine|kitchen|machine a cafe)\b/,
   sofa: /\b(canape|sofa|banquette|lounge|coin detente|detente)\b/,
@@ -1253,6 +1274,9 @@ function parseOrder(text: string): Order | null {
   if (RX.wave.test(t)) return {kind: 'gesture', gesture: 'wave'};
   if (RX.stretch.test(t)) return {kind: 'gesture', gesture: 'stretch'};
   if (RX.toWork.test(t)) return {kind: 'move', place: 'desk'};
+  if (RX.move.test(t) || /\b(voir|see|visit|rendre visite)\b/.test(t)) {
+    if (RX.father.test(t)) return {kind: 'move', place: 'father'};
+  }
   if (RX.move.test(t)) {
     if (RX.meeting.test(t)) return {kind: 'move', place: 'meeting'};
     if (RX.coffee.test(t)) return {kind: 'move', place: 'coffee'};
@@ -1297,7 +1321,7 @@ function stripNames(text: string, who: Seat[]): string {
 const rich = (t: string) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const plain = (t: string) => t.replace(/\*\*(.+?)\*\*/g, '$1');
 
-const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee corner', meeting: 'the meeting table', sofa: 'the sofa'};
+const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee corner', meeting: 'the meeting table', sofa: 'the sofa', father: "Agent Father's office"};
 function logLine(html: string, cls = ''): void {
   const ol = $('#chatlog');
   const li = document.createElement('li');
@@ -1496,7 +1520,11 @@ $('#cmd').addEventListener('submit', (e) => {
   if (!text) return;
   input.value = '';
   logLine(`<span class="you">You</span> ${esc(text)}`, 'you');
-  if (mentionsFather(text) || (selected === FATHER && !addresseesNamed(text).length)) {
+  const named = addresseesNamed(text);
+  const toFather = named.length === 0
+    ? mentionsFather(text) || selected === FATHER
+    : FATHER_FIRST.test(norm(text)); // "Agent Father, ask Alex…" vs "Alex, go to Agent Father's office"
+  if (toFather) {
     handleFather(text);
     return;
   }
