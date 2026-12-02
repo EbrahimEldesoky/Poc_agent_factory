@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/agentfather.php';
+require_once __DIR__ . '/agent_ops.php';
 
 if (!class_exists('HttpError')) {
     final class HttpError extends RuntimeException {}
@@ -97,7 +98,7 @@ function evaluate_cors(string $method, ?string $origin, ?string $host, string $a
         'Vary' => 'Origin',
         'Access-Control-Allow-Credentials' => 'true',
         'Access-Control-Allow-Headers' => 'Content-Type, X-CSRF-Token',
-        'Access-Control-Allow-Methods' => 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods' => 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     ];
 }
 
@@ -181,6 +182,8 @@ function public_agent(array $a, ?array $job = null): array
         $acct = substr($acct, 0, 4) . str_repeat('•', strlen($acct) - 6) . substr($acct, -2);
     }
     $iso = fn(?string $t) => $t ? (new DateTimeImmutable($t))->format(DATE_ATOM) : null;
+    $skills = isset($a['skills']) ? (json_decode((string)$a['skills'], true) ?: []) : [];
+    $features = isset($a['features']) ? (json_decode((string)$a['features'], true) ?: []) : [];
     return [
         'id' => $a['id'],
         'name' => $a['name'],
@@ -192,6 +195,8 @@ function public_agent(array $a, ?array $job = null): array
         'runtime' => $a['runtime'],
         'model' => $a['model'],
         'restricted' => json_decode($a['allowed_users'], true) !== [],
+        'skills_count' => count(array_filter($skills, fn($s) => ($s['enabled'] ?? true) === true)),
+        'features' => (object)$features,
         'state_reason' => $a['state_reason'],
         'last_message_at' => $iso($a['last_message_at']),
         'created_at' => $iso($a['created_at']),
@@ -225,7 +230,10 @@ function switch_job_type(string $state, bool $on): ?string
 function switch_agent(string $agentId, array $u, bool $on): array
 {
     $pdo = pdo();
-    $pdo->beginTransaction();
+    $ownTx = !$pdo->inTransaction();
+    if ($ownTx) {
+        $pdo->beginTransaction();
+    }
     try {
         $a = q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id'])
             ?? api_fail(404, 'Agent not found');
@@ -237,9 +245,11 @@ function switch_agent(string $agentId, array $u, bool $on): array
             q('UPDATE agents SET enabled=?, state=? WHERE id=? AND tenant_id=?', $on, $on ? 'starting' : 'stopping', $a['id'], $u['tenant_id']);
             event($a['tenant_id'], $a['id'], $on ? 'switch_on' : 'switch_off', 'requested');
         }
-        $pdo->commit();
+        if ($ownTx) {
+            $pdo->commit();
+        }
     } catch (Throwable $e) {
-        if ($pdo->inTransaction()) {
+        if ($ownTx && $pdo->inTransaction()) {
             $pdo->rollBack();
         }
         throw $e;
@@ -270,7 +280,6 @@ function confirm_agent_session(string $sid, array $u, array $body): array
 
     $pdo = pdo();
     $pdo->beginTransaction();
-    $secretRef = null;
     try {
         $s = q1(
             'SELECT * FROM agentfather_sessions WHERE id=? AND tenant_id=? AND user_id=? FOR UPDATE',
@@ -288,73 +297,33 @@ function confirm_agent_session(string $sid, array $u, array $body): array
         if (!is_array($state) || !array_key_exists('asking', $state) || $state['asking'] !== null) {
             api_fail(422, "Answer all of AgentFather's questions first.");
         }
-        [$cfg, $err] = validate_config(af_build_config((array)($state['answers'] ?? [])));
+        $cfg = af_build_config((array)($state['answers'] ?? []));
         if (!$cfg) {
-            api_fail(422, 'Configuration rejected by the platform: ' . ($err ?? 'incomplete'));
+            api_fail(422, 'Configuration rejected by the platform: incomplete');
         }
-        $enabled = $GLOBALS['af_enabled_providers'] ?? null;
-        if ($enabled !== null && !in_array(AF_MODEL_PROVIDER[$cfg['model']], $enabled, true)) {
-            api_fail(422, 'The model provider for this agent is not connected. Open Model providers, or click Change and pick another model.');
-        }
-        if ($cfg['channel_type'] === 'whatsapp') {
-            api_fail(422, 'WhatsApp is not available in this POC yet. Click Change and choose Telegram.');
-        }
-
-        try {
-            $sec = broker('POST', '/secrets', ['kind' => 'telegram', 'value' => $token]);
-        } catch (StepError $e) {
-            $code = $e->getCode();
-            api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
-        }
-        $secretRef = (string)($sec['secret_ref'] ?? '');
-
-        $aid = uuid4();
-        q(
-            "INSERT INTO agents(id, tenant_id, name, job, instructions, prohibited_tasks, channel_type, channel_account,
-                 secret_ref, enabled, state, runtime, model, allowed_users) VALUES (?,?,?,?,?,?::jsonb,?,?,?,true,'starting',?,?,?::jsonb)",
-            $aid,
-            $u['tenant_id'],
-            $cfg['name'],
-            $cfg['job'],
-            $cfg['instructions'],
-            json_encode($cfg['prohibited_tasks']),
-            $cfg['channel_type'],
-            $sec['account'],
-            $secretRef,
-            $cfg['runtime'],
-            $cfg['model'],
-            json_encode($cfg['allowed_users'])
+        $agent = provision_new_agent(
+            $u,
+            $cfg,
+            $token,
+            [],
+            [],
+            function () use ($s, $u): void {
+                $updated = q1(
+                    "UPDATE agentfather_sessions SET status='confirmed' WHERE id=? AND tenant_id=? AND user_id=? AND status='open' RETURNING id",
+                    $s['id'],
+                    $u['tenant_id'],
+                    $u['id']
+                );
+                if (!$updated) {
+                    api_fail(409, 'This conversation is already closed');
+                }
+            }
         );
-        $updated = q1(
-            "UPDATE agentfather_sessions SET status='confirmed' WHERE id=? AND tenant_id=? AND user_id=? AND status='open' RETURNING id",
-            $s['id'],
-            $u['tenant_id'],
-            $u['id']
-        );
-        if (!$updated) {
-            api_fail(409, 'This conversation is already closed');
-        }
-        $a = q1('SELECT * FROM agents WHERE id=? AND tenant_id=?', $aid, $u['tenant_id']);
-        if (!$a) {
-            throw new RuntimeException('Failed to read created agent');
-        }
-        event($u['tenant_id'], $aid, 'config_validated', 'completed');
-        $jid = enqueue($a, 'create');
-        if ($jid === null) {
-            throw new RuntimeException('Failed to enqueue create job');
-        }
         $pdo->commit();
-        return public_agent($a, active_job($aid, $u['tenant_id']));
+        return $agent;
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
-        }
-        if ($secretRef !== null && $secretRef !== '') {
-            try {
-                broker('DELETE', '/secrets/' . $secretRef);
-            } catch (Throwable) {
-                error_log("confirm compensation failed for secret $secretRef");
-            }
         }
         throw $e;
     }

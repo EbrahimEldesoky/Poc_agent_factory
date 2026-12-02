@@ -14,6 +14,7 @@
     <nav>
       <a class="active" href="/" id="nav-agents"><span class="nav-ico">◉</span> Agents</a>
       <a href="#providers" id="nav-providers"><span class="nav-ico">✦</span> Model providers</a>
+      <a href="#agent-father" id="nav-agentfather"><span class="nav-ico">⚡</span> Agent Father</a>
       <a href="/office" id="nav-office"><span class="nav-ico">▦</span> 3D Office</a>
     </nav>
     <div class="sidebar-foot"><span id="me"></span><button class="link" id="logout">Sign out</button></div>
@@ -23,16 +24,20 @@
       <div id="view-agents">
       <header class="page-head">
         <h1>Agents</h1>
-        <button class="btn primary" id="create">Create agent</button>
+        <div class="row-btns af-head-actions">
+          <button class="btn" id="open-af">⚡ Agent Father</button>
+          <button class="btn primary" id="create">Create agent</button>
+        </div>
       </header>
       <div class="panel">
         <table class="agents" id="table">
           <thead><tr><th>Agent</th><th>Channel</th><th>State</th><th>Last message</th><th>On / off</th><th>Actions</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
-        <p class="empty" id="empty" hidden>No agents yet. Click Create agent to talk to AgentFather.</p>
+        <p class="empty" id="empty" hidden>No agents yet. Click Create agent or open Agent Father.</p>
       </div>
       </div>
+
       <div id="view-providers" hidden>
         <header class="page-head">
           <div><h1>Model providers</h1>
@@ -41,7 +46,38 @@
         </header>
         <p class="prov-notice" id="prov-notice" hidden></p>
         <div class="prov-grid" id="prov-grid"></div>
+        <section class="af-prov-section">
+          <div class="af-prov-head">
+            <div>
+              <h2>Agent Father provider</h2>
+              <p class="page-sub">Dedicated AI provider and API key for Agent Father (isolated Hermes runtime) to edit agents, add skills &amp; features, and manage deployments.</p>
+            </div>
+          </div>
+          <div id="af-prov-box"></div>
+        </section>
         <p class="muted small prov-foot">Keys go straight to the deployment broker's secrets store and are checked with the provider. They are never stored in the database or shown again.</p>
+      </div>
+
+      <div id="view-agentfather" hidden>
+        <header class="page-head">
+          <div class="af-title-row">
+            <h1>Agent Father</h1>
+            <span class="badge active" id="af-rt-badge" hidden></span>
+          </div>
+          <div class="row-btns af-head-actions">
+            <select id="af-session-select" aria-label="Saved chats"></select>
+            <button class="btn" id="af-del-chat" type="button" hidden>Delete chat</button>
+            <button class="btn" id="af-new-chat" type="button">+ New chat</button>
+          </div>
+        </header>
+        <section class="panel af-chat-panel">
+          <div class="af-chat-body" id="af-chat-body"></div>
+          <div class="af-question-dock" id="af-question-dock" hidden></div>
+          <form class="af-composer" id="af-form">
+            <textarea id="af-input" rows="2" placeholder="Ask Agent Father anything — build an agent, edit configs, add skills or features…"></textarea>
+            <button class="btn primary" id="af-send" type="submit">Send</button>
+          </form>
+        </section>
       </div>
     </section>
     <aside class="side" id="side" hidden>
@@ -54,6 +90,7 @@
     </aside>
   </main>
 </div>
+
 <dialog id="confirm-del">
   <form method="dialog">
     <h3>Delete agent?</h3>
@@ -61,6 +98,22 @@
     <div class="row-btns"><button class="btn" value="cancel">Cancel</button><button class="btn danger" value="ok">Delete</button></div>
   </form>
 </dialog>
+
+<dialog id="edit-agent-dlg" class="edit-dlg">
+  <form id="edit-agent-form">
+    <div class="edit-dlg-head">
+      <h3 id="edit-dlg-title">Edit agent</h3>
+      <button type="button" class="icon" id="edit-dlg-close" aria-label="Close">✕</button>
+    </div>
+    <div class="edit-dlg-body" id="edit-dlg-body"></div>
+    <p class="error" id="edit-dlg-err" hidden></p>
+    <div class="row-btns">
+      <button type="button" class="btn" id="edit-dlg-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="edit-dlg-save">Save changes</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/qrcode.js"></script>
 <script src="/app.js"></script>
 </body>

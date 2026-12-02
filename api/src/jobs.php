@@ -95,7 +95,7 @@ function enqueue(array $agent, string $type): ?string
 
 function manifest(array $a): array
 {
-    return [
+    $m = [
         'agent_id' => $a['id'],
         'name' => $a['name'],
         'job' => $a['job'],
@@ -107,16 +107,29 @@ function manifest(array $a): array
         'model' => $a['model'],
         'allowed_users' => json_decode($a['allowed_users'], true),
     ];
+    if (array_key_exists('skills', $a) && $a['skills'] !== null) {
+        $skills = is_string($a['skills']) ? json_decode($a['skills'], true) : $a['skills'];
+        if (is_array($skills) && $skills !== []) {
+            $m['skills'] = $skills;
+        }
+    }
+    if (array_key_exists('features', $a) && $a['features'] !== null) {
+        $features = is_string($a['features']) ? json_decode($a['features'], true) : $a['features'];
+        if (is_array($features) && $features !== []) {
+            $m['features'] = $features;
+        }
+    }
+    return $m;
 }
 
 /**
  * Whether a job must keep the agent's data volume (sessions, memory) when it (re)creates the
  * container or rolls back. Only a first creation that never got the agent running may drop it;
- * Off/On and re-creating an agent that already ran always keep it.
+ * Off/On, reconfigure, and re-creating an agent that already ran always keep it.
  */
 function keeps_agent_data(string $jobType, string $agentId): bool
 {
-    if ($jobType === 'enable') {
+    if ($jobType === 'enable' || $jobType === 'reconfigure') {
         return true;
     }
     return q1(
@@ -222,13 +235,14 @@ function run_job(array $job): void
     };
 
     // Decided before the job runs: its own health check must not turn a first create into a "re-create".
-    $keepData = in_array($job['type'], ['create', 'enable'], true) && keeps_agent_data($job['type'], $aid);
+    $keepData = in_array($job['type'], ['create', 'enable', 'reconfigure'], true) && keeps_agent_data($job['type'], $aid);
     $dataQuery = $keepData ? ['keep_data' => 'true'] : [];
 
     try {
         switch ($job['type']) {
             case 'create':
             case 'enable':
+            case 'reconfigure':
                 set_agent($aid, ['state' => 'starting', 'state_reason' => null]);
                 $step('validate_config', function () use ($a) {
                     if ($a['channel_type'] !== 'telegram') {
@@ -262,7 +276,7 @@ function run_job(array $job): void
             error_log("job $jid crashed: " . get_class($e));
         }
         $failedStep = q1('SELECT current_step FROM jobs WHERE id=?', $jid)['current_step'] ?? null;
-        if (in_array($job['type'], ['create', 'enable'], true)) {
+        if (in_array($job['type'], ['create', 'enable', 'reconfigure'], true)) {
             q("UPDATE jobs SET state='rolling_back', lease_expires_at = now() + interval '180 seconds', updated_at=now() WHERE id=?", $jid);
             try {
                 broker('DELETE', "/agents/$aid", null, ['secret_ref' => $a['secret_ref'] ?? '', 'keep_secret' => 'true'] + $dataQuery);

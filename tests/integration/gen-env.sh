@@ -14,5 +14,6 @@ OWNER_PASSWORD=Ci-$(rand 12)
 ANTHROPIC_API_KEY=sk-ant-api03-ci$(rand 24)
 WEB_PORT=${WEB_PORT:-3999}
 EGRESS_NAME=${EGRESS_NAME:-af-egress-ci}
+AGENT_FATHER_NAME=${AGENT_FATHER_NAME:-af-agentfather-ci}
 ENV
 echo "wrote $out"

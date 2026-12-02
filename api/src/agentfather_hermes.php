@@ -1,0 +1,971 @@
+<?php
+declare(strict_types=1);
+/*
+ * Hermes-backed Agent Father orchestrator + Streamable HTTP MCP server.
+ *
+ * Agent Father runs in its own isolated Hermes container (unmodified nousresearch/hermes-agent image)
+ * and communicates with this API strictly over POST /internal/mcp using a session-derived token.
+ * Every mutating request stages a validated proposal for explicit owner confirmation.
+ */
+
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/jobs.php';
+require_once __DIR__ . '/security.php';
+require_once __DIR__ . '/agent_ops.php';
+
+const AF_TURN_LOCK = 7_406_221_102;
+
+/** @internal Allows unit/contract tests to mock the isolated Hermes HTTP API server. */
+function set_hermes_handler(?callable $handler): void
+{
+    hermes_handler($handler, true);
+}
+
+function hermes_handler(?callable $override = null, bool $replace = false): ?callable
+{
+    static $handler = null;
+    if ($replace) {
+        $handler = $override;
+    }
+    return $handler;
+}
+
+function af_mcp_token(): string
+{
+    $secret = (string)getenv('SESSION_SECRET');
+    return hash_hmac('sha256', 'agentfather-mcp-v1', $secret);
+}
+
+function af_mcp_authorize(?string $provided): bool
+{
+    return verify_csrf_token(af_mcp_token(), $provided);
+}
+
+function hermes_api_call(array $runtime, string $method, string $path, ?array $json = null, int $timeout = 150): array
+{
+    $custom = hermes_handler();
+    if ($custom !== null) {
+        return $custom($runtime, $method, $path, $json, $timeout);
+    }
+
+    $url = rtrim((string)$runtime['url'], '/') . $path;
+    $ch = curl_init($url);
+    $headers = ['Authorization: Bearer ' . (string)$runtime['api_key']];
+    $opts = [
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_CONNECTTIMEOUT => 5,
+    ];
+    if ($json !== null) {
+        $headers[] = 'Content-Type: application/json';
+        $opts[CURLOPT_POSTFIELDS] = json_encode($json, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+    $opts[CURLOPT_HTTPHEADER] = $headers;
+    curl_setopt_array($ch, $opts);
+    $body = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    if ($body === false || $code === 0) {
+        throw new StepError('Agent Father runtime is unreachable', 502);
+    }
+    $data = json_decode($body, true);
+    return [$code, is_array($data) ? $data : ['raw' => $body]];
+}
+
+function ensure_hermes_session(array $runtime, string $hermesSessionId): void
+{
+    [$code] = hermes_api_call($runtime, 'GET', '/api/sessions/' . rawurlencode($hermesSessionId), null, 15);
+    if ($code === 200) {
+        return;
+    }
+    $title = 'Agent Father · ' . $hermesSessionId;
+    [$createCode, $createBody] = hermes_api_call($runtime, 'POST', '/api/sessions', [
+        'id' => $hermesSessionId,
+        'title' => $title,
+        'source' => 'api_server',
+    ], 15);
+    if ($createCode === 400 && (($createBody['error']['code'] ?? '') === 'invalid_title')) {
+        $title .= '-' . bin2hex(random_bytes(3));
+        [$createCode, $createBody] = hermes_api_call($runtime, 'POST', '/api/sessions', [
+            'id' => $hermesSessionId,
+            'title' => $title,
+            'source' => 'api_server',
+        ], 15);
+    }
+    if ($createCode >= 400 && $createCode !== 409) {
+        $msg = $createBody['error']['message'] ?? $createBody['detail'] ?? "HTTP $createCode";
+        throw new StepError("Could not start Agent Father session: $msg", 502);
+    }
+}
+
+function send_hermes_chat_turn(array $runtime, string $hermesSessionId, string $message): string
+{
+    ensure_hermes_session($runtime, $hermesSessionId);
+    [$code, $resp] = hermes_api_call(
+        $runtime,
+        'POST',
+        '/api/sessions/' . rawurlencode($hermesSessionId) . '/chat',
+        ['message' => $message],
+        150
+    );
+    if ($code === 404) {
+        ensure_hermes_session($runtime, $hermesSessionId);
+        [$code, $resp] = hermes_api_call(
+            $runtime,
+            'POST',
+            '/api/sessions/' . rawurlencode($hermesSessionId) . '/chat',
+            ['message' => $message],
+            150
+        );
+    }
+    if ($code >= 400) {
+        $msg = $resp['error']['message'] ?? $resp['detail'] ?? "Hermes returned HTTP $code";
+        throw new StepError("Agent Father failed: $msg", 502);
+    }
+    $status = (string)($resp['status'] ?? 'completed');
+    $content = trim((string)($resp['message']['content'] ?? ''));
+    if ($status === 'failed' && $content === '') {
+        $errDetail = $resp['error']['message'] ?? $resp['error'] ?? '';
+        $suffix = is_string($errDetail) && $errDetail !== '' ? " ($errDetail)" : ' (check your provider API key or model).';
+        throw new StepError('Agent Father could not complete this turn' . $suffix, 502);
+    }
+    return $content !== '' ? $content : 'Done.';
+}
+
+// ---------------------------------------------------------------- Chat + Proposal Persistence
+
+function af_chat_list(array $u): array
+{
+    $rows = q(
+        'SELECT id, title, messages, created_at, updated_at FROM agentfather_chats WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 50',
+        $u['tenant_id'],
+        $u['id']
+    );
+    return array_map(function (array $r): array {
+        $msgs = is_string($r['messages']) ? json_decode($r['messages'], true) : $r['messages'];
+        return [
+            'id' => $r['id'],
+            'title' => $r['title'],
+            'message_count' => is_array($msgs) ? count($msgs) : 0,
+            'created_at' => (new DateTimeImmutable($r['created_at']))->format(DATE_ATOM),
+            'updated_at' => (new DateTimeImmutable($r['updated_at']))->format(DATE_ATOM),
+        ];
+    }, $rows);
+}
+
+function af_chat_delete(string $chatId, array $u): array
+{
+    $chat = af_chat_row($chatId, $u);
+    $pdo = pdo();
+    $pdo->beginTransaction();
+    try {
+        q('DELETE FROM agentfather_proposals WHERE chat_id=? AND tenant_id=? AND user_id=?', $chat['id'], $u['tenant_id'], $u['id']);
+        q('DELETE FROM agentfather_chats WHERE id=? AND tenant_id=? AND user_id=?', $chat['id'], $u['tenant_id'], $u['id']);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+    return ['deleted' => true];
+}
+
+function af_chat_title_from_text(string $text): string
+{
+    $line = trim((string)preg_replace('/\s+/', ' ', $text));
+    if (mb_strlen($line) <= 48) {
+        return $line;
+    }
+    return mb_substr($line, 0, 45) . '…';
+}
+
+function af_chat_get_or_create(array $u): array
+{
+    $row = q1(
+        'SELECT * FROM agentfather_chats WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 1',
+        $u['tenant_id'],
+        $u['id']
+    );
+    if ($row) {
+        return $row;
+    }
+    return af_chat_create($u);
+}
+
+function af_chat_create(array $u): array
+{
+    $id = uuid4();
+    $hermesSid = 'af_' . str_replace('-', '', $id);
+    $greeting = "Hi, I'm Agent Father. Tell me what kind of agent you'd like to build or update, and I'll walk through the options with you.";
+    $msgs = [['role' => 'assistant', 'content' => $greeting]];
+    q(
+        'INSERT INTO agentfather_chats(id, tenant_id, user_id, title, hermes_session_id, messages) VALUES (?,?,?,?,?,?::jsonb)',
+        $id,
+        $u['tenant_id'],
+        $u['id'],
+        'Agent Father',
+        $hermesSid,
+        json_encode($msgs, JSON_UNESCAPED_UNICODE)
+    );
+    return q1('SELECT * FROM agentfather_chats WHERE id=? AND tenant_id=? AND user_id=?', $id, $u['tenant_id'], $u['id']);
+}
+
+function af_chat_row(string $chatId, array $u): array
+{
+    if (!is_uuid($chatId)) {
+        api_fail(404, 'Chat not found');
+    }
+    return q1('SELECT * FROM agentfather_chats WHERE id=? AND tenant_id=? AND user_id=?', $chatId, $u['tenant_id'], $u['id'])
+        ?? api_fail(404, 'Chat not found');
+}
+
+function af_proposal_out(array $p): array
+{
+    return [
+        'id' => $p['id'],
+        'chat_id' => $p['chat_id'],
+        'agent_id' => $p['agent_id'],
+        'action_type' => $p['action_type'],
+        'title' => $p['title'],
+        'summary' => $p['summary'],
+        'payload' => is_string($p['payload']) ? json_decode($p['payload'], true) : $p['payload'],
+        'status' => $p['status'],
+        'result_note' => $p['result_note'],
+        'created_at' => (new DateTimeImmutable($p['created_at']))->format(DATE_ATOM),
+        'applied_at' => $p['applied_at'] ? (new DateTimeImmutable($p['applied_at']))->format(DATE_ATOM) : null,
+    ];
+}
+
+function af_chat_out(array $chat): array
+{
+    $proposals = q(
+        'SELECT * FROM agentfather_proposals WHERE chat_id=? AND tenant_id=? AND user_id=? ORDER BY created_at ASC',
+        $chat['id'],
+        $chat['tenant_id'],
+        $chat['user_id']
+    );
+    $pendingQ = isset($chat['pending_question']) && $chat['pending_question'] !== null
+        ? (is_string($chat['pending_question']) ? json_decode($chat['pending_question'], true) : $chat['pending_question'])
+        : null;
+    $sessions = af_chat_list(['id' => $chat['user_id'], 'tenant_id' => $chat['tenant_id']]);
+    return [
+        'id' => $chat['id'],
+        'title' => $chat['title'],
+        'messages' => is_string($chat['messages']) ? json_decode($chat['messages'], true) : $chat['messages'],
+        'pending_question' => is_array($pendingQ) ? $pendingQ : null,
+        'proposals' => array_map('af_proposal_out', $proposals),
+        'sessions' => $sessions,
+        'created_at' => (new DateTimeImmutable($chat['created_at']))->format(DATE_ATOM),
+        'updated_at' => (new DateTimeImmutable($chat['updated_at']))->format(DATE_ATOM),
+    ];
+}
+
+function af_chat_send_message(string $chatId, array $u, string $rawText): array
+{
+    $text = trim(redact($rawText));
+    if ($text === '') {
+        api_fail(422, 'Type a message for Agent Father.');
+    }
+    if (mb_strlen($text) > 4000) {
+        api_fail(422, 'Message must be under 4000 characters.');
+    }
+    $chat = af_chat_row($chatId, $u);
+
+    // Persist the user's message & chat title right away so switching views never loses it.
+    $msgs = is_string($chat['messages']) ? json_decode($chat['messages'], true) : $chat['messages'];
+    if (!is_array($msgs)) {
+        $msgs = [];
+    }
+    $msgs[] = ['role' => 'user', 'content' => $text];
+    $nextTitle = $chat['title'] === 'Agent Father' ? af_chat_title_from_text($text) : $chat['title'];
+    q(
+        'UPDATE agentfather_chats SET title=?, messages=?::jsonb, pending_question=NULL, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
+        $nextTitle,
+        json_encode($msgs, JSON_UNESCAPED_UNICODE),
+        $chat['id'],
+        $u['tenant_id'],
+        $u['id']
+    );
+
+    try {
+        $runtime = broker('POST', '/agentfather/runtime/ensure', [
+            'mcp_url' => 'http://api:8000/internal/mcp',
+            'mcp_token' => af_mcp_token(),
+        ], [], 90);
+    } catch (StepError $e) {
+        $code = $e->getCode();
+        api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
+    }
+
+    pdo()->exec('SELECT pg_advisory_lock(' . AF_TURN_LOCK . ')');
+    $turnId = uuid4();
+    try {
+        q(
+            "UPDATE agentfather_chats SET active_turn_id=?, active_turn_expires_at = now() + interval '180 seconds', updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?",
+            $turnId,
+            $chat['id'],
+            $u['tenant_id'],
+            $u['id']
+        );
+        $reply = redact(send_hermes_chat_turn($runtime, $chat['hermes_session_id'], $text));
+    } finally {
+        q(
+            'UPDATE agentfather_chats SET active_turn_id=NULL, active_turn_expires_at=NULL WHERE id=? AND active_turn_id=?',
+            $chat['id'],
+            $turnId
+        );
+        pdo()->exec('SELECT pg_advisory_unlock(' . AF_TURN_LOCK . ')');
+    }
+
+    $fresh = af_chat_row($chat['id'], $u);
+    $freshMsgs = is_string($fresh['messages']) ? json_decode($fresh['messages'], true) : $fresh['messages'];
+    if (!is_array($freshMsgs)) {
+        $freshMsgs = $msgs;
+    }
+    $freshMsgs[] = ['role' => 'assistant', 'content' => $reply];
+
+    q(
+        'UPDATE agentfather_chats SET messages=?::jsonb, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
+        json_encode($freshMsgs, JSON_UNESCAPED_UNICODE),
+        $chat['id'],
+        $u['tenant_id'],
+        $u['id']
+    );
+    return af_chat_out(af_chat_row($chat['id'], $u));
+}
+
+function af_apply_proposal(string $proposalId, array $u, array $body = []): array
+{
+    if (!is_uuid($proposalId)) {
+        api_fail(404, 'Proposal not found');
+    }
+    $pdo = pdo();
+    $pdo->beginTransaction();
+    try {
+        $p = q1(
+            'SELECT * FROM agentfather_proposals WHERE id=? AND tenant_id=? AND user_id=? FOR UPDATE',
+            $proposalId,
+            $u['tenant_id'],
+            $u['id']
+        );
+        if (!$p) {
+            api_fail(404, 'Proposal not found');
+        }
+        if ($p['status'] !== 'pending') {
+            api_fail(409, 'This action has already been ' . $p['status']);
+        }
+        $payload = is_string($p['payload']) ? json_decode($p['payload'], true) : $p['payload'];
+        $agent = null;
+        $note = '';
+        $targetAgentId = $p['agent_id'];
+
+        switch ($p['action_type']) {
+            case 'create':
+                $token = trim((string)($body['telegram_token'] ?? ''));
+                $agent = provision_new_agent(
+                    $u,
+                    $payload['config'],
+                    $token,
+                    $payload['skills'] ?? [],
+                    $payload['features'] ?? []
+                );
+                $targetAgentId = $agent['id'];
+                $note = "Created agent {$agent['name']} ({$agent['channel_account']}). Deployment started.";
+                break;
+            case 'edit':
+                $agent = edit_agent((string)$p['agent_id'], $u, $payload['patch']);
+                $note = "Updated {$agent['name']}.";
+                break;
+            case 'skills':
+                $agent = edit_agent((string)$p['agent_id'], $u, ['skills' => $payload['skills']]);
+                $note = "Updated skills for {$agent['name']}.";
+                break;
+            case 'features':
+                $agent = edit_agent((string)$p['agent_id'], $u, ['features' => $payload['features']]);
+                $note = "Updated features for {$agent['name']}.";
+                break;
+            case 'switch':
+                $agent = switch_agent((string)$p['agent_id'], $u, (bool)$payload['enabled']);
+                $note = ((bool)$payload['enabled'] ? 'Switched On ' : 'Switched Off ') . $agent['name'] . '.';
+                break;
+            case 'redeploy':
+                $agent = redeploy_agent((string)$p['agent_id'], $u);
+                $note = "Redeploy queued for {$agent['name']}.";
+                break;
+            case 'delete':
+                $res = delete_agent_now((string)$p['agent_id'], $u);
+                $note = "Deletion queued for {$res['name']}.";
+                break;
+            default:
+                api_fail(422, 'Unsupported proposal action');
+        }
+
+        $updated = q1(
+            "UPDATE agentfather_proposals SET status='applied', agent_id=?, result_note=?, applied_at=now() WHERE id=? AND tenant_id=? AND user_id=? RETURNING *",
+            $targetAgentId,
+            $note,
+            $p['id'],
+            $u['tenant_id'],
+            $u['id']
+        );
+        $pdo->commit();
+        return ['proposal' => af_proposal_out($updated), 'agent' => $agent];
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+function af_reject_proposal(string $proposalId, array $u): array
+{
+    if (!is_uuid($proposalId)) {
+        api_fail(404, 'Proposal not found');
+    }
+    $updated = q1(
+        "UPDATE agentfather_proposals SET status='rejected', result_note='Dismissed by owner', applied_at=now()
+         WHERE id=? AND tenant_id=? AND user_id=? AND status='pending' RETURNING *",
+        $proposalId,
+        $u['tenant_id'],
+        $u['id']
+    );
+    if (!$updated) {
+        $exists = q1('SELECT status FROM agentfather_proposals WHERE id=? AND tenant_id=? AND user_id=?', $proposalId, $u['tenant_id'], $u['id']);
+        if (!$exists) {
+            api_fail(404, 'Proposal not found');
+        }
+        api_fail(409, 'This action has already been ' . $exists['status']);
+    }
+    return ['proposal' => af_proposal_out($updated)];
+}
+
+// ---------------------------------------------------------------- Streamable HTTP MCP Server
+
+function af_mcp_tools(): array
+{
+    return [
+        [
+            'name' => 'list_agents',
+            'description' => 'List all non-deleted AI agents in Agent Factory with their state, runtime, model, skills, features, and channel.',
+            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
+        ],
+        [
+            'name' => 'get_agent',
+            'description' => 'Get full details of one agent (instructions, prohibited tasks, skills, features, allowed users, recent events) by UUID or name.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => ['agent' => ['type' => 'string', 'description' => 'Agent UUID or exact name']],
+                'required' => ['agent'],
+            ],
+        ],
+        [
+            'name' => 'get_agent_logs',
+            'description' => 'Read recent platform events/logs for an agent by UUID or name.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'agent' => ['type' => 'string', 'description' => 'Agent UUID or name'],
+                    'limit' => ['type' => 'integer', 'description' => 'Max events (1-40, default 20)'],
+                ],
+                'required' => ['agent'],
+            ],
+        ],
+        [
+            'name' => 'list_connected_providers',
+            'description' => 'List connected agent model providers, allowed model IDs, and supported runtimes.',
+            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
+        ],
+        [
+            'name' => 'list_skill_catalog',
+            'description' => 'List curated built-in skill templates and supported platform features that can be added to any agent.',
+            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
+        ],
+        [
+            'name' => 'propose_create_agent',
+            'description' => 'Stage a validated proposal to create a new Telegram AI agent. Never ask for or pass a Telegram bot token here; the confirmation Action Card asks the owner securely.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'name' => ['type' => 'string', 'description' => '2-40 characters'],
+                    'job' => ['type' => 'string', 'description' => 'Short 3-160 char role summary'],
+                    'instructions' => ['type' => 'string', 'description' => 'System instructions (5-4000 chars)'],
+                    'prohibited_tasks' => ['type' => 'array', 'items' => ['type' => 'string']],
+                    'runtime' => ['type' => 'string', 'enum' => ['openclaw', 'hermes']],
+                    'model' => ['type' => 'string', 'description' => 'Model ID from list_connected_providers'],
+                    'allowed_users' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional numeric Telegram user IDs (empty = anyone)'],
+                    'skills' => ['type' => 'array', 'items' => ['type' => 'object']],
+                    'features' => ['type' => 'object'],
+                ],
+                'required' => ['name', 'job', 'instructions', 'runtime', 'model'],
+            ],
+        ],
+        [
+            'name' => 'propose_edit_agent',
+            'description' => 'Stage a proposal to edit an existing agent (name, job, instructions, prohibited_tasks, runtime, model, allowed_users).',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'agent' => ['type' => 'string', 'description' => 'Agent UUID or name'],
+                    'name' => ['type' => 'string'],
+                    'job' => ['type' => 'string'],
+                    'instructions' => ['type' => 'string'],
+                    'prohibited_tasks' => ['type' => 'array', 'items' => ['type' => 'string']],
+                    'runtime' => ['type' => 'string', 'enum' => ['openclaw', 'hermes']],
+                    'model' => ['type' => 'string'],
+                    'allowed_users' => ['type' => 'array', 'items' => ['type' => 'string']],
+                ],
+                'required' => ['agent'],
+            ],
+        ],
+        [
+            'name' => 'propose_manage_skills',
+            'description' => 'Stage a proposal to add, update, toggle, remove, or replace skills on an agent.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'agent' => ['type' => 'string', 'description' => 'Agent UUID or name'],
+                    'operation' => ['type' => 'string', 'enum' => ['add', 'update', 'remove', 'toggle', 'replace']],
+                    'catalog_id' => ['type' => 'string', 'description' => 'Optional ID from list_skill_catalog when adding'],
+                    'skill_id' => ['type' => 'string', 'description' => 'Skill slug id for remove/toggle'],
+                    'enabled' => ['type' => 'boolean'],
+                    'skill' => ['type' => 'object', 'description' => 'Custom skill {id, name, description, instructions, enabled}'],
+                    'skills' => ['type' => 'array', 'items' => ['type' => 'object']],
+                ],
+                'required' => ['agent', 'operation'],
+            ],
+        ],
+        [
+            'name' => 'propose_manage_features',
+            'description' => 'Stage a proposal to toggle or configure platform features (memory, web_search, reasoning, auto_escalate, response_style, welcome_message).',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'agent' => ['type' => 'string', 'description' => 'Agent UUID or name'],
+                    'features' => ['type' => 'object'],
+                ],
+                'required' => ['agent', 'features'],
+            ],
+        ],
+        [
+            'name' => 'propose_switch_agent',
+            'description' => 'Stage a proposal to switch an agent On (enabled=true) or Off (enabled=false).',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'agent' => ['type' => 'string', 'description' => 'Agent UUID or name'],
+                    'enabled' => ['type' => 'boolean'],
+                ],
+                'required' => ['agent', 'enabled'],
+            ],
+        ],
+        [
+            'name' => 'propose_redeploy_agent',
+            'description' => 'Stage a proposal to restart/redeploy an agent container.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => ['agent' => ['type' => 'string', 'description' => 'Agent UUID or name']],
+                'required' => ['agent'],
+            ],
+        ],
+        [
+            'name' => 'ask_user_question',
+            'description' => 'Display 1 to 3 interactive clarification questions with clickable options (with a Recommended choice first) in the UI dock directly above the input box. Use this whenever a user request has open dimensions (purpose, audience, tone, language, runtime, model, access, skills, or features) so the user can pick an option or type a custom answer step-by-step.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'questions' => [
+                        'type' => 'array',
+                        'minItems' => 1,
+                        'maxItems' => 3,
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'question' => ['type' => 'string', 'description' => 'Clear question in the user language'],
+                                'multi_select' => ['type' => 'boolean', 'description' => 'True to allow selecting multiple choices'],
+                                'options' => [
+                                    'type' => 'array',
+                                    'minItems' => 2,
+                                    'maxItems' => 5,
+                                    'items' => [
+                                        'type' => 'object',
+                                        'properties' => [
+                                            'label' => ['type' => 'string', 'description' => 'Concise option label'],
+                                            'description' => ['type' => 'string', 'description' => 'Optional short note on this angle'],
+                                            'recommended' => ['type' => 'boolean', 'description' => 'True on the best recommended choice'],
+                                        ],
+                                        'required' => ['label'],
+                                    ],
+                                ],
+                            ],
+                            'required' => ['question', 'options'],
+                        ],
+                    ],
+                ],
+                'required' => ['questions'],
+            ],
+        ],
+        [
+            'name' => 'propose_delete_agent',
+            'description' => 'Stage a proposal to permanently delete an agent and its container/volume/token.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => ['agent' => ['type' => 'string', 'description' => 'Agent UUID or name']],
+                'required' => ['agent'],
+            ],
+        ],
+    ];
+}
+
+function mcp_resolve_agent(string $ref, string $tenantId): array
+{
+    $needle = trim($ref);
+    if ($needle === '') {
+        api_fail(422, 'Specify an agent name or ID.');
+    }
+    if (is_uuid($needle)) {
+        return q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $needle, $tenantId)
+            ?? api_fail(404, "Agent '$needle' not found.");
+    }
+    $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' AND LOWER(name)=LOWER(?)", $tenantId, $needle);
+    if (count($rows) === 1) {
+        return $rows[0];
+    }
+    if (count($rows) > 1) {
+        api_fail(409, "Multiple agents are named '$needle'. Specify the agent UUID.");
+    }
+    api_fail(404, "Agent '$needle' not found.");
+}
+
+function mcp_create_proposal(array $ctx, ?string $agentId, string $actionType, string $title, string $summary, array $payload): array
+{
+    $pid = uuid4();
+    q(
+        'INSERT INTO agentfather_proposals(id, chat_id, tenant_id, user_id, agent_id, action_type, title, summary, payload) VALUES (?,?,?,?,?,?,?,?,?::jsonb)',
+        $pid,
+        $ctx['chat_id'],
+        $ctx['tenant_id'],
+        $ctx['user_id'],
+        $agentId,
+        $actionType,
+        $title,
+        $summary,
+        json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)
+    );
+    return [
+        'status' => 'pending_confirmation',
+        'proposal_id' => $pid,
+        'action_type' => $actionType,
+        'title' => $title,
+        'summary' => $summary,
+        'note' => 'Action Card created for the owner. Summarize the proposal and ask them to click Approve & Apply.',
+    ];
+}
+
+function validate_pending_questions(mixed $raw): array
+{
+    if (!is_array($raw) || count($raw) < 1 || count($raw) > 3) {
+        api_fail(422, 'questions must be a list of 1 to 3 questions.');
+    }
+    $clean = [];
+    foreach ($raw as $item) {
+        if (!is_array($item)) {
+            api_fail(422, 'Each question must be an object.');
+        }
+        $qText = trim(redact((string)($item['question'] ?? '')));
+        if (mb_strlen($qText) < 2 || mb_strlen($qText) > 400) {
+            api_fail(422, 'Question text must be 2-400 characters.');
+        }
+        $opts = $item['options'] ?? null;
+        if (!is_array($opts) || count($opts) < 2 || count($opts) > 5) {
+            api_fail(422, 'Each question must have 2 to 5 options.');
+        }
+        $cleanOpts = [];
+        $hasRec = false;
+        foreach ($opts as $opt) {
+            if (!is_array($opt)) {
+                api_fail(422, 'Each option must be an object.');
+            }
+            $label = trim(redact((string)($opt['label'] ?? '')));
+            if (mb_strlen($label) < 1 || mb_strlen($label) > 140) {
+                api_fail(422, 'Option label must be 1-140 characters.');
+            }
+            $desc = trim(redact((string)($opt['description'] ?? '')));
+            if (mb_strlen($desc) > 240) {
+                $desc = mb_substr($desc, 0, 240);
+            }
+            $rec = (bool)($opt['recommended'] ?? false);
+            if ($rec && !$hasRec) {
+                $hasRec = true;
+            } else {
+                $rec = false;
+            }
+            $cleanOpts[] = ['label' => $label, 'description' => $desc, 'recommended' => $rec];
+        }
+        if (!$hasRec) {
+            $cleanOpts[0]['recommended'] = true;
+        }
+        // Always put the recommended choice first so the UI and user scan predictably.
+        usort($cleanOpts, fn($a, $b) => ($b['recommended'] ? 1 : 0) <=> ($a['recommended'] ? 1 : 0));
+        $clean[] = [
+            'question' => $qText,
+            'multi_select' => (bool)($item['multi_select'] ?? false),
+            'options' => $cleanOpts,
+        ];
+    }
+    return ['id' => uuid4(), 'questions' => $clean];
+}
+
+function mcp_active_context(): array
+{
+    $row = q1(
+        'SELECT id AS chat_id, tenant_id, user_id FROM agentfather_chats WHERE active_turn_id IS NOT NULL AND active_turn_expires_at > now() ORDER BY updated_at DESC LIMIT 1'
+    );
+    if (!$row) {
+        api_fail(409, 'No active Agent Father turn context.');
+    }
+    return $row;
+}
+
+function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): array
+{
+    $ctx = $ctxOverride ?? mcp_active_context();
+    $u = ['id' => $ctx['user_id'], 'tenant_id' => $ctx['tenant_id']];
+    $enabledProviders = $GLOBALS['af_enabled_providers'] ?? [];
+
+    switch ($name) {
+        case 'list_agents':
+            $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' ORDER BY created_at DESC", $u['tenant_id']);
+            return array_map(fn($a) => public_agent($a, active_job($a['id'], $u['tenant_id'])) + [
+                'skills' => decode_agent_skills($a),
+            ], $rows);
+
+        case 'get_agent':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            return agent_detail_payload($a, $u);
+
+        case 'get_agent_logs':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $limit = max(1, min(40, (int)($args['limit'] ?? 20)));
+            $events = q(
+                "SELECT timestamp, type, state, result, duration_ms FROM events WHERE agent_id=? AND tenant_id=? ORDER BY id DESC LIMIT $limit",
+                $a['id'],
+                $u['tenant_id']
+            );
+            return ['agent_id' => $a['id'], 'name' => $a['name'], 'state' => $a['state'], 'events' => $events];
+
+        case 'list_connected_providers':
+            $models = [];
+            foreach (AF_MODELS as $label => $id) {
+                $prov = AF_MODEL_PROVIDER[$id];
+                $models[] = ['id' => $id, 'label' => $label, 'provider' => $prov, 'connected' => in_array($prov, $enabledProviders, true)];
+            }
+            return [
+                'connected_providers' => $enabledProviders,
+                'runtimes' => array_values(AF_RUNTIMES),
+                'models' => $models,
+            ];
+
+        case 'list_skill_catalog':
+            return ['skills' => skill_catalog(), 'features' => feature_catalog()];
+
+        case 'ask_user_question':
+            $payload = validate_pending_questions($args['questions'] ?? null);
+            q(
+                'UPDATE agentfather_chats SET pending_question=?::jsonb, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
+                json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                $ctx['chat_id'],
+                $ctx['tenant_id'],
+                $ctx['user_id']
+            );
+            return [
+                'status' => 'question_displayed_to_user',
+                'question_count' => count($payload['questions']),
+                'note' => 'The interactive question card with clickable options (and Recommended badge) is now shown above the input box. Reply with only 1 brief sentence and wait for the user choice.',
+            ];
+
+        case 'propose_create_agent':
+            $cfgInput = [
+                'name' => trim((string)($args['name'] ?? '')),
+                'job' => trim((string)($args['job'] ?? '')),
+                'instructions' => trim((string)($args['instructions'] ?? '')),
+                'prohibited_tasks' => $args['prohibited_tasks'] ?? [],
+                'channel_type' => 'telegram',
+                'runtime' => (string)($args['runtime'] ?? 'openclaw'),
+                'model' => (string)($args['model'] ?? ''),
+                'allowed_users' => array_values(array_map('strval', (array)($args['allowed_users'] ?? []))),
+            ];
+            [$validCfg, $cfgErr] = validate_config($cfgInput);
+            if (!$validCfg) {
+                api_fail(422, $cfgErr ?? 'Invalid configuration');
+            }
+            if (!in_array(AF_MODEL_PROVIDER[$validCfg['model']], $enabledProviders, true)) {
+                api_fail(422, "Model '{$validCfg['model']}' requires a connected provider (" . AF_MODEL_PROVIDER[$validCfg['model']] . ').');
+            }
+            $skills = [];
+            foreach ((array)($args['skills'] ?? []) as $skItem) {
+                if (is_array($skItem)) {
+                    $skills = apply_skill_operation($skills, 'add', $skItem);
+                }
+            }
+            [$cleanFeatures, $ftErr] = validate_features($args['features'] ?? []);
+            if ($cleanFeatures === null) {
+                api_fail(422, $ftErr ?? 'Invalid features');
+            }
+            $summary = "Create {$validCfg['name']} ({$validCfg['runtime']} · {$validCfg['model']}) on Telegram"
+                . ($skills ? ' with ' . count($skills) . ' skill(s)' : '') . '.';
+            return mcp_create_proposal($ctx, null, 'create', "Create agent: {$validCfg['name']}", $summary, [
+                'config' => $validCfg,
+                'skills' => $skills,
+                'features' => (object)$cleanFeatures,
+            ]);
+
+        case 'propose_edit_agent':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $patch = [];
+            foreach (['name', 'job', 'instructions', 'prohibited_tasks', 'runtime', 'model', 'allowed_users'] as $k) {
+                if (array_key_exists($k, $args)) {
+                    $patch[$k] = $k === 'allowed_users' ? array_values(array_map('strval', (array)$args[$k])) : $args[$k];
+                }
+            }
+            if ($patch === []) {
+                api_fail(422, 'Provide at least one field to update.');
+            }
+            $merged = [
+                'name' => $patch['name'] ?? $a['name'],
+                'job' => $patch['job'] ?? $a['job'],
+                'instructions' => $patch['instructions'] ?? $a['instructions'],
+                'prohibited_tasks' => $patch['prohibited_tasks'] ?? (json_decode((string)$a['prohibited_tasks'], true) ?: []),
+                'channel_type' => $a['channel_type'],
+                'runtime' => $patch['runtime'] ?? $a['runtime'],
+                'model' => $patch['model'] ?? $a['model'],
+                'allowed_users' => $patch['allowed_users'] ?? (json_decode((string)$a['allowed_users'], true) ?: []),
+            ];
+            [$validCfg, $cfgErr] = validate_config($merged);
+            if (!$validCfg) {
+                api_fail(422, $cfgErr ?? 'Invalid agent configuration');
+            }
+            if (array_key_exists('model', $patch) && !in_array(AF_MODEL_PROVIDER[$validCfg['model']], $enabledProviders, true)) {
+                api_fail(422, "Model '{$validCfg['model']}' requires a connected provider.");
+            }
+            $summary = "Update " . implode(', ', array_keys($patch)) . " on {$a['name']}"
+                . (in_array($a['state'], ['active', 'unhealthy'], true) ? ' and redeploy container.' : '.');
+            return mcp_create_proposal($ctx, $a['id'], 'edit', "Edit agent: {$a['name']}", $summary, [
+                'agent_name' => $a['name'],
+                'patch' => $patch,
+            ]);
+
+        case 'propose_manage_skills':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $op = (string)($args['operation'] ?? '');
+            $nextSkills = apply_skill_operation(decode_agent_skills($a), $op, $args);
+            $names = array_map(fn($s) => $s['name'] . (($s['enabled'] ?? true) ? '' : ' (off)'), $nextSkills);
+            $summary = "Apply skill change ($op) on {$a['name']}. Active skills: " . ($names ? implode(', ', $names) : 'none') . '.';
+            return mcp_create_proposal($ctx, $a['id'], 'skills', "Update skills: {$a['name']}", $summary, [
+                'agent_name' => $a['name'],
+                'operation' => $op,
+                'skills' => $nextSkills,
+            ]);
+
+        case 'propose_manage_features':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $incoming = $args['features'] ?? null;
+            if (!is_array($incoming) || $incoming === []) {
+                api_fail(422, 'Provide features to update.');
+            }
+            $merged = array_merge(decode_agent_features($a), $incoming);
+            if (array_key_exists('welcome_message', $merged) && trim((string)$merged['welcome_message']) === '') {
+                unset($merged['welcome_message']);
+            }
+            [$cleanFeatures, $ftErr] = validate_features($merged);
+            if ($cleanFeatures === null) {
+                api_fail(422, $ftErr ?? 'Invalid features');
+            }
+            $summary = "Update features (" . implode(', ', array_keys($incoming)) . ") on {$a['name']}.";
+            return mcp_create_proposal($ctx, $a['id'], 'features', "Update features: {$a['name']}", $summary, [
+                'agent_name' => $a['name'],
+                'features' => (object)$cleanFeatures,
+            ]);
+
+        case 'propose_switch_agent':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $on = $args['enabled'] ?? null;
+            if (!is_bool($on)) {
+                api_fail(422, 'enabled must be boolean.');
+            }
+            $jobType = switch_job_type($a['state'], $on);
+            if ($jobType === null) {
+                api_fail(409, "{$a['name']} is already " . ($on ? 'on' : 'off') . '.');
+            }
+            $label = $on ? 'Turn On' : 'Turn Off';
+            return mcp_create_proposal($ctx, $a['id'], 'switch', "$label: {$a['name']}", "$label agent {$a['name']} ({$a['channel_account']}).", [
+                'agent_name' => $a['name'],
+                'enabled' => $on,
+            ]);
+
+        case 'propose_redeploy_agent':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            return mcp_create_proposal($ctx, $a['id'], 'redeploy', "Redeploy: {$a['name']}", "Rebuild and restart {$a['name']} keeping its data volume.", [
+                'agent_name' => $a['name'],
+            ]);
+
+        case 'propose_delete_agent':
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            return mcp_create_proposal($ctx, $a['id'], 'delete', "Delete agent: {$a['name']}", "Permanently stop {$a['name']} ({$a['channel_account']}) and remove its container, volume, and bot token.", [
+                'agent_name' => $a['name'],
+            ]);
+
+        default:
+            api_fail(404, "Unknown MCP tool: $name");
+    }
+}
+
+/** Handles one JSON-RPC 2.0 MCP message and returns ['status' => int, 'body' => ?array]. */
+function handle_mcp_payload(array $rpc, ?array $ctxOverride = null): array
+{
+    $id = $rpc['id'] ?? null;
+    $method = (string)($rpc['method'] ?? '');
+    $params = is_array($rpc['params'] ?? null) ? $rpc['params'] : [];
+
+    if ($id === null && str_starts_with($method, 'notifications/')) {
+        return ['status' => 202, 'body' => null];
+    }
+
+    $ok = fn(mixed $result) => ['status' => 200, 'body' => ['jsonrpc' => '2.0', 'id' => $id, 'result' => $result]];
+    $err = fn(int $code, string $msg) => ['status' => 200, 'body' => ['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => $code, 'message' => $msg]]];
+
+    switch ($method) {
+        case 'initialize':
+            $reqVersion = (string)($params['protocolVersion'] ?? '2025-03-26');
+            $supported = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
+            $version = in_array($reqVersion, $supported, true) ? $reqVersion : '2025-03-26';
+            return $ok([
+                'protocolVersion' => $version,
+                'capabilities' => ['tools' => new stdClass()],
+                'serverInfo' => ['name' => 'agent-factory-mcp', 'version' => '1.0.0'],
+            ]);
+        case 'ping':
+            return $ok(new stdClass());
+        case 'tools/list':
+            return $ok(['tools' => af_mcp_tools()]);
+        case 'tools/call':
+            $toolName = (string)($params['name'] ?? '');
+            $toolArgs = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+            try {
+                $res = mcp_call_tool($toolName, $toolArgs, $ctxOverride);
+                return $ok([
+                    'content' => [['type' => 'text', 'text' => json_encode($res, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)]],
+                    'isError' => false,
+                ]);
+            } catch (HttpError $e) {
+                return $ok([
+                    'content' => [['type' => 'text', 'text' => $e->getMessage()]],
+                    'isError' => true,
+                ]);
+            }
+        default:
+            return $err(-32601, "Method not found: $method");
+    }
+}

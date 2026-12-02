@@ -5,6 +5,8 @@ require_once __DIR__ . '/mock_pdo.php';
 require_once __DIR__ . '/../api/src/config.php';
 require_once __DIR__ . '/../api/src/db.php';
 require_once __DIR__ . '/../api/src/agentfather.php';
+require_once __DIR__ . '/../api/src/agent_ops.php';
+require_once __DIR__ . '/../api/src/agentfather_hermes.php';
 require_once __DIR__ . '/../api/src/jobs.php';
 require_once __DIR__ . '/../api/src/security.php';
 require_once __DIR__ . '/../api/src/office.php';
@@ -869,6 +871,323 @@ test('office messages: refused when empty, a runtime command, agent off, or too 
     assert_eq(1, $sent);
     assert_true(!str_contains($out['reply'], 'sk-ant-'), 'secrets in replies are masked');
     set_broker_handler(null);
+});
+
+// ---------------------------------------------------------------- 6. Agent Father provider, skills, features, edit, MCP & proposals
+test('Agent Father provider validates OpenAI keys, stores 0600, never leaks secrets, and generates Hermes config', function () {
+    $fakeOpenAI = 'sk-' . str_repeat('a', 24);
+    assert_eq('api_key', provider_key_kind('openai', $fakeOpenAI));
+    assert_throws(HttpError::class, fn() => provider_key_kind('openai', 'sk-ant-api03-' . str_repeat('b', 24)), 422);
+
+    $dir = sys_get_temp_dir() . '/af_test_prov_' . bin2hex(random_bytes(4));
+    mkdir($dir, 0700, true);
+    try {
+        store_af_provider_credential('openai', 'gpt-4.1', $fakeOpenAI, fn() => true, $dir);
+        $st = af_provider_status($dir);
+        assert_eq(true, $st['configured']);
+        assert_eq('openai', $st['provider']);
+        assert_eq('gpt-4.1', $st['model']);
+        assert_true(!str_contains(json_encode($st), $fakeOpenAI), 'status must never contain secret key');
+        assert_eq(0600, fileperms(af_provider_file($dir)) & 0777);
+
+        delete_af_provider_credential($dir);
+        assert_eq(false, af_provider_status($dir)['configured']);
+        assert_true(is_file(af_provider_off_file($dir)));
+    } finally {
+        array_map('unlink', glob("$dir/*") ?: []);
+        @unlink("$dir/.secrets.lock");
+        @rmdir($dir);
+    }
+
+    $cfg = af_hermes_config('openai', 'gpt-4.1', 'http://api:8000/internal/mcp');
+    assert_true(str_contains($cfg, 'provider: openai-api'));
+    assert_true(str_contains($cfg, 'http://api:8000/internal/mcp'));
+    assert_true(str_contains($cfg, '${AGENT_FATHER_MCP_TOKEN}'));
+});
+
+test('skills and features validate, preserve default-deny when off, and unlock cleanly when enabled', function () {
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $sk = apply_skill_operation([], 'add', ['catalog_id' => 'faq-knowledge-base']);
+    assert_eq(1, count($sk));
+    $sk = apply_skill_operation($sk, 'toggle', ['skill_id' => 'faq-knowledge-base', 'enabled' => false]);
+    assert_eq(false, $sk[0]['enabled']);
+    $sk = apply_skill_operation($sk, 'toggle', ['skill_id' => 'faq-knowledge-base', 'enabled' => true]);
+
+    $m = validate_manifest([
+        'agent_id' => $aid,
+        'name' => 'Nova',
+        'job' => 'Support',
+        'instructions' => 'Be helpful and accurate.',
+        'prohibited_tasks' => ['Give legal advice'],
+        'channel_type' => 'telegram',
+        'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'runtime' => 'hermes',
+        'model' => 'claude-sonnet-4-6',
+        'allowed_users' => [],
+        'skills' => $sk,
+        'features' => ['memory' => true, 'web_search' => true, 'response_style' => 'concise'],
+    ], $aid);
+
+    $hc = hermes_config($m);
+    assert_true(str_contains($hc, 'memory_enabled: true'));
+    assert_true(!str_contains(explode('disabled_toolsets:', $hc)[1], 'skills,'));
+
+    $m['runtime'] = 'openclaw';
+    $oc = json_decode(openclaw_config($m), true);
+    assert_true(in_array('web_search', $oc['tools']['allow'], true));
+    assert_true(in_array('exec', $oc['tools']['deny'], true));
+
+    // Nested directory entries in tar() include every ancestor directory.
+    $archive = tar(['workspace/skills/faq-knowledge-base/SKILL.md' => skill_md($sk[0])], 1000);
+    assert_true(str_contains($archive, 'workspace/'));
+    assert_true(str_contains($archive, 'workspace/skills/'));
+    assert_true(str_contains($archive, 'workspace/skills/faq-knowledge-base/'));
+});
+
+test('edit_agent updates active agents with reconfigure job keeping data', function () {
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $u = ['id' => 'u1', 'tenant_id' => $tid];
+    $agent = [
+        'id' => $aid, 'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support',
+        'instructions' => 'Old instructions.', 'prohibited_tasks' => '[]',
+        'channel_type' => 'telegram', 'channel_account' => '@nova', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'enabled' => true, 'state' => 'active', 'runtime' => 'openclaw', 'model' => 'claude-sonnet-4-6',
+        'allowed_users' => '[]', 'skills' => '[]', 'features' => '{}',
+        'state_reason' => null, 'last_message_at' => null, 'created_at' => '2026-01-01T00:00:00Z',
+    ];
+    $jobsQueued = [];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$agent, &$jobsQueued): array {
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=?')) {
+            return ['rows' => [$agent]];
+        }
+        if (str_starts_with($sql, 'UPDATE agents SET name=?')) {
+            $agent['name'] = $params[0];
+            $agent['instructions'] = $params[2];
+            $agent['skills'] = $params[7];
+            $agent['features'] = $params[8];
+            $agent['state'] = $params[9];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO jobs')) {
+            $jobsQueued[] = $params[3];
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    $GLOBALS['af_enabled_providers'] = ['anthropic'];
+    $out = edit_agent($aid, $u, [
+        'instructions' => 'New improved instructions.',
+        'features' => ['memory' => true],
+    ]);
+    unset($GLOBALS['af_enabled_providers']);
+
+    assert_eq('starting', $out['state']);
+    assert_eq(['reconfigure'], $jobsQueued);
+    assert_true(keeps_agent_data('reconfigure', $aid));
+});
+
+test('MCP endpoint authorizes token, validates proposals, and applies/rejects safely', function () {
+    putenv('SESSION_SECRET=' . str_repeat('ab', 16));
+    $tok = af_mcp_token();
+    assert_true(af_mcp_authorize($tok));
+    assert_true(!af_mcp_authorize('wrong-token'));
+
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $cid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $ctx = ['chat_id' => $cid, 'tenant_id' => $tid, 'user_id' => $uid];
+    $u = ['id' => $uid, 'tenant_id' => $tid];
+    $otherU = ['id' => 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'tenant_id' => 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'];
+
+    $agent = [
+        'id' => $aid, 'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support',
+        'instructions' => 'Original prompt.', 'prohibited_tasks' => '[]',
+        'channel_type' => 'telegram', 'channel_account' => '@nova', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'enabled' => true, 'state' => 'inactive', 'runtime' => 'hermes', 'model' => 'claude-sonnet-4-6',
+        'allowed_users' => '[]', 'skills' => '[]', 'features' => '{}',
+        'state_reason' => null, 'last_message_at' => null, 'created_at' => '2026-01-01T00:00:00Z',
+    ];
+    $proposals = [];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$agent, &$proposals, $tid, $uid): array {
+        if (str_contains($sql, 'FROM agents WHERE tenant_id=?') && str_contains($sql, 'LOWER(name)')) {
+            return ['rows' => strtolower($params[1]) === 'nova' ? [$agent] : []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=?')) {
+            return ['rows' => $params[0] === $agent['id'] && $params[1] === $tid ? [$agent] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO agentfather_proposals')) {
+            $proposals[$params[0]] = [
+                'id' => $params[0], 'chat_id' => $params[1], 'tenant_id' => $params[2], 'user_id' => $params[3],
+                'agent_id' => $params[4], 'action_type' => $params[5], 'title' => $params[6],
+                'summary' => $params[7], 'payload' => $params[8], 'status' => 'pending',
+                'result_note' => null, 'created_at' => gmdate(DATE_ATOM), 'applied_at' => null,
+            ];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_proposals WHERE id=?')) {
+            $pid = $params[0];
+            if (isset($proposals[$pid]) && $proposals[$pid]['tenant_id'] === $params[1] && $proposals[$pid]['user_id'] === $params[2]) {
+                return ['rows' => [$proposals[$pid]]];
+            }
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE agentfather_proposals SET status='applied'")) {
+            $pid = $params[2];
+            $proposals[$pid]['status'] = 'applied';
+            $proposals[$pid]['result_note'] = $params[1];
+            return ['rows' => [$proposals[$pid]]];
+        }
+        if (str_starts_with($sql, 'UPDATE agents SET name=?')) {
+            $agent['skills'] = $params[7];
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    $GLOBALS['af_enabled_providers'] = ['anthropic'];
+    $init = handle_mcp_payload(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-03-26']], $ctx);
+    assert_eq('agent-factory-mcp', $init['body']['result']['serverInfo']['name']);
+
+    $call = handle_mcp_payload([
+        'jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/call',
+        'params' => ['name' => 'propose_manage_skills', 'arguments' => ['agent' => 'Nova', 'operation' => 'add', 'catalog_id' => 'lead-qualification']],
+    ], $ctx);
+    assert_eq(false, $call['body']['result']['isError']);
+    $res = json_decode($call['body']['result']['content'][0]['text'], true);
+    $pid = $res['proposal_id'];
+
+    // Cross-tenant apply refused with 404
+    assert_throws(HttpError::class, fn() => af_apply_proposal($pid, $otherU), 404);
+
+    // Owner applies proposal -> updates skills, then duplicate apply returns 409
+    $applied = af_apply_proposal($pid, $u);
+    assert_eq('applied', $applied['proposal']['status']);
+    assert_eq(1, $applied['agent']['skills_count']);
+    assert_throws(HttpError::class, fn() => af_apply_proposal($pid, $u), 409);
+
+    // ask_user_question guarantees a recommended choice first and persists pending_question
+    $savedPending = null;
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$savedPending): array {
+        if (str_starts_with($sql, 'UPDATE agentfather_chats SET pending_question=')) {
+            $savedPending = json_decode($params[0], true);
+        }
+        return ['rows' => []];
+    }));
+    $qCall = handle_mcp_payload([
+        'jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call',
+        'params' => [
+            'name' => 'ask_user_question',
+            'arguments' => [
+                'questions' => [[
+                    'question' => 'Which tone fits best?',
+                    'multi_select' => false,
+                    'options' => [
+                        ['label' => 'Formal'],
+                        ['label' => 'Friendly and warm', 'description' => 'Best for customer chat', 'recommended' => true],
+                    ],
+                ]],
+            ],
+        ],
+    ], $ctx);
+    assert_eq(false, $qCall['body']['result']['isError']);
+    assert_eq('Friendly and warm', $savedPending['questions'][0]['options'][0]['label']);
+    assert_eq(true, $savedPending['questions'][0]['options'][0]['recommended']);
+    unset($GLOBALS['af_enabled_providers']);
+});
+
+test('Agent Father unique session titles, persistent chat history on error, session CRUD, and tool_search config', function () {
+    $cfg = af_hermes_config('gemini', 'gemini-2.5-flash', 'http://api:8000/internal/mcp');
+    assert_true(str_contains($cfg, "tool_search:\n    enabled: \"off\""), 'MCP tools must stay eager (not deferred)');
+
+    $calls = [];
+    set_hermes_handler(function (array $rt, string $method, string $path, ?array $json) use (&$calls): array {
+        $calls[] = [$method, $path, $json];
+        if ($method === 'GET' && str_starts_with($path, '/api/sessions/')) {
+            return [404, ['detail' => 'not found']];
+        }
+        if ($method === 'POST' && $path === '/api/sessions') {
+            $createCalls = array_values(array_filter($calls, fn($c) => $c[0] === 'POST' && $c[1] === '/api/sessions'));
+            if (count($createCalls) === 1) {
+                return [400, ['error' => ['code' => 'invalid_title', 'message' => 'duplicate title']]];
+            }
+            return [200, ['session_id' => $json['id'] ?? '']];
+        }
+        return [500, []];
+    });
+    try {
+        ensure_hermes_session(['url' => 'http://hermes:8642', 'api_key' => 'x'], 'af_1234');
+        $postCreates = array_values(array_filter($calls, fn($c) => $c[0] === 'POST' && $c[1] === '/api/sessions'));
+        assert_eq(2, count($postCreates), 'retries POST /api/sessions with salted unique title on invalid_title');
+        assert_eq('Agent Father · af_1234', $postCreates[0][2]['title']);
+        assert_true($postCreates[1][2]['title'] !== $postCreates[0][2]['title']);
+    } finally {
+        set_hermes_handler(null);
+    }
+
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $cid1 = 'dddddddd-dddd-4ddd-8ddd-111111111111';
+    $cid2 = 'dddddddd-dddd-4ddd-8ddd-222222222222';
+    $u = ['id' => $uid, 'tenant_id' => $tid];
+    $otherU = ['id' => 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'tenant_id' => $tid];
+
+    $chats = [
+        $cid1 => [
+            'id' => $cid1, 'tenant_id' => $tid, 'user_id' => $uid,
+            'title' => 'Agent Father', 'hermes_session_id' => 'af_one',
+            'messages' => json_encode([['role' => 'assistant', 'content' => 'Hi']]),
+            'pending_question' => null, 'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:00:00Z',
+        ],
+        $cid2 => [
+            'id' => $cid2, 'tenant_id' => $tid, 'user_id' => $uid,
+            'title' => 'Old support chat', 'hermes_session_id' => 'af_two',
+            'messages' => json_encode([['role' => 'assistant', 'content' => 'Hi'], ['role' => 'user', 'content' => 'Old']]),
+            'pending_question' => null, 'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:01:00Z',
+        ],
+    ];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$chats): array {
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_chats WHERE id=?')) {
+            $row = $chats[$params[0]] ?? null;
+            return ['rows' => ($row && $row['tenant_id'] === $params[1] && $row['user_id'] === $params[2]) ? [$row] : []];
+        }
+        if (str_starts_with($sql, 'UPDATE agentfather_chats SET title=?')) {
+            $id = $params[2];
+            $chats[$id]['title'] = $params[0];
+            $chats[$id]['messages'] = $params[1];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, messages, created_at, updated_at FROM agentfather_chats')) {
+            return ['rows' => array_values(array_filter($chats, fn($c) => $c['tenant_id'] === $params[0] && $c['user_id'] === $params[1]))];
+        }
+        if (str_starts_with($sql, 'DELETE FROM agentfather_chats WHERE id=?')) {
+            unset($chats[$params[0]]);
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    set_broker_handler(function (): array {
+        throw new StepError('Connect an Agent Father provider API key first.', 422);
+    });
+    try {
+        assert_throws(HttpError::class, fn() => af_chat_send_message($cid1, $u, 'Build me a clinic booking bot'), 422);
+    } finally {
+        set_broker_handler(null);
+    }
+
+    $savedMsgs = json_decode($chats[$cid1]['messages'], true);
+    assert_eq(2, count($savedMsgs), 'user message must stay persisted even when runtime throws');
+    assert_eq('Build me a clinic booking bot', $savedMsgs[1]['content']);
+    assert_eq('Build me a clinic booking bot', $chats[$cid1]['title']);
+
+    $list = af_chat_list($u);
+    assert_eq(2, count($list));
+    assert_throws(HttpError::class, fn() => af_chat_delete($cid2, $otherU), 404);
+    assert_eq(['deleted' => true], af_chat_delete($cid2, $u));
+    assert_eq(1, count(af_chat_list($u)));
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

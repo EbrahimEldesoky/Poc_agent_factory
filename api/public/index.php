@@ -10,8 +10,29 @@ require_once __DIR__ . '/../src/jobs.php';
 require_once __DIR__ . '/../src/agentfather.php';
 require_once __DIR__ . '/../src/security.php';
 require_once __DIR__ . '/../src/office.php';
+require_once __DIR__ . '/../src/agent_ops.php';
+require_once __DIR__ . '/../src/agentfather_hermes.php';
 
 const COOKIE = 'af_session';
+const PROVIDER_IDS = ['anthropic', 'gemini', 'groq'];
+
+function providers_list(): array
+{
+    try {
+        $rows = broker('GET', '/providers');
+    } catch (StepError) {
+        fail(502, 'Deployment broker unreachable');
+    }
+    return array_values(array_map(fn($r) => [
+        'id' => (string)$r['id'], 'configured' => (bool)$r['configured'],
+        'source' => $r['source'] ?? null, 'kind' => $r['kind'] ?? null,
+    ], array_filter($rows, fn($r) => in_array($r['id'] ?? '', PROVIDER_IDS, true))));
+}
+
+function enabled_providers(): array
+{
+    return array_values(array_map(fn($r) => $r['id'], array_filter(providers_list(), fn($r) => $r['configured'])));
+}
 
 function json_out(mixed $data, int $code = 200): never
 {
@@ -36,9 +57,27 @@ function body(): array
     return $d;
 }
 
+function optional_body(): array
+{
+    $raw = trim(file_get_contents('php://input') ?: '');
+    if ($raw === '') {
+        return [];
+    }
+    $d = json_decode($raw, true);
+    if (!is_array($d)) {
+        fail(422, 'Invalid request: body must be a JSON object');
+    }
+    return $d;
+}
+
 set_exception_handler(function (Throwable $e) {
     if ($e instanceof HttpError) {
         json_out(['detail' => $e->getMessage()], $e->getCode());
+    }
+    if ($e instanceof StepError) {
+        $code = $e->getCode();
+        $httpCode = ($code >= 400 && $code < 600) ? $code : 502;
+        json_out(['detail' => redact($e->getMessage())], $httpCode);
     }
     error_log('api error: ' . get_class($e) . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
     json_out(['detail' => 'Internal error'], 500);
@@ -190,6 +229,28 @@ if ($route('POST', '/api/logout')) {
     json_out(['ok' => true]);
 }
 
+// Internal Streamable HTTP MCP endpoint for the isolated Hermes Agent Father container.
+if ($path === '/internal/mcp') {
+    if (!af_mcp_authorize($_SERVER['HTTP_X_MCP_TOKEN'] ?? null)) {
+        fail(401, 'Unauthorized MCP request');
+    }
+    if (in_array($method, ['HEAD', 'GET'], true)) {
+        header('Allow: POST');
+        json_out(['detail' => 'Use POST for MCP JSON-RPC'], 405);
+    }
+    if ($method !== 'POST') {
+        fail(405, 'Method not allowed');
+    }
+    $rpc = body();
+    $GLOBALS['af_enabled_providers'] = enabled_providers();
+    $res = handle_mcp_payload($rpc);
+    if ($res['status'] === 202 || $res['body'] === null) {
+        http_response_code(202);
+        exit;
+    }
+    json_out($res['body'], $res['status']);
+}
+
 $u = current_user();
 
 if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
@@ -204,25 +265,6 @@ if ($route('GET', '/api/me')) {
 
 // ---------------------------------------------------------------- model providers
 // Keys go straight to the broker's secrets store; the API only ever sees connected yes/no.
-const PROVIDER_IDS = ['anthropic', 'gemini', 'groq'];
-
-function providers_list(): array
-{
-    try {
-        $rows = broker('GET', '/providers');
-    } catch (StepError) {
-        fail(502, 'Deployment broker unreachable');
-    }
-    return array_values(array_map(fn($r) => [
-        'id' => (string)$r['id'], 'configured' => (bool)$r['configured'],
-        'source' => $r['source'] ?? null, 'kind' => $r['kind'] ?? null,
-    ], array_filter($rows, fn($r) => in_array($r['id'] ?? '', PROVIDER_IDS, true))));
-}
-
-function enabled_providers(): array
-{
-    return array_values(array_map(fn($r) => $r['id'], array_filter(providers_list(), fn($r) => $r['configured'])));
-}
 
 if ($route('GET', '/api/providers')) {
     json_out(providers_list());
@@ -270,16 +312,110 @@ if ($route('GET', '/api/agents')) {
 
 if ($route('GET', '/api/agents/([0-9a-f-]+)')) {
     $a = get_agent($m[1], $u);
-    $events = q(
-        'SELECT timestamp, type, state, result, duration_ms, job_id FROM events WHERE agent_id=? AND tenant_id=? ORDER BY id DESC LIMIT 40',
-        $a['id'],
-        $u['tenant_id']
-    );
-    foreach ($events as &$e) {
-        $e['timestamp'] = (new DateTimeImmutable($e['timestamp']))->format(DATE_ATOM);
-        $e['duration_ms'] = $e['duration_ms'] !== null ? (int)$e['duration_ms'] : null;
+    json_out(agent_detail_payload($a, $u));
+}
+
+if ($route('PATCH', '/api/agents/([0-9a-f-]+)')) {
+    $GLOBALS['af_enabled_providers'] = enabled_providers();
+    json_out(edit_agent($m[1], $u, body()));
+}
+
+if ($route('POST', '/api/agents/([0-9a-f-]+)/redeploy')) {
+    json_out(redeploy_agent($m[1], $u));
+}
+
+if ($route('GET', '/api/skills/catalog')) {
+    json_out([
+        'skills' => skill_catalog(),
+        'features' => feature_catalog(),
+        'models' => AF_MODELS,
+        'model_providers' => AF_MODEL_PROVIDER,
+        'runtimes' => AF_RUNTIMES,
+        'enabled_providers' => enabled_providers(),
+    ]);
+}
+
+// ---------------------------------------------------------------- Agent Father provider & Hermes workspace
+if ($route('GET', '/api/agent-father/provider')) {
+    try {
+        json_out(broker('GET', '/agentfather/provider'));
+    } catch (StepError) {
+        fail(502, 'Deployment broker unreachable');
     }
-    json_out(public_agent($a, active_job($a['id'], $u['tenant_id'])) + ['events' => $events]);
+}
+
+if ($route('PUT', '/api/agent-father/provider')) {
+    $b = body();
+    $provider = strtolower(trim((string)($b['provider'] ?? '')));
+    $model = is_string($b['model'] ?? null) ? trim($b['model']) : null;
+    $key = $b['key'] ?? null;
+    if (!in_array($provider, ['anthropic', 'gemini', 'groq', 'openai'], true)) {
+        fail(422, 'Select a valid Agent Father provider.');
+    }
+    if (!is_string($key) || trim($key) === '' || strlen($key) > 400) {
+        fail(422, 'Paste the API key.');
+    }
+    try {
+        $res = broker('PUT', '/agentfather/provider', ['provider' => $provider, 'model' => $model, 'value' => $key]);
+    } catch (StepError $e) {
+        $code = $e->getCode();
+        fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
+    }
+    event($u['tenant_id'], null, 'af_provider_connected', 'completed', $provider);
+    json_out($res);
+}
+
+if ($route('DELETE', '/api/agent-father/provider')) {
+    try {
+        $res = broker('DELETE', '/agentfather/provider');
+    } catch (StepError $e) {
+        fail(502, $e->getMessage());
+    }
+    event($u['tenant_id'], null, 'af_provider_disconnected', 'completed');
+    json_out($res);
+}
+
+if ($route('GET', '/api/agent-father/runtime')) {
+    try {
+        json_out(broker('GET', '/agentfather/runtime/status'));
+    } catch (StepError) {
+        fail(502, 'Deployment broker unreachable');
+    }
+}
+
+if ($route('GET', '/api/agent-father/chats')) {
+    json_out(af_chat_out(af_chat_get_or_create($u)));
+}
+
+if ($route('GET', '/api/agent-father/sessions')) {
+    json_out(af_chat_list($u));
+}
+
+if ($route('POST', '/api/agent-father/chats')) {
+    json_out(af_chat_out(af_chat_create($u)));
+}
+
+if ($route('GET', '/api/agent-father/chats/([0-9a-f-]+)')) {
+    json_out(af_chat_out(af_chat_row($m[1], $u)));
+}
+
+if ($route('DELETE', '/api/agent-father/chats/([0-9a-f-]+)')) {
+    json_out(af_chat_delete($m[1], $u));
+}
+
+if ($route('POST', '/api/agent-father/chats/([0-9a-f-]+)/messages')) {
+    $b = body();
+    $msg = is_string($b['message'] ?? null) ? $b['message'] : '';
+    json_out(af_chat_send_message($m[1], $u, $msg));
+}
+
+if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/apply')) {
+    $GLOBALS['af_enabled_providers'] = enabled_providers();
+    json_out(af_apply_proposal($m[1], $u, optional_body()));
+}
+
+if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/reject')) {
+    json_out(af_reject_proposal($m[1], $u));
 }
 
 // ---------------------------------------------------------------- 3D office (real activity only)

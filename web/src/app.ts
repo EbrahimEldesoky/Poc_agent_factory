@@ -1,8 +1,9 @@
-// Agents page: list + switch + delete + AgentFather side panel + deploy steps + event log.
+// Agents page: list + switch + edit + delete + AgentFather side panel + Hermes Agent Father workspace.
 
 type AgentState = 'starting' | 'active' | 'unhealthy' | 'stopping' | 'inactive' | 'failed' | 'delete_failed';
-type JobType = 'create' | 'enable' | 'disable' | 'delete';
+type JobType = 'create' | 'enable' | 'disable' | 'delete' | 'reconfigure';
 type Runtime = 'openclaw' | 'hermes';
+type ViewName = 'agents' | 'providers' | 'agentfather';
 
 const RUNTIME_LABEL: Record<Runtime, string> = {openclaw: 'OpenClaw', hermes: 'Hermes Agent'};
 const MODEL_LABEL: Record<string, string> = {
@@ -10,6 +11,23 @@ const MODEL_LABEL: Record<string, string> = {
   'claude-haiku-5-5': 'Claude Haiku 5.5', 'claude-sonnet-4-6': 'Claude Sonnet 4.6',
   'gemini-3-8-flash': 'Gemini 3.8 Flash', 'groq-gpt-oss-120b': 'Groq GPT OSS 120B',
 };
+
+interface SkillEntry {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  enabled: boolean;
+}
+
+interface AgentFeatures {
+  memory?: boolean;
+  web_search?: boolean;
+  reasoning?: boolean;
+  auto_escalate?: boolean;
+  response_style?: 'balanced' | 'concise' | 'detailed';
+  welcome_message?: string;
+}
 
 interface Agent {
   id: string;
@@ -21,6 +39,8 @@ interface Agent {
   runtime: Runtime;
   model: string;
   restricted: boolean;
+  skills_count?: number;
+  features?: AgentFeatures;
   state: AgentState;
   state_reason: string | null;
   last_message_at: string | null;
@@ -39,6 +59,11 @@ interface AgentEvent {
 }
 
 interface AgentDetail extends Agent {
+  instructions: string;
+  prohibited_tasks: string[];
+  allowed_users: string[];
+  skills: SkillEntry[];
+  features: AgentFeatures;
   events: AgentEvent[];
 }
 
@@ -90,12 +115,94 @@ type Side =
 
 // ---------------------------------------------------------------- model providers
 type ProviderId = 'anthropic' | 'gemini' | 'groq';
+type AfProviderId = ProviderId | 'openai';
 
 interface ProviderStatus {
   id: ProviderId;
   configured: boolean;
   source: 'page' | 'env' | null;
   kind: 'api_key' | 'oauth' | null;
+}
+
+interface AfProviderStatus {
+  configured: boolean;
+  provider: AfProviderId | null;
+  model: string | null;
+  source: 'page' | 'env' | null;
+  kind: 'api_key' | 'oauth' | null;
+  providers: AfProviderId[];
+  default_models: Record<AfProviderId, string>;
+}
+
+interface AfRuntimeStatus {
+  configured: boolean;
+  provider: AfProviderId | null;
+  model: string | null;
+  container: string;
+  exists: boolean;
+  running: boolean;
+  health: string | null;
+}
+
+interface AfProposal {
+  id: string;
+  chat_id: string;
+  agent_id: string | null;
+  action_type: 'create' | 'edit' | 'skills' | 'features' | 'switch' | 'redeploy' | 'delete';
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'applied' | 'rejected';
+  result_note: string | null;
+  created_at: string;
+  applied_at: string | null;
+}
+
+interface AfQuestionOption {
+  label: string;
+  description: string;
+  recommended: boolean;
+}
+
+interface AfPendingQuestionItem {
+  question: string;
+  multi_select: boolean;
+  options: AfQuestionOption[];
+}
+
+interface AfPendingQuestion {
+  id: string;
+  questions: AfPendingQuestionItem[];
+}
+
+interface AfChatSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AfChat {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+  pending_question: AfPendingQuestion | null;
+  proposals: AfProposal[];
+  sessions?: AfChatSummary[];
+  created_at: string;
+  updated_at: string;
+}
+
+const AF_CHAT_KEY = 'af_active_chat_id';
+
+interface CatalogResponse {
+  skills: Array<{id: string; name: string; description: string; instructions: string}>;
+  features: Array<{key: string; label: string; type: string; options?: string[]; description: string}>;
+  models: Record<string, string>;
+  model_providers: Record<string, ProviderId>;
+  runtimes: Record<string, Runtime>;
+  enabled_providers: ProviderId[];
 }
 
 // Simple original icons in each provider's colours (not the official logos).
@@ -109,6 +216,9 @@ const ICON_GEMINI = `<svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGr
 const ICON_GROQ = `<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#F55036"/>
   <circle cx="20" cy="17.5" r="7" fill="none" stroke="#fff" stroke-width="3.4"/>
   <path d="M27 17.5 V25 a6.5 6.5 0 0 1 -11.5 4" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/></svg>`;
+const ICON_OPENAI = `<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#10A37F"/>
+  <circle cx="20" cy="20" r="8" fill="none" stroke="#fff" stroke-width="2.8"/>
+  <path d="M20 9 V31 M10.5 14.5 L29.5 25.5 M29.5 14.5 L10.5 25.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>`;
 
 const PROVIDERS: Record<ProviderId, {name: string; by: string; icon: string; models: string; placeholder: string; help: string}> = {
   anthropic: {
@@ -131,18 +241,65 @@ const PROVIDERS: Record<ProviderId, {name: string; by: string; icon: string; mod
   },
 };
 
+const AF_PROVIDER_META: Record<AfProviderId, {label: string; icon: string; placeholder: string; help: string; models: string[]}> = {
+  anthropic: {
+    label: 'Claude (Anthropic)', icon: ICON_CLAUDE,
+    placeholder: 'sk-ant-api… or sk-ant-oat…',
+    help: 'API key from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> or <code>claude setup-token</code>.',
+    models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'claude-sonnet-5-5'],
+  },
+  gemini: {
+    label: 'Gemini (Google)', icon: ICON_GEMINI,
+    placeholder: 'AIza…',
+    help: 'API key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3.8-flash'],
+  },
+  groq: {
+    label: 'Groq', icon: ICON_GROQ,
+    placeholder: 'gsk_…',
+    help: 'API key from <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com</a>.',
+    models: ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'],
+  },
+  openai: {
+    label: 'OpenAI', icon: ICON_OPENAI,
+    placeholder: 'sk-…',
+    help: 'API key from <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com</a>.',
+    models: ['gpt-4.1', 'gpt-4o', 'gpt-5'],
+  },
+};
+
 let providers: ProviderStatus[] = [];
 const provState: {notice: string | null; busy: ProviderId | null; error: {id: ProviderId; msg: string} | null} =
   {notice: null, busy: null, error: null};
 
-/** Two tabs: the agents list and the model providers page. */
-function showView(view: 'agents' | 'providers'): void {
+let afProvider: AfProviderStatus | null = null;
+const afProvState: {selectedProvider: AfProviderId; selectedModel: string; busy: boolean; error: string | null} = {
+  selectedProvider: 'anthropic',
+  selectedModel: 'claude-sonnet-4-6',
+  busy: false,
+  error: null,
+};
+
+let afRuntime: AfRuntimeStatus | null = null;
+let afChat: AfChat | null = null;
+let afBusy = false;
+let afChatError: string | null = null;
+let afQId: string | null = null;
+let afQStep = 0;
+let afQPicked = new Map<number, Set<string>>();
+const afApplyingProposal = new Set<string>();
+let catalogCache: CatalogResponse | null = null;
+
+/** Three tabs: Agents, Model providers, and Agent Father. */
+function showView(view: ViewName): void {
   $('#view-agents').hidden = view !== 'agents';
   $('#view-providers').hidden = view !== 'providers';
+  $('#view-agentfather').hidden = view !== 'agentfather';
   $('#nav-agents').classList.toggle('active', view === 'agents');
   $('#nav-providers').classList.toggle('active', view === 'providers');
-  if (view === 'providers' && side) closeSide();
-  const hash = view === 'providers' ? '#providers' : '';
+  $('#nav-agentfather').classList.toggle('active', view === 'agentfather');
+  if (view !== 'agents' && side) closeSide();
+  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : '';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
@@ -151,10 +308,66 @@ async function loadProviders(): Promise<ProviderStatus[]> {
   return providers;
 }
 
-function providerBadge(p: ProviderStatus): string {
+async function loadAfProvider(): Promise<AfProviderStatus> {
+  afProvider = await api<AfProviderStatus>('/agent-father/provider');
+  if (afProvider.configured && afProvider.provider) {
+    afProvState.selectedProvider = afProvider.provider;
+    afProvState.selectedModel = afProvider.model ?? AF_PROVIDER_META[afProvider.provider].models[0];
+  }
+  return afProvider;
+}
+
+function providerBadge(p: {configured: boolean; kind: string | null; source: string | null}): string {
   if (!p.configured) return '<span class="badge inactive">Not connected</span>';
   const how = p.kind === 'oauth' ? 'subscription' : 'API key';
   return `<span class="badge active">Connected · ${how}${p.source === 'env' ? ' (.env)' : ''}</span>`;
+}
+
+function renderAfProvider(): void {
+  const box = $('#af-prov-box');
+  const st = afProvider;
+  const selProv = afProvState.selectedProvider;
+  const meta = AF_PROVIDER_META[selProv];
+  const models = meta.models.includes(afProvState.selectedModel)
+    ? meta.models
+    : [afProvState.selectedModel, ...meta.models];
+  const busy = afProvState.busy;
+  const badge = st ? providerBadge(st) : '<span class="badge inactive">Not connected</span>';
+  const currentInfo = st?.configured && st.provider
+    ? `Active: <b>${esc(AF_PROVIDER_META[st.provider]?.label ?? st.provider)}</b> · <code>${esc(st.model ?? '')}</code>`
+    : 'Powers the isolated Hermes Agent Father orchestrator';
+
+  box.innerHTML = `<div class="prov-card af-prov-card ${st?.configured ? 'on' : ''}">
+    <div class="prov-head">
+      <span class="prov-icon">${meta.icon}</span>
+      <div class="prov-title"><b>Agent Father</b><span class="muted">Hermes v0.23.0 runtime</span></div>
+      ${badge}
+    </div>
+    <div class="prov-models">${currentInfo}</div>
+    <div class="af-prov-selects">
+      <label>Provider
+        <select id="af-prov-select" ${busy ? 'disabled' : ''}>
+          ${(['anthropic', 'gemini', 'groq', 'openai'] as AfProviderId[]).map((pid) =>
+            `<option value="${pid}" ${pid === selProv ? 'selected' : ''}>${esc(AF_PROVIDER_META[pid].label)}</option>`
+          ).join('')}
+        </select>
+      </label>
+      <label>Model
+        <select id="af-model-select" ${busy ? 'disabled' : ''}>
+          ${models.map((m) => `<option value="${esc(m)}" ${m === afProvState.selectedModel ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+          <option value="__custom__">Custom model ID…</option>
+        </select>
+      </label>
+    </div>
+    <input id="af-model-custom" type="text" placeholder="Enter custom model ID…" hidden ${busy ? 'disabled' : ''}>
+    <form class="prov-form" id="af-prov-form">
+      <input id="af-prov-key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(meta.placeholder)}" ${busy ? 'disabled' : ''}>
+      <button class="btn primary small" type="submit" ${busy ? 'disabled' : ''}>${busy ? 'Checking…' : st?.configured ? 'Replace' : 'Add'}</button>
+    </form>
+    <p class="muted small">${meta.help}</p>
+    ${afProvState.error ? `<p class="error">${esc(afProvState.error)}</p>` : ''}
+    ${st?.configured ? '<button class="btn small danger-outline" id="af-prov-remove" type="button">Remove</button>' : ''}
+  </div>`;
 }
 
 function renderProviders(): void {
@@ -183,14 +396,16 @@ function renderProviders(): void {
   $('#prov-notice').hidden = !st.notice;
   $('#prov-grid').innerHTML = cards;
   $('#prov-create').hidden = !providers.some((p) => p.configured);
+  renderAfProvider();
 }
 
 async function openProviders(notice: string | null = null): Promise<void> {
   provState.notice = notice;
   provState.error = null;
+  afProvState.error = null;
   showView('providers');
   try {
-    await loadProviders();
+    await Promise.all([loadProviders(), loadAfProvider()]);
   } catch (e) {
     $('#prov-grid').innerHTML = `<p class="error">${esc((e as Error).message)}</p>`;
     return;
@@ -220,6 +435,44 @@ async function disconnectProvider(id: ProviderId): Promise<void> {
   } catch (err) {
     provState.error = {id, msg: (err as Error).message};
   }
+  renderProviders();
+}
+
+async function connectAfProvider(key: string): Promise<void> {
+  const customInput = document.querySelector<HTMLInputElement>('#af-model-custom');
+  const modelSelect = document.querySelector<HTMLSelectElement>('#af-model-select');
+  const model = modelSelect?.value === '__custom__'
+    ? (customInput?.value.trim() ?? '')
+    : (modelSelect?.value ?? afProvState.selectedModel);
+  afProvState.busy = true;
+  afProvState.error = null;
+  renderAfProvider();
+  try {
+    afProvider = await api<AfProviderStatus>('/agent-father/provider', {
+      method: 'PUT',
+      body: {provider: afProvState.selectedProvider, model, key},
+    });
+    afProvState.selectedModel = afProvider.model ?? model;
+    provState.notice = `Agent Father provider (${AF_PROVIDER_META[afProvState.selectedProvider].label}) is connected.`;
+  } catch (err) {
+    afProvState.error = (err as Error).message;
+  }
+  afProvState.busy = false;
+  renderProviders();
+}
+
+async function disconnectAfProvider(): Promise<void> {
+  if (!confirm('Remove the Agent Father provider key? Agent Father will pause until a new key is added.')) return;
+  afProvState.busy = true;
+  afProvState.error = null;
+  renderAfProvider();
+  try {
+    afProvider = await api<AfProviderStatus>('/agent-father/provider', {method: 'DELETE'});
+    provState.notice = 'Agent Father provider was removed.';
+  } catch (err) {
+    afProvState.error = (err as Error).message;
+  }
+  afProvState.busy = false;
   renderProviders();
 }
 
@@ -260,6 +513,13 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 
 const esc = (s: unknown): string =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c] as string);
+
+function formatChatText(raw: string): string {
+  let out = esc(raw);
+  out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  return out;
+}
 
 let csrfToken = '';
 
@@ -307,17 +567,32 @@ function timeAgo(iso: string | null): string {
   return new Date(iso).toLocaleString();
 }
 
+function featureTags(f?: AgentFeatures): string[] {
+  if (!f) return [];
+  const tags: string[] = [];
+  if (f.memory) tags.push('memory');
+  if (f.web_search) tags.push('web search');
+  if (f.auto_escalate) tags.push('auto-escalate');
+  if (f.response_style && f.response_style !== 'balanced') tags.push(f.response_style);
+  return tags;
+}
+
 function renderAgents(): void {
   $('#empty').hidden = agents.length > 0;
   $('#table thead').hidden = agents.length === 0;
   const selected = side && side.mode !== 'chat' ? side.agentId : null;
   $('#rows').innerHTML = agents.map((a) => {
-    // A failed deletion can only be retried with Delete: the switch must not queue enable/disable.
     const locked = a.busy || a.state === 'starting' || a.state === 'stopping' || a.state === 'delete_failed';
+    const skCount = a.skills_count ?? 0;
+    const fTags = featureTags(a.features);
+    const extraMeta = [
+      skCount > 0 ? `${skCount} skill${skCount === 1 ? '' : 's'}` : '',
+      ...fTags,
+    ].filter(Boolean).join(' · ');
     return `
     <tr data-id="${a.id}" class="${selected === a.id ? 'selected' : ''}">
       <td><div class="a-name">${esc(a.name)}</div><div class="a-job" title="${esc(a.job)}">${esc(a.job)}</div>
-          <div class="a-meta">${RUNTIME_LABEL[a.runtime] ?? a.runtime} · ${esc(MODEL_LABEL[a.model] ?? a.model)}${a.restricted ? ' · 🔒 allowlist' : ''}</div></td>
+          <div class="a-meta">${RUNTIME_LABEL[a.runtime] ?? a.runtime} · ${esc(MODEL_LABEL[a.model] ?? a.model)}${a.restricted ? ' · 🔒 allowlist' : ''}${extraMeta ? ' · ' + esc(extraMeta) : ''}</div></td>
       <td class="chan">${esc(a.channel_account || '—')}<small>${a.channel_type === 'telegram' ? 'Telegram' : 'WhatsApp'}</small></td>
       <td><span class="badge ${a.state}">${STATE_LABEL[a.state] ?? a.state}</span>
           ${(a.state === 'failed' || a.state === 'unhealthy' || a.state === 'delete_failed') && a.state_reason ? `<div class="reason">${esc(a.state_reason)}</div>` : ''}</td>
@@ -325,6 +600,7 @@ function renderAgents(): void {
       <td><button class="switch" role="switch" aria-label="Turn ${esc(a.name)} ${a.enabled ? 'off' : 'on'}"
            aria-checked="${a.enabled}" data-act="switch" ${locked ? 'disabled' : ''}></button></td>
       <td><div class="actions">
+        <button class="btn small" data-act="edit" ${locked ? 'disabled' : ''}>Edit</button>
         ${a.channel_type === 'telegram' && a.channel_account ? '<button class="btn small" data-act="qr">QR</button>' : ''}
         <button class="btn small" data-act="log">Log</button>
         <button class="btn small" data-act="delete" ${a.busy ? 'disabled' : ''}>Delete</button>
@@ -343,7 +619,7 @@ async function refresh(): Promise<void> {
   if (side && side.mode !== 'chat') void renderAgentSide();
 }
 
-// ---------------------------------------------------------------- side panel
+// ---------------------------------------------------------------- side panel (guided create / deploy / log / qr)
 function openSide(title: string): void {
   $('#side').hidden = false;
   $('#side-title').textContent = title;
@@ -428,8 +704,6 @@ function renderChat(): void {
   if (side.error) html += `<p class="error">${esc(side.error)}</p>`;
   if (s.complete && s.config) html += renderSummary(s.config);
   else if (s.validation_error) html += `<p class="error">The platform rejected this configuration: ${esc(s.validation_error)}</p>`;
-  // Never leave the chat without a way forward: a choice-only question with no choices
-  // (every model provider was disconnected) or a rejected configuration gets recovery actions.
   const noChoices = !!q && q.kind !== 'text' && !q.other && q.options.length === 0;
   if (s.status === 'open' && !side.busy && (noChoices || (!s.complete && s.validation_error))) {
     html += '<div class="recover">';
@@ -468,7 +742,6 @@ async function sendAnswer(answer: Answer): Promise<void> {
   renderChat();
 }
 
-/** Reloads the session from the API (model choices follow the providers connected now). */
 async function refreshChat(): Promise<void> {
   if (!side || side.mode !== 'chat' || !side.session || side.busy) return;
   const chat = side;
@@ -507,10 +780,11 @@ async function confirmConfig(): Promise<void> {
 }
 
 function renderDeploy(a: AgentDetail): string {
-  const queued = a.events.find((e) => e.type === 'job_create_queued');
+  const queued = a.events.find((e) => e.type === 'job_create_queued' || e.type === 'job_reconfigure_queued');
   const evs = queued ? a.events.filter((e) => e.job_id === queued.job_id).reverse() : [];
   const byStep = new Map(evs.map((e) => [e.type, e]));
-  const running = a.pending_job?.type === 'create' ? a.pending_job.step : null;
+  const running = a.pending_job && (a.pending_job.type === 'create' || a.pending_job.type === 'reconfigure')
+    ? a.pending_job.step : null;
   let html = '<ol class="steps">' + DEPLOY_STEPS.map((st) => {
     const e = byStep.get(st);
     const cls = e?.state ?? (running === st ? 'running' : '');
@@ -549,11 +823,559 @@ async function renderAgentSide(): Promise<void> {
   if (!side || side.mode !== mode || side.agentId !== agentId) return;
   const html = mode === 'deploy' ? renderDeploy(a) : mode === 'qr' ? renderQr(a) : renderLog(a);
   const body = $('#side-body');
-  if (body.innerHTML !== html) body.innerHTML = html; // avoid flicker on the 2 s refresh
+  if (body.innerHTML !== html) body.innerHTML = html;
+}
+
+// ---------------------------------------------------------------- Hermes Agent Father workspace
+function renderProposalDetails(p: AfProposal): string {
+  const pay = p.payload;
+  const rows: Array<[string, string]> = [];
+  if (p.action_type === 'create') {
+    const cfg = (pay.config ?? {}) as Partial<AgentConfig>;
+    const sks = (pay.skills ?? []) as SkillEntry[];
+    const feats = (pay.features ?? {}) as AgentFeatures;
+    if (cfg.name) rows.push(['Name', cfg.name]);
+    if (cfg.job) rows.push(['Job', cfg.job]);
+    if (cfg.runtime) rows.push(['Runtime', RUNTIME_LABEL[cfg.runtime] ?? cfg.runtime]);
+    if (cfg.model) rows.push(['Model', MODEL_LABEL[cfg.model] ?? cfg.model]);
+    if (cfg.instructions) rows.push(['Instructions', cfg.instructions]);
+    if (cfg.prohibited_tasks?.length) rows.push(['Red lines', cfg.prohibited_tasks.join('; ')]);
+    if (sks.length) rows.push(['Skills', sks.map((s) => s.name).join(', ')]);
+    const fList = featureTags(feats);
+    if (fList.length) rows.push(['Features', fList.join(', ')]);
+  } else if (p.action_type === 'edit') {
+    const patch = (pay.patch ?? {}) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(patch)) {
+      rows.push([k, Array.isArray(v) ? v.join(', ') : String(v ?? '')]);
+    }
+  } else if (p.action_type === 'skills') {
+    const sks = (pay.skills ?? []) as SkillEntry[];
+    rows.push(['Operation', String(pay.operation ?? 'update')]);
+    rows.push(['Skills', sks.length ? sks.map((s) => `${s.name} (${s.enabled ? 'on' : 'off'})`).join(', ') : 'None']);
+  } else if (p.action_type === 'features') {
+    const feats = (pay.features ?? {}) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(feats)) {
+      rows.push([k, String(v)]);
+    }
+  }
+  if (!rows.length) return '';
+  return `<dl class="af-prop-details">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+}
+
+function renderProposalCard(p: AfProposal): string {
+  const applying = afApplyingProposal.has(p.id);
+  const typeCls = p.action_type === 'delete' ? 'delete' : '';
+  const statusBadge = p.status === 'applied'
+    ? '<span class="badge active">Applied</span>'
+    : p.status === 'rejected'
+      ? '<span class="badge inactive">Dismissed</span>'
+      : '<span class="badge starting">Pending confirmation</span>';
+  const tokenField = p.status === 'pending' && p.action_type === 'create'
+    ? `<div class="af-prop-token">
+        <span>Telegram bot token (sent straight to secrets store)</span>
+        <div class="helper">${qrSvg('https://t.me/BotFather')}<span>Create or pick a bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> (<code>/newbot</code>) and paste its token below.</span></div>
+        <input type="password" data-prop-token="${p.id}" autocomplete="off" spellcheck="false" placeholder="123456789:AA…" ${applying ? 'disabled' : ''}>
+      </div>`
+    : '';
+  const buttons = p.status === 'pending'
+    ? `<div class="row-btns">
+        <button class="btn small" type="button" data-prop-reject="${p.id}" ${applying ? 'disabled' : ''}>Dismiss</button>
+        <button class="btn small ${p.action_type === 'delete' ? 'danger' : 'primary'}" type="button" data-prop-apply="${p.id}" ${applying ? 'disabled' : ''}>${applying ? 'Applying…' : 'Approve & Apply'}</button>
+      </div>`
+    : (p.result_note ? `<p class="muted small">${esc(p.result_note)}</p>` : '');
+  return `<div class="af-proposal-card ${p.status}">
+    <div class="af-prop-top">
+      <span class="af-prop-type ${typeCls}">${esc(p.action_type)}</span>
+      ${statusBadge}
+    </div>
+    <div class="af-prop-title">${esc(p.title)}</div>
+    <p class="af-prop-summary">${esc(p.summary)}</p>
+    ${renderProposalDetails(p)}
+    ${tokenField}
+    ${buttons}
+  </div>`;
+}
+
+function renderAfRuntime(): void {
+  const badge = $('#af-rt-badge');
+  const rt = afRuntime;
+  if (!rt || !rt.configured) {
+    badge.hidden = true;
+    return;
+  }
+  const provLabel = rt.provider ? (AF_PROVIDER_META[rt.provider]?.label ?? rt.provider) : '';
+  badge.hidden = false;
+  badge.className = rt.running && rt.health === 'healthy' ? 'badge active' : 'badge starting';
+  badge.textContent = `${provLabel} · ${rt.model ?? ''}`;
+}
+
+function syncQuestionDraft(): void {
+  const qid = afChat?.pending_question?.id ?? null;
+  if (qid !== afQId) {
+    afQId = qid;
+    afQStep = 0;
+    afQPicked = new Map();
+  }
+}
+
+function renderAfQuestionDock(): void {
+  const dock = $('#af-question-dock');
+  syncQuestionDraft();
+  const pq = afChat?.pending_question;
+  if (!pq || !pq.questions.length || afBusy) {
+    dock.hidden = true;
+    dock.innerHTML = '';
+    return;
+  }
+  const total = pq.questions.length;
+  if (afQStep >= total) afQStep = 0;
+  const q = pq.questions[afQStep];
+  const picked = afQPicked.get(afQStep) ?? new Set<string>();
+  const multiMode = q.multi_select || total > 1;
+  const allAnswered = pq.questions.every((_, idx) => (afQPicked.get(idx)?.size ?? 0) > 0);
+  const tabs = total > 1
+    ? `<div class="af-q-tabs">${pq.questions.map((_, idx) => {
+        const ans = (afQPicked.get(idx)?.size ?? 0) > 0;
+        return `<button type="button" class="af-q-tab ${idx === afQStep ? 'active' : ''} ${ans ? 'answered' : ''}" data-q-tab="${idx}">Q${idx + 1}</button>`;
+      }).join('')}</div>`
+    : '';
+  const optsHtml = q.options.map((opt, idx) => {
+    const isSel = picked.has(opt.label);
+    return `<button type="button" class="af-q-opt ${isSel ? 'selected' : ''}" data-q-opt="${idx}">
+      <span class="af-q-num">${q.multi_select ? (isSel ? '✓' : '') : idx + 1}</span>
+      <span class="af-q-main">
+        <span class="af-q-label-row">
+          <span class="af-q-label">${esc(opt.label)}</span>
+          ${opt.recommended ? '<span class="af-q-rec">Recommended</span>' : ''}
+        </span>
+        ${opt.description ? `<span class="af-q-desc">${esc(opt.description)}</span>` : ''}
+      </span>
+    </button>`;
+  }).join('');
+  const submitBtn = multiMode
+    ? `<button type="button" class="btn primary small" id="af-q-submit" ${allAnswered ? '' : 'disabled'}>${total > 1 ? 'Submit answers' : 'Continue'}</button>`
+    : '';
+  dock.hidden = false;
+  dock.innerHTML = `
+    <div class="af-q-head">
+      <div>
+        <div class="af-q-title">${esc(q.question)}</div>
+        <div class="af-q-hint">${q.multi_select ? 'Select all that apply' : 'Pick an option or type your own answer below'}</div>
+      </div>
+      ${tabs}
+    </div>
+    <div class="af-q-options">${optsHtml}</div>
+    <div class="af-q-foot">
+      <button type="button" class="af-q-other" id="af-q-other">Type a custom answer below…</button>
+      ${submitBtn}
+    </div>
+  `;
+}
+
+function submitQuestionBatch(): void {
+  const pq = afChat?.pending_question;
+  if (!pq) return;
+  if (pq.questions.length === 1) {
+    const picked = [...(afQPicked.get(0) ?? [])];
+    if (!picked.length) return;
+    void sendAfMessage(picked.join(', '));
+    return;
+  }
+  const lines = pq.questions.map((item, idx) => {
+    const picked = [...(afQPicked.get(idx) ?? [])];
+    return `${item.question}: ${picked.join(', ')}`;
+  });
+  void sendAfMessage(lines.join('\n'));
+}
+
+function loadSavedAfChatId(): string | null {
+  try {
+    return localStorage.getItem(AF_CHAT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveAfChatId(id: string | null): void {
+  try {
+    if (id) localStorage.setItem(AF_CHAT_KEY, id);
+    else localStorage.removeItem(AF_CHAT_KEY);
+  } catch {
+    // Ignore storage quota or private mode restrictions.
+  }
+}
+
+function setAfChat(chat: AfChat): void {
+  afChat = chat;
+  saveActiveAfChatId(chat.id);
+}
+
+function renderAfSessions(): void {
+  const sel = $<HTMLSelectElement>('#af-session-select');
+  const delBtn = $<HTMLButtonElement>('#af-del-chat');
+  const newBtn = $<HTMLButtonElement>('#af-new-chat');
+  const sessions = afChat?.sessions ?? (afChat
+    ? [{id: afChat.id, title: afChat.title, message_count: afChat.messages.length, created_at: afChat.created_at, updated_at: afChat.updated_at}]
+    : []);
+  sel.innerHTML = sessions.length
+    ? sessions.map((s) => `<option value="${esc(s.id)}" ${s.id === afChat?.id ? 'selected' : ''}>${esc(s.title)} (${s.message_count})</option>`).join('')
+    : '<option value="">No saved chats</option>';
+  sel.disabled = afBusy || !sessions.length;
+  delBtn.hidden = sessions.length <= 1;
+  delBtn.disabled = afBusy;
+  newBtn.disabled = afBusy;
+}
+
+function renderAfChat(): void {
+  const body = $('#af-chat-body');
+  if (!afChat) {
+    body.innerHTML = '<div class="msg assistant typing">Loading Agent Father…</div>';
+    renderAfSessions();
+    renderAfQuestionDock();
+    return;
+  }
+  let html = afChat.messages.map((m) => `<div class="msg ${m.role}">${formatChatText(m.content)}</div>`).join('');
+  if (afChat.proposals.length) {
+    html += afChat.proposals.map(renderProposalCard).join('');
+  }
+  if (afBusy) {
+    html += '<div class="msg assistant typing">Agent Father is thinking…</div>';
+  }
+  if (afChatError) {
+    html += `<p class="error">${esc(afChatError)}</p>`;
+  }
+  body.innerHTML = html;
+  body.scrollTop = body.scrollHeight;
+  $<HTMLButtonElement>('#af-send').disabled = afBusy;
+  $<HTMLTextAreaElement>('#af-input').disabled = afBusy;
+  renderAfSessions();
+  renderAfQuestionDock();
+}
+
+async function openAgentFather(): Promise<void> {
+  showView('agentfather');
+  afChatError = null;
+  renderAfChat();
+  if (afBusy && afChat) {
+    afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
+    renderAfRuntime();
+    return;
+  }
+  try {
+    const savedId = afChat?.id ?? loadSavedAfChatId();
+    const fetchChat = async (): Promise<AfChat> => {
+      if (savedId) {
+        try {
+          return await api<AfChat>(`/agent-father/chats/${savedId}`);
+        } catch {
+          saveActiveAfChatId(null);
+        }
+      }
+      return await api<AfChat>('/agent-father/chats');
+    };
+    const [rt, chat] = await Promise.all([
+      api<AfRuntimeStatus>('/agent-father/runtime'),
+      fetchChat(),
+    ]);
+    afRuntime = rt;
+    setAfChat(chat);
+  } catch (e) {
+    afChatError = (e as Error).message;
+  }
+  renderAfRuntime();
+  renderAfChat();
+}
+
+async function startNewAfChat(): Promise<void> {
+  if (afBusy) return;
+  afChatError = null;
+  try {
+    setAfChat(await api<AfChat>('/agent-father/chats', {method: 'POST'}));
+  } catch (e) {
+    afChatError = (e as Error).message;
+  }
+  renderAfChat();
+}
+
+async function switchAfChat(chatId: string): Promise<void> {
+  if (!chatId || afBusy || chatId === afChat?.id) return;
+  afChatError = null;
+  try {
+    setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}`));
+  } catch (e) {
+    afChatError = (e as Error).message;
+  }
+  renderAfChat();
+}
+
+async function deleteAfChat(): Promise<void> {
+  if (!afChat || afBusy) return;
+  const targetId = afChat.id;
+  afChatError = null;
+  try {
+    await api(`/agent-father/chats/${targetId}`, {method: 'DELETE'});
+    saveActiveAfChatId(null);
+    afChat = null;
+    setAfChat(await api<AfChat>('/agent-father/chats'));
+  } catch (e) {
+    afChatError = (e as Error).message;
+  }
+  renderAfChat();
+}
+
+async function sendAfMessage(text: string): Promise<void> {
+  if (!afChat || afBusy || !text.trim()) return;
+  afBusy = true;
+  afChatError = null;
+  const chatId = afChat.id;
+  const optimistic = [...afChat.messages, {role: 'user' as const, content: text.trim()}];
+  afChat = {...afChat, messages: optimistic};
+  renderAfChat();
+  try {
+    setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: {message: text.trim()},
+    }));
+    afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
+    renderAfRuntime();
+    void refresh();
+  } catch (e) {
+    afChatError = (e as Error).message;
+    try {
+      setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}`));
+    } catch {
+      // Keep optimistic message visible if refresh fails.
+    }
+  }
+  afBusy = false;
+  renderAfChat();
+}
+
+async function applyAfProposal(id: string): Promise<void> {
+  if (!afChat || afApplyingProposal.has(id)) return;
+  const p = afChat.proposals.find((x) => x.id === id);
+  if (!p) return;
+  const tokenInput = document.querySelector<HTMLInputElement>(`input[data-prop-token="${id}"]`);
+  const body = p.action_type === 'create' ? {telegram_token: tokenInput?.value ?? ''} : {};
+  afApplyingProposal.add(id);
+  afChatError = null;
+  renderAfChat();
+  try {
+    const res = await api<{proposal: AfProposal; agent: Agent | null}>(`/agent-father/proposals/${id}/apply`, {
+      method: 'POST',
+      body,
+    });
+    afChat = {
+      ...afChat,
+      proposals: afChat.proposals.map((item) => (item.id === id ? res.proposal : item)),
+    };
+    await refresh();
+  } catch (e) {
+    afChatError = (e as Error).message;
+  }
+  afApplyingProposal.delete(id);
+  renderAfChat();
+}
+
+async function rejectAfProposal(id: string): Promise<void> {
+  if (!afChat || afApplyingProposal.has(id)) return;
+  afApplyingProposal.add(id);
+  afChatError = null;
+  renderAfChat();
+  try {
+    const res = await api<{proposal: AfProposal}>(`/agent-father/proposals/${id}/reject`, {method: 'POST'});
+    afChat = {
+      ...afChat,
+      proposals: afChat.proposals.map((item) => (item.id === id ? res.proposal : item)),
+    };
+  } catch (e) {
+    afChatError = (e as Error).message;
+  }
+  afApplyingProposal.delete(id);
+  renderAfChat();
+}
+
+// ---------------------------------------------------------------- Edit / Skills / Features Modal
+let editingAgentId: string | null = null;
+let editingSkills: SkillEntry[] = [];
+
+async function getCatalog(): Promise<CatalogResponse> {
+  if (!catalogCache) {
+    catalogCache = await api<CatalogResponse>('/skills/catalog');
+  }
+  return catalogCache;
+}
+
+function renderEditSkills(): void {
+  const listEl = $('#edit-skills-list');
+  if (!editingSkills.length) {
+    listEl.innerHTML = '<p class="muted small">No skills attached yet. Add a template from the catalog or create a custom skill below.</p>';
+    return;
+  }
+  listEl.innerHTML = editingSkills.map((sk, idx) => `
+    <div class="skill-item" data-skill-idx="${idx}">
+      <div class="skill-item-head">
+        <div><b>${esc(sk.name)}</b> <span class="muted small"><code>${esc(sk.id)}</code></span></div>
+        <div class="row-btns af-head-actions">
+          <label class="small"><input type="checkbox" data-skill-toggle="${idx}" ${sk.enabled ? 'checked' : ''}> Enabled</label>
+          <button type="button" class="btn small danger-outline" data-skill-del="${idx}">Remove</button>
+        </div>
+      </div>
+      <div class="muted small">${esc(sk.description)}</div>
+      <textarea rows="2" data-skill-ins="${idx}">${esc(sk.instructions)}</textarea>
+    </div>
+  `).join('');
+}
+
+async function openEditModal(agentId: string): Promise<void> {
+  const dlg = $<HTMLDialogElement>('#edit-agent-dlg');
+  const errEl = $('#edit-dlg-err');
+  errEl.hidden = true;
+  editingAgentId = agentId;
+  $('#edit-dlg-title').textContent = 'Loading agent…';
+  $('#edit-dlg-body').innerHTML = '<p class="muted">Loading configuration…</p>';
+  dlg.showModal();
+  try {
+    const [detail, cat] = await Promise.all([
+      api<AgentDetail>(`/agents/${agentId}`),
+      getCatalog(),
+    ]);
+    catalogCache = await api<CatalogResponse>('/skills/catalog'); // refresh connected providers
+    const liveCat = catalogCache ?? cat;
+    editingSkills = detail.skills.map((s) => ({...s}));
+    $('#edit-dlg-title').textContent = `Edit · ${detail.name}`;
+    const modelEntries = Object.entries(liveCat.models).filter(([, id]) => {
+      const prov = liveCat.model_providers[id];
+      return id === detail.model || liveCat.enabled_providers.includes(prov);
+    });
+    const f = detail.features ?? {};
+    $('#edit-dlg-body').innerHTML = `
+      <div class="edit-grid">
+        <label class="edit-field">Name<input id="ed-name" value="${esc(detail.name)}" maxlength="40" required></label>
+        <label class="edit-field">Role / Job<input id="ed-job" value="${esc(detail.job)}" maxlength="160" required></label>
+        <label class="edit-field">Runtime
+          <select id="ed-runtime">
+            <option value="openclaw" ${detail.runtime === 'openclaw' ? 'selected' : ''}>OpenClaw</option>
+            <option value="hermes" ${detail.runtime === 'hermes' ? 'selected' : ''}>Hermes Agent</option>
+          </select>
+        </label>
+        <label class="edit-field">Model
+          <select id="ed-model">
+            ${modelEntries.map(([label, id]) => `<option value="${esc(id)}" ${id === detail.model ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="edit-field">Instructions
+        <textarea id="ed-instructions" rows="4" maxlength="4000" required>${esc(detail.instructions)}</textarea>
+      </label>
+      <div class="edit-grid">
+        <label class="edit-field">Prohibited tasks (one per line)
+          <textarea id="ed-prohibited" rows="3">${esc((detail.prohibited_tasks ?? []).join('\n'))}</textarea>
+        </label>
+        <label class="edit-field">Allowed Telegram user IDs (comma-separated, empty = anyone)
+          <textarea id="ed-allowed" rows="3" placeholder="e.g. 123456789, 987654321">${esc((detail.allowed_users ?? []).join(', '))}</textarea>
+        </label>
+      </div>
+      <div class="edit-section">
+        <h4>Platform features</h4>
+        <div class="feat-grid">
+          <label class="feat-check"><input type="checkbox" id="ft-memory" ${f.memory ? 'checked' : ''}><div><b>Persistent memory</b><small>Remember user context across sessions.</small></div></label>
+          <label class="feat-check"><input type="checkbox" id="ft-web" ${f.web_search ? 'checked' : ''}><div><b>Web search (allowlisted)</b><small>Allow built-in web lookup tools.</small></div></label>
+          <label class="feat-check"><input type="checkbox" id="ft-reasoning" ${f.reasoning ? 'checked' : ''}><div><b>Structured reasoning</b><small>Think step-by-step on complex prompts.</small></div></label>
+          <label class="feat-check"><input type="checkbox" id="ft-escalate" ${f.auto_escalate ? 'checked' : ''}><div><b>Auto-escalation</b><small>Produce structured handoff notes.</small></div></label>
+        </div>
+        <div class="edit-grid">
+          <label class="edit-field">Response style
+            <select id="ft-style">
+              <option value="balanced" ${(f.response_style ?? 'balanced') === 'balanced' ? 'selected' : ''}>Balanced</option>
+              <option value="concise" ${f.response_style === 'concise' ? 'selected' : ''}>Concise</option>
+              <option value="detailed" ${f.response_style === 'detailed' ? 'selected' : ''}>Detailed</option>
+            </select>
+          </label>
+          <label class="edit-field">Welcome message (optional)
+            <input id="ft-welcome" value="${esc(f.welcome_message ?? '')}" maxlength="500" placeholder="Custom first-message greeting…">
+          </label>
+        </div>
+      </div>
+      <div class="edit-section">
+        <h4>Skills</h4>
+        <div class="skill-list" id="edit-skills-list"></div>
+        <div class="skill-add-box">
+          <select id="ed-cat-skill">
+            <option value="">Choose a skill from catalog…</option>
+            ${liveCat.skills.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} — ${esc(s.description)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn small" id="ed-add-cat">+ Add skill</button>
+        </div>
+        <div class="custom-skill-box">
+          <b class="small">Or add a custom skill</b>
+          <div class="edit-grid">
+            <input id="cs-id" placeholder="slug-id (e.g. refund-policy)">
+            <input id="cs-name" placeholder="Skill name">
+          </div>
+          <input id="cs-desc" placeholder="Short description (optional)">
+          <textarea id="cs-ins" rows="2" placeholder="Skill instructions…"></textarea>
+          <button type="button" class="btn small" id="ed-add-custom">+ Add custom skill</button>
+        </div>
+      </div>
+    `;
+    renderEditSkills();
+  } catch (e) {
+    errEl.textContent = (e as Error).message;
+    errEl.hidden = false;
+  }
+}
+
+async function saveEditModal(e: SubmitEvent): Promise<void> {
+  e.preventDefault();
+  if (!editingAgentId) return;
+  const errEl = $('#edit-dlg-err');
+  const saveBtn = $<HTMLButtonElement>('#edit-dlg-save');
+  errEl.hidden = true;
+  saveBtn.disabled = true;
+
+  const prohibited = $<HTMLTextAreaElement>('#ed-prohibited').value
+    .split('\n').map((x) => x.trim()).filter(Boolean);
+  const allowedRaw = $<HTMLTextAreaElement>('#ed-allowed').value
+    .split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  const welcome = $<HTMLInputElement>('#ft-welcome').value.trim();
+  const features: AgentFeatures = {
+    memory: $<HTMLInputElement>('#ft-memory').checked,
+    web_search: $<HTMLInputElement>('#ft-web').checked,
+    reasoning: $<HTMLInputElement>('#ft-reasoning').checked,
+    auto_escalate: $<HTMLInputElement>('#ft-escalate').checked,
+    response_style: $<HTMLSelectElement>('#ft-style').value as 'balanced' | 'concise' | 'detailed',
+  };
+  if (welcome) features.welcome_message = welcome;
+
+  try {
+    await api(`/agents/${editingAgentId}`, {
+      method: 'PATCH',
+      body: {
+        name: $<HTMLInputElement>('#ed-name').value.trim(),
+        job: $<HTMLInputElement>('#ed-job').value.trim(),
+        runtime: $<HTMLSelectElement>('#ed-runtime').value,
+        model: $<HTMLSelectElement>('#ed-model').value,
+        instructions: $<HTMLTextAreaElement>('#ed-instructions').value.trim(),
+        prohibited_tasks: prohibited,
+        allowed_users: allowedRaw,
+        skills: editingSkills,
+        features,
+      },
+    });
+    $<HTMLDialogElement>('#edit-agent-dlg').close();
+    editingAgentId = null;
+    await refresh();
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+  }
+  saveBtn.disabled = false;
 }
 
 // ---------------------------------------------------------------- events
 $('#create').addEventListener('click', () => void startChat());
+$('#open-af').addEventListener('click', () => void openAgentFather());
 $('#nav-providers').addEventListener('click', (e) => {
   e.preventDefault();
   void openProviders();
@@ -561,6 +1383,10 @@ $('#nav-providers').addEventListener('click', (e) => {
 $('#nav-agents').addEventListener('click', (e) => {
   e.preventDefault();
   showView('agents');
+});
+$('#nav-agentfather').addEventListener('click', (e) => {
+  e.preventDefault();
+  void openAgentFather();
 });
 $('#prov-create').addEventListener('click', () => void startChat());
 $('#prov-grid').addEventListener('click', (e) => {
@@ -576,6 +1402,165 @@ $('#prov-grid').addEventListener('submit', (e) => {
   if (input) input.value = '';
   if (key) void connectProvider(form.dataset.provider as ProviderId, key);
 });
+
+$('#af-prov-box').addEventListener('change', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'af-prov-select') {
+    const pid = (el as HTMLSelectElement).value as AfProviderId;
+    afProvState.selectedProvider = pid;
+    afProvState.selectedModel = AF_PROVIDER_META[pid].models[0];
+    afProvState.error = null;
+    renderAfProvider();
+  } else if (el.id === 'af-model-select') {
+    const val = (el as HTMLSelectElement).value;
+    const custom = $('#af-model-custom') as HTMLInputElement;
+    if (val === '__custom__') {
+      custom.hidden = false;
+      custom.focus();
+    } else {
+      custom.hidden = true;
+      afProvState.selectedModel = val;
+    }
+  }
+});
+$('#af-prov-box').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $<HTMLInputElement>('#af-prov-key');
+  const key = input.value.trim();
+  input.value = '';
+  if (key) void connectAfProvider(key);
+});
+$('#af-prov-box').addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).id === 'af-prov-remove') {
+    void disconnectAfProvider();
+  }
+});
+
+$('#af-new-chat').addEventListener('click', () => void startNewAfChat());
+$('#af-del-chat').addEventListener('click', () => void deleteAfChat());
+$('#af-session-select').addEventListener('change', (e) => {
+  void switchAfChat((e.target as HTMLSelectElement).value);
+});
+$('#af-question-dock').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const tabIdx = el.closest<HTMLElement>('[data-q-tab]')?.dataset.qTab;
+  if (tabIdx !== undefined) {
+    afQStep = Number(tabIdx);
+    renderAfQuestionDock();
+    return;
+  }
+  if (el.id === 'af-q-other') {
+    const inp = $<HTMLTextAreaElement>('#af-input');
+    inp.focus();
+    return;
+  }
+  if (el.id === 'af-q-submit') {
+    submitQuestionBatch();
+    return;
+  }
+  const optIdx = el.closest<HTMLElement>('[data-q-opt]')?.dataset.qOpt;
+  if (optIdx === undefined || !afChat?.pending_question || afBusy) return;
+  const pq = afChat.pending_question;
+  const q = pq.questions[afQStep];
+  const opt = q?.options[Number(optIdx)];
+  if (!q || !opt) return;
+  if (pq.questions.length === 1 && !q.multi_select) {
+    void sendAfMessage(opt.label);
+    return;
+  }
+  const picked = new Set(afQPicked.get(afQStep) ?? []);
+  if (q.multi_select) {
+    if (picked.has(opt.label)) picked.delete(opt.label);
+    else picked.add(opt.label);
+    afQPicked.set(afQStep, picked);
+  } else {
+    afQPicked.set(afQStep, new Set([opt.label]));
+    const nextUnanswered = pq.questions.findIndex((_, i) => i > afQStep && !(afQPicked.get(i)?.size ?? 0));
+    if (nextUnanswered !== -1) afQStep = nextUnanswered;
+  }
+  renderAfQuestionDock();
+});
+$('#af-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const inp = $<HTMLTextAreaElement>('#af-input');
+  const text = inp.value.trim();
+  if (!text || afBusy) return;
+  inp.value = '';
+  void sendAfMessage(text);
+});
+$('#af-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    $('#af-form').dispatchEvent(new Event('submit', {cancelable: true}));
+  }
+});
+$('#af-chat-body').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const applyId = el.closest<HTMLElement>('[data-prop-apply]')?.dataset.propApply;
+  if (applyId) void applyAfProposal(applyId);
+  const rejectId = el.closest<HTMLElement>('[data-prop-reject]')?.dataset.propReject;
+  if (rejectId) void rejectAfProposal(rejectId);
+});
+
+$('#edit-dlg-close').addEventListener('click', () => $<HTMLDialogElement>('#edit-agent-dlg').close());
+$('#edit-dlg-cancel').addEventListener('click', () => $<HTMLDialogElement>('#edit-agent-dlg').close());
+$('#edit-agent-form').addEventListener('submit', (e) => void saveEditModal(e));
+$('#edit-dlg-body').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const delIdx = el.closest<HTMLElement>('[data-skill-del]')?.dataset.skillDel;
+  if (delIdx !== undefined) {
+    editingSkills.splice(Number(delIdx), 1);
+    renderEditSkills();
+    return;
+  }
+  if (el.id === 'ed-add-cat') {
+    const cid = $<HTMLSelectElement>('#ed-cat-skill').value;
+    const tpl = catalogCache?.skills.find((s) => s.id === cid);
+    if (!tpl) return;
+    if (editingSkills.some((s) => s.id === tpl.id)) {
+      alert(`Skill "${tpl.name}" is already attached.`);
+      return;
+    }
+    editingSkills.push({...tpl, enabled: true});
+    renderEditSkills();
+  }
+  if (el.id === 'ed-add-custom') {
+    const rawId = $<HTMLInputElement>('#cs-id').value.trim().toLowerCase();
+    const name = $<HTMLInputElement>('#cs-name').value.trim();
+    const desc = $<HTMLInputElement>('#cs-desc').value.trim();
+    const ins = $<HTMLTextAreaElement>('#cs-ins').value.trim();
+    const id = rawId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    if (!id || !name || !ins) {
+      alert('Provide skill ID/name and instructions.');
+      return;
+    }
+    if (editingSkills.some((s) => s.id === id)) {
+      alert(`Skill ID "${id}" already exists on this agent.`);
+      return;
+    }
+    editingSkills.push({id, name, description: desc, instructions: ins, enabled: true});
+    $<HTMLInputElement>('#cs-id').value = '';
+    $<HTMLInputElement>('#cs-name').value = '';
+    $<HTMLInputElement>('#cs-desc').value = '';
+    $<HTMLTextAreaElement>('#cs-ins').value = '';
+    renderEditSkills();
+  }
+});
+$('#edit-dlg-body').addEventListener('input', (e) => {
+  const el = e.target as HTMLElement;
+  const idx = el.dataset.skillIns;
+  if (idx !== undefined) {
+    editingSkills[Number(idx)].instructions = (el as HTMLTextAreaElement).value;
+  }
+});
+$('#edit-dlg-body').addEventListener('change', (e) => {
+  const el = e.target as HTMLElement;
+  const idx = el.dataset.skillToggle;
+  if (idx !== undefined) {
+    editingSkills[Number(idx)].enabled = (el as HTMLInputElement).checked;
+  }
+});
+
 $('#close').addEventListener('click', closeSide);
 $('#logout').addEventListener('click', async () => {
   await api('/logout', {method: 'POST'});
@@ -631,6 +1616,9 @@ $('#rows').addEventListener('click', async (e) => {
       }
       void refresh();
       break;
+    case 'edit':
+      void openEditModal(a.id);
+      break;
     case 'qr':
     case 'log':
       if (side?.mode === 'chat') closeSide();
@@ -665,11 +1653,13 @@ void (async () => {
   $('#me').textContent = me.email;
   await refresh();
   try {
-    const list = await loadProviders();
+    const [list] = await Promise.all([loadProviders(), loadAfProvider()]);
     if (!list.some((p) => p.configured)) {
       void openProviders('Welcome! Start by choosing the AI providers your agents can use: Claude, Gemini or Groq.');
     } else if (location.hash === '#providers') {
       void openProviders();
+    } else if (location.hash === '#agent-father') {
+      void openAgentFather();
     }
   } catch (e) {
     console.error(e);

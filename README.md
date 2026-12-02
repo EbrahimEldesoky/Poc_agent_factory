@@ -60,30 +60,35 @@ and paste it in the token field of the AgentFather summary.
 5. Switch **Off** → container stopped, row Inactive, the bot stays silent. Switch **On** → answers again.
 6. **Delete** another agent → its container, network, volume and token are removed.
 7. **Log** on any row shows the agent's event log (real platform events).
+8. **Agent Father** tab (below **Model providers**) → configure a dedicated **Agent Father provider** key (Claude, Gemini, Groq, or OpenAI) in **Model providers**, then chat with the isolated **Hermes** orchestrator to inspect agents, create new ones, edit instructions/models/runtimes, attach curated or custom `SKILL.md` skills, toggle features (`memory`, `web_search`, `reasoning`, `auto_escalate`, `response_style`), or switch/redeploy/delete agents via reviewed Action Cards. You can also click **Edit** on any agent row for direct edits.
 
 ## Architecture
 
 ```
-Browser ──► web (nginx + TypeScript page) ──► api (PHP + AgentFather) ──► Postgres ◄── worker (PHP job queue)
-                                                                         worker: create / start / stop / delete
-                                              ▼
+Browser ──► web (nginx + TypeScript page) ──► api (PHP + MCP /internal/mcp) ──► Postgres ◄── worker (PHP job queue)
+                                                      ▲       │                               worker: create / start / stop / reconfigure / delete
+                                                      │       ▼
+                                          af-agentfather (Hermes v0.23.0, own internal network, no Docker socket)
+                                                      │ HTTPS_PROXY
+                                                      ▼
                      secrets volume ◄── broker (only service with the Docker socket)
                                               │ Docker API
                                               ▼
-           af-agent-<id> (OpenClaw 2026.11.2, own volume, own internal network, 1 vCPU / 2 GB)
+           af-agent-<id> (OpenClaw 2026.11.2 / Hermes v0.23.0, own volume, own internal network, 1 vCPU / 2 GB)
                                               │ HTTPS_PROXY
                                               ▼
-                     af-egress (tinyproxy allowlist: api.anthropic.com, generativelanguage.googleapis.com, api.groq.com, api.telegram.org) ──► Internet
+                     af-egress (tinyproxy allowlist: api.anthropic.com, generativelanguage.googleapis.com, api.groq.com, api.openai.com, api.telegram.org) ──► Internet
 ```
 
 | Service | Role | Docker socket | Secrets |
 |---|---|---|---|
 | `web` | nginx serving the page + sign-in (TypeScript, compiled by `tsc` in the image); talks only to `/api` | no | no |
-| `api` | PHP 8.3: auth, AgentFather questionnaire, config validation, enqueues jobs | no | no |
+| `api` | PHP 8.3: auth, AgentFather questionnaire, Agent Father MCP/proposals, config validation, enqueues jobs | no | no |
 | `worker` | PHP CLI loop: runs jobs (Postgres `FOR UPDATE SKIP LOCKED`), reconciles states, records events | no | no |
-| `db` | Postgres: `users`, `agents`, `agentfather_sessions`, `jobs`, `events`, `login_attempts` | no | no |
-| `broker` | PHP 8.3: validates the agent manifest, drives the Docker Engine API over the unix socket, secrets store | **yes** | model key + bot tokens |
+| `db` | Postgres: `users`, `agents`, `agentfather_sessions`, `agentfather_chats`, `agentfather_proposals`, `jobs`, `events`, `login_attempts` | no | no |
+| `broker` | PHP 8.3: validates the agent manifest, drives the Docker Engine API over the unix socket, secrets store, manages `af-agentfather` | **yes** | model keys + bot tokens |
 | `egress` | Forward proxy, default deny, provider API hosts and Telegram allowed | no | no |
+| `af-agentfather` | Hardened `nousresearch/hermes-agent:v0.23.0` (unmodified) with `api_server` enabled, talking to `api` over `/internal/mcp` | no | own provider key only |
 
 ### How a create works
 

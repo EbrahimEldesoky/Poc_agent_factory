@@ -65,6 +65,13 @@ req GET /api/providers
 check "providers listed without any key value" '[ "$code" = 200 ] && ! grep -q "sk-ant" "$BODY"'
 check "Claude connected from env, Gemini/Groq not" '[ "$(json "\",\".join(p[\"id\"] for p in d if p[\"configured\"])")" = anthropic ]'
 req PUT /api/providers/gemini '{"key":"not-a-key"}'; check "malformed provider key rejected (422)" '[ "$code" = 422 ]'
+req GET /api/agent-father/provider; check "Agent Father provider status reachable (200)" '[ "$code" = 200 ]'
+req PUT /api/agent-father/provider '{"provider":"openai","key":"not-a-key"}'; check "malformed Agent Father provider key rejected (422)" '[ "$code" = 422 ]'
+
+echo "== Agent Father workspace & catalog"
+req GET /api/skills/catalog; check "skills & features catalog returned (200)" '[ "$code" = 200 ] && grep -q "faq-knowledge-base" "$BODY"'
+req GET /api/agent-father/chats; check "Agent Father workspace chat initialized (200)" '[ "$code" = 200 ] && [ -n "$(json "d.get(\"id\",\"\")")" ]'
+req GET /api/agent-father/runtime; check "Agent Father runtime status reachable (200)" '[ "$code" = 200 ]'
 
 echo "== AgentFather guided flow"
 req POST /api/agentfather/sessions ''; check "session opened" '[ "$code" = 200 ]'
@@ -88,6 +95,15 @@ check "fake bot token rejected by Telegram via broker (422)" '[ "$code" = 422 ] 
 req GET /api/agents; check "no agent left behind after rejected confirm" '[ "$(json "len(d)")" = 0 ]'
 check "no bot secret left in the broker store" '[ "$("${COMPOSE[@]}" exec -T broker sh -c "ls /secrets | grep -c ^sec_ || true")" = 0 ]'
 
+echo "== Agent Father saved chat sessions"
+req GET /api/agent-father/chats ''; check "agent-father default chat opened" '[ "$code" = 200 ] && [ -n "$(json "d[\"id\"]")" ] && [ "$(json "len(d[\"sessions\"])")" -ge 1 ]'
+AFCID=$(json "d['id']")
+req POST /api/agent-father/chats ''; check "new agent-father chat session created" '[ "$code" = 200 ] && [ "$(json "d[\"id\"]")" != "$AFCID" ]'
+AFCID2=$(json "d['id']")
+req GET /api/agent-father/sessions; check "saved sessions list includes multiple chats" '[ "$code" = 200 ] && [ "$(json "len(d)")" -ge 2 ]'
+req GET "/api/agent-father/chats/$AFCID"; check "can switch back to earlier saved chat" '[ "$code" = 200 ] && [ "$(json "d[\"id\"]")" = "$AFCID" ]'
+req DELETE "/api/agent-father/chats/$AFCID2"; check "can delete a saved chat session" '[ "$code" = 200 ] && [ "$(json "d[\"deleted\"]")" = True ]'
+
 echo "== Isolation invariants"
 for svc in web api worker db egress; do
   cid=$("${COMPOSE[@]}" ps -q "$svc")
@@ -96,6 +112,7 @@ done
 check "broker is the one with the Docker socket" 'docker inspect "$("${COMPOSE[@]}" ps -q broker)" --format "{{range .Mounts}}{{.Source}} {{end}}" | grep -q docker.sock'
 check "broker /health reveals nothing but ok" '[ "$("${COMPOSE[@]}" exec -T broker php -r "echo file_get_contents(\"http://127.0.0.1:8100/health\");")" = "{\"ok\":true}" ]'
 check "broker refuses requests without its token (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://broker:8100/providers\");curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
+check "MCP endpoint refuses unauthenticated requests (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://127.0.0.1:8000/internal/mcp\");curl_setopt(\$c,CURLOPT_POST,1);curl_setopt(\$c,CURLOPT_POSTFIELDS,\"{}\");curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
 
 echo "== Egress allowlist"
 probe() { docker run --rm --network "${PROJECT}_egress" curlimages/curl:8.11.1 -s -o /dev/null -w '%{http_code}' --max-time 15 -x "http://$EGRESS:8888" "$1" 2>/dev/null || true; }

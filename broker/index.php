@@ -105,6 +105,49 @@ if ($route('DELETE', '/providers/([a-z]+)')) {
     out(providers_status());
 }
 
+if ($route('GET', '/agentfather/provider')) {
+    out(af_provider_status());
+}
+
+if ($route('PUT', '/agentfather/provider')) {
+    $b = body();
+    $p = af_provider_id((string)($b['provider'] ?? ''));
+    $model = is_string($b['model'] ?? null) ? $b['model'] : null;
+    if (!is_string($b['value'] ?? null) || strlen($b['value']) > 400) {
+        fail(422, 'invalid key');
+    }
+    store_af_provider_credential($p, $model, $b['value'], 'verify_provider_live');
+    try {
+        remove_agentfather_container();
+    } catch (Throwable) {
+        // Container will be recreated on next ensure call.
+    }
+    logline("agentfather provider $p connected from the page");
+    out(af_provider_status());
+}
+
+if ($route('DELETE', '/agentfather/provider')) {
+    delete_af_provider_credential();
+    try {
+        remove_agentfather_container();
+    } catch (Throwable) {
+        // Best-effort stop.
+    }
+    logline('agentfather provider disconnected from the page');
+    out(af_provider_status());
+}
+
+if ($route('GET', '/agentfather/runtime/status')) {
+    out(agentfather_runtime_status());
+}
+
+if ($route('POST', '/agentfather/runtime/ensure')) {
+    $b = body();
+    $mcpUrl = is_string($b['mcp_url'] ?? null) ? $b['mcp_url'] : '';
+    $mcpToken = is_string($b['mcp_token'] ?? null) ? $b['mcp_token'] : '';
+    out(ensure_agentfather_runtime($mcpUrl, $mcpToken));
+}
+
 if ($route('DELETE', '/secrets/(sec_[a-f0-9]{32})')) {
     delete_secret($m[1]);
     logline("deleted secret {$m[1]}");
