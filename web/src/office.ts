@@ -5,9 +5,10 @@
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
 import {Materials, computeLayout, buildRoom, addDesk, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
-import {makePerson} from './office-people.js';
+import {makePerson, FATHER_AVATAR} from './office-people.js';
 import {NavGrid} from './office-nav.js';
 import {environment, upgradeMaterials, dressOffice, makeComposer} from './office-env.js';
+import {Atmosphere, type Mood} from './office-atmo.js';
 import type {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 
 /** A simple character (instant) or a realistic person (once its files are loaded): same interface. */
@@ -76,7 +77,7 @@ async function api<T>(path: string): Promise<T> {
 }
 
 // ---------------------------------------------------------------- settings (per viewer, browser only)
-const settings = {ambient: true, labels: true, shadows: true, quality: innerWidth > 820, name: 'AI Office'};
+const settings = {ambient: true, labels: true, shadows: true, quality: innerWidth > 820, coffeeTalk: false, name: 'AI Office', mood: 'live' as Mood};
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem('af-office') || '{}'));
 } catch { /* private mode: defaults */ }
@@ -98,7 +99,6 @@ renderer.toneMappingExposure = 1.05;
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xdfe4ea);
 const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -108,7 +108,8 @@ controls.minDistance = 2.5;
 controls.maxDistance = 45;
 controls.screenSpacePanning = false;
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x7f93a8, 0.7));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x7f93a8, 0.7);
+scene.add(hemi);
 environment(renderer, scene);
 let composer: EffectComposer | null = settings.quality ? makeComposer(renderer, scene, camera) : null;
 const sun = new THREE.DirectionalLight(0xfff6ea, 1.9);
@@ -120,12 +121,33 @@ scene.add(sun, sun.target);
 const fill = new THREE.DirectionalLight(0xdbe8ff, 0.45);
 fill.position.set(-10, 8, 12);
 scene.add(fill);
+// Time of day (your local clock by default), the city outside, sun shafts, lamp glow, steam.
+const atmo = new Atmosphere(scene, renderer, {sun, fill, hemi});
+atmo.mood = ['live', 'day', 'golden', 'night'].includes(settings.mood) ? settings.mood : 'live';
 
 const M = new Materials();
 let layout: Layout = computeLayout(0);
 let roomGroup: THREE.Group | null = null;
 let deskGroup = new THREE.Group();
 scene.add(deskGroup);
+
+/** Opening shot, once per visit: the camera swoops down from high above the building onto the office. */
+function intro(pos: THREE.Vector3, target: THREE.Vector3): void {
+  let seen = false;
+  try {
+    seen = sessionStorage.getItem('af-office-intro') === '1';
+    sessionStorage.setItem('af-office-intro', '1');
+  } catch { /* private mode: play it */ }
+  if (seen || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const from = pos.clone().sub(target).applyAxisAngle(new THREE.Vector3(0, 1, 0), -0.9).multiplyScalar(1.7).add(target);
+  from.y = pos.y * 1.9;
+  camera.position.copy(from);
+  controls.target.copy(target).add(new THREE.Vector3(0, 0, -1.5));
+  // Starts on the next frame (after the layout's own camera setup).
+  requestAnimationFrame(() => {
+    flight = {from: from.clone(), to: pos.clone(), tFrom: controls.target.clone(), tTo: target.clone(), start: performance.now(), ms: 3200};
+  });
+}
 
 function defaultView(L: Layout): {pos: THREE.Vector3; target: THREE.Vector3} {
   // Three-quarter view from the front-right corner, like the reference picture.
@@ -167,6 +189,8 @@ interface Seat {
   idleVariantUntil: number;
   say: {text: string; kind: 'wait' | 'agent' | 'error'; until: number} | null;
   inMeeting: boolean;        // taking part in a discussion between agents (stays at the table to think)
+  coffeeChat?: {speaking: boolean} | null; // in a real coffee-break conversation
+  speed?: number;            // current walking speed (m/s): people speed up and slow down
 }
 const seats = new Map<string, Seat>();
 let nav = new NavGrid(20, 12);
@@ -191,7 +215,8 @@ function rebuild(list: OfficeAgent[]): void {
     if (roomGroup) scene.remove(roomGroup);
     roomGroup = buildRoom(scene, M, L);
     upgradeMaterials(M, L);
-    dressOffice(roomGroup, L);
+    dressOffice(roomGroup, L, (clock) => atmo.setClock(clock));
+    atmo.build(roomGroup, L);
     const span = Math.max(L.width, L.depth) * 0.75;
     Object.assign(sun.shadow.camera, {left: -span, right: span, top: span, bottom: -span, near: 1, far: 80});
     sun.shadow.camera.updateProjectionMatrix();
@@ -201,6 +226,7 @@ function rebuild(list: OfficeAgent[]): void {
       const v = defaultView(L);
       camera.position.copy(v.pos);
       controls.target.copy(v.target);
+      intro(v.pos, v.target);
     }
   }
   layout = L;
@@ -302,6 +328,8 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
   if (s.place === 'foos') return {pose: 'foos', seated: false};
   if (s.place === 'board') return {pose: 'present', seated: false};
   // At the high table people take turns: one talks while the other listens.
+  // Coffee break: the one speaking gestures, the other sips their coffee and listens.
+  if (s.place === 'bar' && s.coffeeChat) return {pose: s.coffeeChat.speaking ? 'talk' : 'drink', seated: false};
   if (s.place === 'bar') return {pose: Math.floor(now / 6 + s.index * 0.5) % 2 === 0 ? 'talk' : 'hear', seated: false};
   if (s.place === 'sofa') return {pose: 'lean', seated: true};
   if (s.place === 'father') return s.spot?.seated ? {pose: 'listen', seated: true} : {pose: 'stand', seated: false};
@@ -358,7 +386,11 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
     // Back at the desk for a while between two activities.
     const pause = () => 10 + Math.random() * 20;
     let until = now + 4;
-    if (partner) {
+    if (partner && settings.coffeeTalk && !coffee && now - lastCoffeeChat > COFFEE_CHAT_EVERY && s.agent.id !== FATHER && partner.agent.id !== FATHER) {
+      // Option on: a real coffee-break conversation between the two (their own models talk).
+      until = now + 600;
+      void coffeeChat(s, partner);
+    } else if (partner) {
       // Two idle colleagues: a foosball game or a chat at the high table.
       const game = Math.random() < 0.6 && !foosBusy();
       until = game ? stay(35, 60) : stay(20, 35);
@@ -377,29 +409,82 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   }
   const p = s.ch.root.position;
   if (s.path.length) {
-    const speed = busy ? 2.2 : 1.25;
-    s.ch.setWalkSpeed?.(speed);
-    let step = speed * dt;
-    while (step > 0 && s.path.length) {
-      const target = s.path[0];
-      const d = p.distanceTo(target);
-      if (d <= step) {
-        p.copy(target);
-        s.path.shift();
-        step -= d;
-      } else {
-        const dir = target.clone().sub(p).normalize();
-        p.addScaledVector(dir, step);
-        s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, Math.atan2(dir.x, dir.z), 1 - Math.exp(-dt * 10));
-        step = 0;
-      }
-    }
+    walk(s, busy ? 2.0 : 1.25, dt);
     return;
   }
+  s.speed = 0;
   const spot = s.place === 'desk' ? deskSpot(s) : s.spot;
   if (spot) {
     p.lerp(spot.pos, 1 - Math.exp(-dt * 8));
     s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, spot.facing, 1 - Math.exp(-dt * 8));
+  }
+}
+
+/**
+ * Natural walking along the path: speeds up from standing, slows down before arriving, rounds the
+ * corners (follows a point a little ahead on the path), turns on the spot before setting off the
+ * other way, and steps aside to let a colleague pass.
+ */
+const ACCEL = 1.8;
+const BRAKE = 1.1; // m/s²: the last metre or so is a gentle slow-down
+const LOOK_AHEAD = 0.42;
+const carrot = new THREE.Vector3();
+const side = new THREE.Vector3();
+function walk(s: Seat, maxSpeed: number, dt: number): void {
+  const p = s.ch.root.position;
+  const last = s.path[s.path.length - 1];
+  // Corners already reached are dropped (early only when the shortcut stays clear of furniture and
+  // glass); the last point is the exact destination.
+  while (s.path.length > 1) {
+    const d0 = Math.hypot(s.path[0].x - p.x, s.path[0].z - p.z);
+    if (d0 < 0.06 || (d0 < LOOK_AHEAD * 0.75 && nav.segmentClear(p.x, p.z, s.path[1].x, s.path[1].z, last))) s.path.shift();
+    else break;
+  }
+  let left = Math.hypot(s.path[0].x - p.x, s.path[0].z - p.z);
+  for (let i = 1; i < s.path.length; i++) left += s.path[i].distanceTo(s.path[i - 1]);
+  // The point to head for: LOOK_AHEAD metres along the path (this is what rounds the corners).
+  carrot.copy(s.path[0]);
+  let budget = LOOK_AHEAD - Math.hypot(s.path[0].x - p.x, s.path[0].z - p.z);
+  for (let i = 1; budget > 0 && i < s.path.length; i++) {
+    const seg = s.path[i].distanceTo(s.path[i - 1]);
+    carrot.copy(s.path[i - 1]).lerp(s.path[i], Math.min(1, budget / Math.max(seg, 1e-6)));
+    budget -= seg;
+  }
+  // Rounding a corner must never cut through a table corner or a glass wall: then follow the path.
+  if (!nav.segmentClear(p.x, p.z, carrot.x, carrot.z, last)) carrot.copy(s.path[0]);
+  const dx = carrot.x - p.x;
+  const dz = carrot.z - p.z;
+  const heading = Math.atan2(dx, dz);
+  // Facing the wrong way: turn first, then walk (no moonwalk, no sliding sideways).
+  const turn = Math.abs(Math.atan2(Math.sin(heading - s.ch.root.rotation.y), Math.cos(heading - s.ch.root.rotation.y)));
+  const align = Math.max(0, Math.cos(Math.min(turn, Math.PI / 2)));
+  // Comfortable deceleration into the destination.
+  const want = Math.min(maxSpeed * (0.25 + 0.75 * align), Math.sqrt(2 * BRAKE * left) + 0.12);
+  const cur = s.speed ?? 0;
+  s.speed = cur + THREE.MathUtils.clamp(want - cur, -BRAKE * 2.5 * dt, ACCEL * dt);
+  s.ch.setWalkSpeed?.(Math.max(s.speed, 0.35));
+  s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, heading, 1 - Math.exp(-dt * (turn > 1 ? 7 : 5)));
+  const step = Math.min(s.speed * dt, left);
+  const d = Math.hypot(dx, dz) || 1;
+  p.x += (dx / d) * step;
+  p.z += (dz / d) * step;
+  // Someone right ahead: keep to the right and slow down a little, like people in a corridor.
+  for (const o of everyone()) {
+    if (o === s) continue;
+    const ox = o.ch.root.position.x - p.x;
+    const oz = o.ch.root.position.z - p.z;
+    const dist = Math.hypot(ox, oz);
+    if (dist > 0.75 || dist < 1e-3 || (ox * dx + oz * dz) / (dist * d) < 0.3 || left < 0.9) continue;
+    side.set(-dz / d, 0, dx / d); // the walker's right
+    if (nav.walkable(p.x + side.x * 0.3, p.z + side.z * 0.3) && nav.segmentClear(p.x, p.z, p.x + side.x * 0.3, p.z + side.z * 0.3)) {
+      p.addScaledVector(side, (0.75 - dist) * 0.9 * dt);
+    }
+    s.speed *= 1 - Math.min(0.5, dt * 2);
+  }
+  if (s.path.length === 1 && Math.hypot(last.x - p.x, last.z - p.z) < 0.03) {
+    p.x = last.x;
+    p.z = last.z;
+    s.path.length = 0;
   }
 }
 
@@ -897,7 +982,7 @@ function buildFather(L: Layout): void {
   father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: '', seat};
   renderFatherLabel();
   const me = father;
-  void makePerson(0, FATHER, 'business_male_04').then((p) => {
+  void makePerson(0, FATHER, FATHER_AVATAR).then((p) => {
     if (father !== me) return;
     p.root.position.copy(me.ch.root.position);
     p.root.rotation.copy(me.ch.root.rotation);
@@ -1259,7 +1344,9 @@ function frame(): void {
     if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
   updateFather(t, dt, now);
+  atmo.update(t, dt);
   animateFoosball(t);
+  placeCoffee();
   placePanel();
   if (composer) composer.render();
   else renderer.render(scene, camera);
@@ -1319,7 +1406,7 @@ nameInput.addEventListener('input', () => {
   $('#office-name').textContent = settings.name;
   saveSettings();
 });
-for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'], ['#set-shadows', 'shadows'], ['#set-quality', 'quality']] as const) {
+for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'], ['#set-shadows', 'shadows'], ['#set-quality', 'quality'], ['#set-coffee', 'coffeeTalk']] as const) {
   const cb = $<HTMLInputElement>(id);
   cb.checked = settings[key];
   cb.addEventListener('change', () => {
@@ -1338,6 +1425,13 @@ for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'],
     }
   });
 }
+const moodSelect = $<HTMLSelectElement>('#set-mood');
+moodSelect.value = atmo.mood;
+moodSelect.addEventListener('change', () => {
+  settings.mood = moodSelect.value as Mood;
+  atmo.setMood(settings.mood);
+  saveSettings();
+});
 $('#set-reset').addEventListener('click', () => {
   const v = defaultView(layout);
   flyTo(v.pos, v.target);
@@ -1508,6 +1602,114 @@ function renderBubble(s: Seat): void {
   s.bubble.title = s.say.text;
 }
 
+// ---------------------------------------------------------------- coffee breaks (real conversations)
+// Two colleagues meet at the bar with a coffee and chat. Every line is written by the speaking
+// agent's own model (a session dedicated to this coffee break), shown live in a small popup.
+const COFFEE_TOGETHER = /\b(prenez un cafe|prends un cafe|pause cafe|cafe ensemble|coffee together|coffee break|have a coffee|take a coffee)\b/;
+const COFFEE_CHAT_EVERY = 180; // at most one automatic coffee chat every 3 minutes (each line is a model call)
+const COFFEE_TURNS = 4;
+let lastCoffeeChat = -Infinity;
+let coffee: {a: Seat; b: Seat; lines: {who: Seat; text: string}[]; el: HTMLDivElement; done: boolean; stopped: boolean} | null = null;
+
+async function coffeeChat(a: Seat, b: Seat): Promise<void> {
+  if (coffee) return;
+  for (const x of [a, b]) {
+    if (!['active', 'unhealthy'].includes(x.agent.state)) {
+      logLine(`${esc(x.agent.name)} is not running: no coffee break.`, 'err');
+      return;
+    }
+  }
+  lastCoffeeChat = performance.now() / 1000;
+  const el = document.createElement('div');
+  el.className = 'coffee-pop';
+  $('#labels').append(el);
+  const c = {a, b, lines: [] as {who: Seat; text: string}[], el, done: false, stopped: false};
+  coffee = c;
+  for (const x of [a, b]) {
+    x.asleep = false;
+    x.coffeeChat = {speaking: false};
+    x.inMeeting = true; // their own coffee-chat replies make them "Thinking": they stay at the bar for it
+    sendTo(x, 'bar', true);
+  }
+  renderCoffee();
+  const session = 'meet-c' + Date.now().toString(36);
+  // Wait until both are at the high table (or something real happens).
+  for (let i = 0; i < 60 && (a.path.length || b.path.length); i++) await new Promise((r) => setTimeout(r, 500));
+  const recent = (x: Seat) => x.agent.last_completed?.task
+    ? ` Ton dernier échange avec un client : « ${clip(x.agent.last_completed.task, 90)} » → tu as répondu « ${clip(x.agent.last_completed.reply, 90)} ».`
+    : '';
+  try {
+    for (let turn = 0; turn < COFFEE_TURNS && !c.stopped; turn++) {
+      const me = turn % 2 === 0 ? a : b;
+      const other = me === a ? b : a;
+      if (a.agent.status === 'failed' || b.agent.status === 'failed') break;
+      const said = c.lines.slice(-3).map((l) => `${l.who.agent.name} : ${l.text}`).join('\n');
+      const prompt = turn === 0
+        ? `Pause café dans les locaux de l'entreprise. Tu es ${me.agent.name} (${me.agent.job}). Tu retrouves ton collègue ${other.agent.name} `
+          + `(${other.agent.job}) à la machine à café.${recent(me)} Lance une conversation naturelle entre collègues, en 1 ou 2 phrases courtes : `
+          + 'parle de ton travail récent, d\'un client, ou demande-lui comment se passe sa journée. En français, sans liste.'
+        : `Pause café avec ${other.agent.name} (${other.agent.job}). Ce qui vient d'être dit :\n${said}\n\n`
+          + (turn === COFFEE_TURNS - 1
+            ? 'Réponds en 1 ou 2 phrases courtes et termine gentiment la pause (tu retournes travailler). En français.'
+            : 'Réponds naturellement en 1 ou 2 phrases courtes, comme un collègue à la machine à café. En français, sans liste.');
+      me.coffeeChat = {speaking: true};
+      renderCoffee(me);
+      let text: string;
+      try {
+        text = (await post<{reply: string}>(`/agents/${me.agent.id}/message`, {text: prompt, session})).reply;
+      } catch (e) {
+        c.lines.push({who: me, text: `(${(e as Error).message})`});
+        break;
+      }
+      c.lines.push({who: me, text: plain(text)});
+      renderCoffee();
+      await new Promise((r) => setTimeout(r, 2500 + Math.min(4000, text.length * 25))); // time to read
+      me.coffeeChat = {speaking: false};
+    }
+  } finally {
+    c.done = true;
+    renderCoffee();
+    for (const x of [a, b]) {
+      x.coffeeChat = null;
+      x.inMeeting = false;
+      if (x.place === 'bar') sendTo(x, 'desk', false);
+      x.nextAmbient = performance.now() / 1000 + 40 + Math.random() * 30;
+    }
+    setTimeout(() => {
+      c.el.remove();
+      if (coffee === c) coffee = null;
+    }, 12000);
+  }
+}
+
+function renderCoffee(typing?: Seat): void {
+  const c = coffee;
+  if (!c) return;
+  const lines = c.lines.map((l) => `<p><b style="color:${l.who.color}">${esc(l.who.agent.name)}</b> ${esc(l.text)}</p>`).join('');
+  c.el.innerHTML = `<header>☕ ${esc(c.a.agent.name)} &amp; ${esc(c.b.agent.name)}<button aria-label="Close">✕</button></header>`
+    + (lines || '<p class="muted">On their way to the coffee machine…</p>')
+    + (typing ? `<p class="muted">${esc(typing.agent.name)} <span class="think"><i></i><i></i><i></i></span></p>` : '')
+    + (c.done ? '<p class="muted">Back to work.</p>' : '');
+  c.el.querySelector('button')?.addEventListener('click', () => {
+    c.stopped = true;
+    c.el.remove();
+  });
+  c.el.scrollTop = c.el.scrollHeight;
+}
+
+/** Keeps the popup above the two colleagues. */
+function placeCoffee(): void {
+  const c = coffee;
+  if (!c || !c.el.isConnected) return;
+  const p = c.a.ch.headWorld(new THREE.Vector3()).add(c.b.ch.headWorld(new THREE.Vector3())).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.5, 0));
+  p.project(camera);
+  const visible = p.z < 1;
+  c.el.style.opacity = visible ? '1' : '0';
+  const x = Math.max(150, Math.min(innerWidth - 150, ((p.x + 1) / 2) * innerWidth));
+  const y = Math.max(220, ((1 - p.y) / 2) * innerHeight);
+  c.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
+}
+
 // ---------------------------------------------------------------- discussions between agents
 // The platform relays what each agent says to the others. Every line is produced by the speaking
 // agent's own model, in a session dedicated to this meeting (separate from Telegram and office chat).
@@ -1650,6 +1852,11 @@ $('#cmd').addEventListener('submit', (e) => {
     logLine('Who is it for? Start with an agent\'s name (“Alex, …”), say “everyone”, or click an agent first.', 'err');
     return;
   }
+  if (who.length >= 2 && COFFEE_TOGETHER.test(norm(text))) {
+    if (coffee) logLine('A coffee break is already going on.', 'err');
+    else void coffeeChat(who[0], who[1]);
+    return;
+  }
   if (isDiscussion(text, who)) {
     void runDiscussion(who, text);
     return;
@@ -1675,7 +1882,7 @@ $('#labels').addEventListener('click', (e) => {
 
 // Dev aid: /office?debug exposes the camera for inspection (never used by the page itself).
 if (new URLSearchParams(location.search).has('debug')) {
-  Object.assign(window, {__office: {camera, controls, get layout() { return layout; },
+  Object.assign(window, {__office: {camera, controls, scene, renderer, get composer() { return composer; }, get layout() { return layout; },
     positions: () => everyone().map((x) => ({name: x.agent.name, x: x.ch.root.position.x, z: x.ch.root.position.z, place: x.place, walking: x.path.length > 0})),
     obstacles: () => obstacles(layout),
     path: (fx: number, fz: number, tx: number, tz: number) => nav.findPath(new THREE.Vector3(fx, 0, fz), new THREE.Vector3(tx, 0, tz)).map((v) => [+v.x.toFixed(2), +v.z.toFixed(2)]),

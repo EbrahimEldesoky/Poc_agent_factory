@@ -1,7 +1,10 @@
 // 3D office: room, furniture (after the reference picture), desks and procedural characters.
 // Everything is built from primitives and canvas textures: no external asset, nothing to license.
 import * as THREE from 'three';
+import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type {Rect} from './office-nav.js';
+
+const CASTER = new THREE.CylinderGeometry(0.028, 0.028, 0.03, 12);
 
 // ---------------------------------------------------------------- materials and textures
 function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, repeat?: [number, number]): THREE.CanvasTexture {
@@ -129,19 +132,46 @@ function group(parent: THREE.Object3D, x = 0, y = 0, z = 0, ry = 0): THREE.Group
 }
 
 // ---------------------------------------------------------------- furniture
+const roundCache = new Map<string, THREE.BufferGeometry>();
+/** Box with softened edges (cushions, seat shells): reads far more real than a sharp box. */
+function rbox(parent: THREE.Object3D, mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, r = 0.03): THREE.Mesh {
+  const k = `${w}|${h}|${d}|${r}`;
+  let g = roundCache.get(k);
+  if (!g) roundCache.set(k, (g = new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2, h / 2, d / 2))));
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
+/** Ergonomic office chair: five-star base on casters, gas lift, padded seat and mesh back, armrests. */
 export function officeChair(parent: THREE.Object3D, M: Materials, x: number, z: number, ry: number): THREE.Group {
   const g = group(parent, x, 0, z, ry);
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2;
-    const leg = box(g, M.metal, 0.04, 0.03, 0.3, Math.sin(a) * 0.15, 0.06, Math.cos(a) * 0.15);
+    const leg = rbox(g, M.steel, 0.045, 0.035, 0.3, Math.sin(a) * 0.15, 0.075, Math.cos(a) * 0.15, 0.012);
     leg.rotation.y = a;
+    const wheel = new THREE.Mesh(CASTER, M.black);
+    wheel.position.set(Math.sin(a) * 0.29, 0.028, Math.cos(a) * 0.29);
+    wheel.rotation.set(0, a, Math.PI / 2);
+    g.add(wheel);
   }
-  cyl(g, M.metal, 0.025, 0.025, 0.36, 0, 0.26, 0);
-  box(g, M.fabric, 0.5, 0.08, 0.48, 0, 0.46, 0);
-  const back = box(g, M.fabric, 0.46, 0.55, 0.06, 0, 0.8, 0.24);
-  back.rotation.x = -0.08;
-  box(g, M.black, 0.04, 0.04, 0.3, -0.26, 0.64, 0.02);
-  box(g, M.black, 0.04, 0.04, 0.3, 0.26, 0.64, 0.02);
+  cyl(g, M.steel, 0.05, 0.06, 0.05, 0, 0.09, 0, 16);
+  cyl(g, M.metal, 0.022, 0.022, 0.32, 0, 0.27, 0, 14);
+  box(g, M.black, 0.26, 0.04, 0.24, 0, 0.42, 0.02); // seat mechanism
+  rbox(g, M.fabric, 0.5, 0.085, 0.48, 0, 0.475, 0, 0.04);
+  // Back: a curved frame holding the backrest, slightly reclined.
+  const back = group(g, 0, 0.82, 0.25);
+  back.rotation.x = -0.1;
+  rbox(back, M.fabric, 0.46, 0.56, 0.055, 0, 0, 0, 0.025);
+  rbox(back, M.black, 0.4, 0.14, 0.04, 0, -0.17, 0.035, 0.015); // lumbar support
+  box(g, M.black, 0.05, 0.36, 0.04, 0, 0.6, 0.27); // spine
+  for (const sx of [-1, 1]) {
+    box(g, M.black, 0.025, 0.2, 0.025, sx * 0.25, 0.6, 0.06);
+    rbox(g, M.black, 0.06, 0.03, 0.26, sx * 0.25, 0.71, 0.04, 0.012);
+  }
   return g;
 }
 
@@ -224,7 +254,8 @@ export function computeLayout(n: number): Layout {
     {pos: new THREE.Vector3(sofa.x + 1.05, 0, sofa.z + 2.45), facing: Math.PI, seated: true},
   ];
   // Two phone booths along the back wall, next to the lounge.
-  const boothSpots: Spot[] = [bx + 5.6, bx + 6.85].map((x) => ({pos: new THREE.Vector3(x, 0, bz + 0.62), facing: 0, seated: false}));
+  // Standing inside, a little towards the door side: the way in stays clear of the fixed glass.
+  const boothSpots: Spot[] = BOOTH_X.map((dx) => ({pos: new THREE.Vector3(bx + dx + BOOTH_STAND, 0, bz + 0.62), facing: 0, seated: false}));
   // Coffee bar (back-right): a high table to chat around.
   const barTable = {x: width / 2 - 4.2, z: bz + 3.0};
   const barSpots: Spot[] = [
@@ -320,7 +351,7 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   rug(room, L.sofa.x, L.sofa.z + 1.35, 3.4, 3.0, 0x3b4a5a);
 
   // Phone booths: dark frame, glass front, warm light inside.
-  for (const sp of L.boothSpots) phoneBooth(room, M, sp.pos.x, sp.pos.z);
+  for (const sp of L.boothSpots) phoneBooth(room, M, sp.pos.x - BOOTH_STAND, sp.pos.z);
 
   // Coffee bar: dark counter along the brick wall, espresso machine, high table (real one loads later).
   const k = group(room, W / 2 - 2.9, 0, bz + 0.36);
@@ -329,10 +360,31 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   box(k, M.metal, 0.5, 0.02, 0.36, -1.4, 0.95, 0);
   box(k, M.wood, 2.6, 0.04, 0.28, 0.6, 1.75, -0.18); // open shelf
   for (let i = 0; i < 6; i++) cyl(k, M.white, 0.04, 0.035, 0.1, -0.4 + i * 0.22, 1.82, -0.18, 12);
+  // Two-group espresso machine in polished steel: group heads with portafilters, drip tray, a cup
+  // brewing, pressure gauge, steam wand, cups warming on top (its steam comes from office-atmo.ts).
   const cm = group(room, L.coffee.x, 0.94, bz + 0.36);
-  box(cm, M.metal, 0.55, 0.45, 0.42, 0, 0.225, 0);
-  box(cm, M.black, 0.5, 0.06, 0.1, 0, 0.36, 0.2);
-  box(cm, new THREE.MeshStandardMaterial({color: 0xff9b3d, emissive: 0xff9b3d, emissiveIntensity: 1.5}), 0.06, 0.03, 0.01, 0.18, 0.4, 0.211, false);
+  const chrome = new THREE.MeshStandardMaterial({color: 0xd9dde2, roughness: 0.12, metalness: 1});
+  rbox(cm, chrome, 0.66, 0.42, 0.44, 0, 0.25, 0, 0.04);
+  rbox(cm, M.black, 0.6, 0.12, 0.02, 0, 0.36, 0.215, 0.01); // front panel
+  box(cm, M.black, 0.04, 0.04, 0.36, -0.29, 0.02, 0.02); // feet
+  box(cm, M.black, 0.04, 0.04, 0.36, 0.29, 0.02, 0.02);
+  rbox(cm, M.steel, 0.56, 0.03, 0.16, 0, 0.055, 0.28, 0.01); // drip tray
+  for (const gx of [-0.15, 0.15]) {
+    cyl(cm, chrome, 0.045, 0.05, 0.08, gx, 0.2, 0.25, 20); // group head
+    const handle = cyl(cm, M.black, 0.014, 0.018, 0.16, gx, 0.155, 0.34, 10); // portafilter handle
+    handle.rotation.x = Math.PI / 2 - 0.25;
+  }
+  const cup = group(cm, -0.15, 0.07, 0.26);
+  cyl(cup, M.white, 0.03, 0.024, 0.055, 0, 0.0275, 0, 16);
+  cyl(cup, COFFEE, 0.027, 0.027, 0.003, 0, 0.05, 0, 16);
+  const gauge = cyl(cm, chrome, 0.045, 0.045, 0.02, 0, 0.36, 0.225, 24);
+  gauge.rotation.x = Math.PI / 2;
+  const face = cyl(cm, M.white, 0.036, 0.036, 0.004, 0, 0.36, 0.236, 24);
+  face.rotation.x = Math.PI / 2;
+  const wand = cyl(cm, chrome, 0.008, 0.008, 0.2, 0.3, 0.17, 0.25, 8);
+  wand.rotation.z = 0.25;
+  for (const cx of [-0.18, -0.06, 0.06]) cyl(cm, M.white, 0.03, 0.024, 0.055, cx, 0.488, -0.05, 14);
+  box(cm, new THREE.MeshStandardMaterial({color: 0xff9b3d, emissive: 0xff9b3d, emissiveIntensity: 1.5}), 0.03, 0.03, 0.01, 0.24, 0.36, 0.227, false);
   const ht = group(room, L.barTable.x, 0, L.barTable.z);
   ht.userData.replaceable = 'hightable';
   cyl(ht, M.wood, 0.55, 0.55, 0.05, 0, 1.0, 0, 32);
@@ -367,24 +419,37 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   screen.position.copy(L.wallScreen);
   room.add(screen);
   room.userData.dashboard = {canvas: dash, tex: dashTex};
-  const neon = canvasTexture(1024, 200, (g) => {
-    g.clearRect(0, 0, 1024, 200);
-    g.font = '700 118px "Avenir Next", "Segoe UI", sans-serif';
+  // Neon sign: glowing pink tubes with a hot white core, on a dark acrylic plate.
+  const neon = canvasTexture(1024, 220, (g) => {
+    g.clearRect(0, 0, 1024, 220);
+    g.font = '600 112px "Avenir Next", "Futura", "Segoe UI", sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.shadowColor = '#ff4fa3';
-    g.shadowBlur = 30;
-    g.strokeStyle = '#ffd1ea';
-    g.lineWidth = 5;
-    g.strokeText('AGENT FACTORY', 512, 104);
-    g.fillStyle = '#ff7cbf';
-    g.fillText('AGENT FACTORY', 512, 104);
+    g.lineJoin = 'round';
+    g.shadowColor = 'rgba(255,40,150,0.9)';
+    g.shadowBlur = 38;
+    g.strokeStyle = '#ff3d9a';
+    g.lineWidth = 12;
+    g.strokeText('AGENT FACTORY', 512, 112);
+    g.shadowBlur = 12;
+    g.lineWidth = 7;
+    g.strokeStyle = '#ff7cc0';
+    g.strokeText('AGENT FACTORY', 512, 112);
+    g.shadowBlur = 0;
+    g.lineWidth = 2.5;
+    g.strokeStyle = '#fff2fa';
+    g.strokeText('AGENT FACTORY', 512, 112);
   });
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 0.59), new THREE.MeshBasicMaterial({map: neon, transparent: true, toneMapped: false, depthWrite: false}));
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(3.05, 0.5, 0.02), new THREE.MeshStandardMaterial({color: 0x0d0e12, roughness: 0.15, metalness: 0.2, transparent: true, opacity: 0.55}));
+  plate.position.set(L.wallScreen.x, 3.02, bz + 0.025);
+  room.add(plate);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 0.645), new THREE.MeshBasicMaterial({map: neon, transparent: true, toneMapped: false, depthWrite: false}));
   sign.position.set(L.wallScreen.x, 3.02, bz + 0.05);
+  sign.renderOrder = 2;
   room.add(sign);
   const glow = new THREE.PointLight(0xff4fa3, 2.5, 4, 2);
   glow.position.set(L.wallScreen.x, 3.0, bz + 0.5);
+  glow.userData.neon = true;
   room.add(glow);
 
   // Industrial lamps (simple ones until the real models load).
@@ -448,6 +513,12 @@ function buildFoosball(room: THREE.Object3D, M: Materials, L: Layout): void {
   room.userData.foosball = {rods, ball};
 }
 
+/** Width of the fixed glass on a phone booth's front (the rest is the open door). */
+const BOOTH_GLASS_W = 0.5;
+/** Phone booths along the back wall (from the left wall), and where a caller stands from the centre. */
+const BOOTH_X = [5.6, 6.85];
+const BOOTH_STAND = 0.2;
+
 /** Bar stools around the high table (offsets from its centre). */
 export const BAR_STOOLS: [number, number][] = [[-0.62, -0.45], [0.62, 0.45], [0.55, -0.55]];
 
@@ -475,9 +546,13 @@ export function obstacles(L: Layout): Rect[] {
   out.push({x: L.sofa.x, z: L.sofa.z + 0.1, w: 1.81, d: 0.82});
   for (const sp of L.sofaSpots.slice(2)) out.push({x: sp.pos.x, z: sp.pos.z + 0.05, w: 0.85, d: 0.77});
   out.push({x: L.sofa.x, z: L.sofa.z + 1.3, w: 1.2, d: 0.6});
-  for (const sp of L.boothSpots) {
+  for (const spot of L.boothSpots) {
+    const sp = {pos: spot.pos.clone().setX(spot.pos.x - BOOTH_STAND)}; // the booth itself
     out.push({x: sp.pos.x - 0.52, z: sp.pos.z, w: 0.08, d: 1.0});
     out.push({x: sp.pos.x + 0.52, z: sp.pos.z, w: 0.08, d: 1.0});
+    // The fixed front glass (left part) and the open door standing out from the right side.
+    out.push({x: sp.pos.x - 0.525 + BOOTH_GLASS_W / 2, z: sp.pos.z + 0.5, w: BOOTH_GLASS_W, d: 0.04});
+    out.push({x: sp.pos.x + 0.52, z: sp.pos.z + 0.5 + 0.27, w: 0.04, d: 0.52});
   }
   out.push({x: bx + 7.9, z: bz + 0.3, w: 0.6, d: 0.5});
   out.push({x: W / 2 - 2.9, z: bz + 0.36, w: 5.1, d: 0.72});
@@ -499,7 +574,13 @@ function factoryWindow(room: THREE.Object3D, M: Materials, x: number, z: number,
   const w = 2.1;
   const h = 2.5;
   const y0 = 0.75;
-  box(g, M.glass, w, h, 0.02, 0, y0 + h / 2, 0.01, false);
+  // The glass shows the city outside (office-atmo.ts gives it its material).
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w, h), M.glass);
+  glass.position.set(0, y0 + h / 2, 0.012);
+  glass.userData.windowGlass = true;
+  g.add(glass);
+  ((room.userData.windows ??= []) as unknown[]).push({x, z, ry, w, y0, h});
+  box(g, M.steel, w + 0.14, 0.06, 0.16, 0, y0 - 0.03, 0.08); // sill
   for (let c = 0; c <= 3; c++) box(g, M.steel, 0.05, h, 0.06, -w / 2 + (c * w) / 3, y0 + h / 2, 0.03, false);
   for (let r = 0; r <= 4; r++) box(g, M.steel, w, 0.05, 0.06, 0, y0 + (r * h) / 4, 0.03, false);
 }
@@ -514,10 +595,18 @@ function phoneBooth(room: THREE.Object3D, M: Materials, x: number, z: number): v
   box(g, M.steel, 0.06, h, d, w / 2, h / 2, 0);
   box(g, new THREE.MeshStandardMaterial({color: 0x3e6b5a, roughness: 0.9}), w - 0.1, h - 0.1, 0.04, 0, h / 2, -d / 2 + 0.03);
   const glass = new THREE.MeshStandardMaterial({color: 0xdfeefa, transparent: true, opacity: 0.2, roughness: 0.05, depthWrite: false});
-  const front = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.06, h - 0.1), glass);
-  front.position.set(0, h / 2, d / 2);
+  // Front: a fixed glass pane on the left, a glass door standing open on the right (the way in).
+  const fixedW = BOOTH_GLASS_W;
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(fixedW, h - 0.1), glass);
+  front.position.set(-w / 2 + fixedW / 2, h / 2, d / 2);
   front.renderOrder = 2;
   g.add(front);
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(w - fixedW - 0.06, h - 0.1), glass);
+  door.position.set(w / 2 - 0.03, h / 2, d / 2 + (w - fixedW) / 2);
+  door.rotation.y = Math.PI / 2; // swung open, flat against the booth's side
+  door.renderOrder = 2;
+  g.add(door);
+  box(g, M.steel, 0.03, h - 0.1, 0.03, -w / 2 + fixedW, h / 2, d / 2);
   box(g, M.wood, w - 0.14, 0.04, 0.3, 0, 1.05, -d / 2 + 0.2); // small shelf
   const light = new THREE.PointLight(0xffe2b0, 2.2, 2.5, 2);
   light.position.set(0, h - 0.2, 0);
@@ -587,6 +676,24 @@ function buildFatherOffice(room: THREE.Object3D, M: Materials, L: Layout): void 
 }
 
 // ---------------------------------------------------------------- desks and screens
+const KEYS = new THREE.MeshStandardMaterial({color: 0x3a3d44, roughness: 0.7});
+const PAD = new THREE.MeshStandardMaterial({color: 0x24272d, roughness: 0.95});
+const MUGS = [0xf4f1ea, 0x2f5d8a, 0xd9543c, 0x1d1f24, 0xe8c547].map((c) => new THREE.MeshStandardMaterial({color: c, roughness: 0.35}));
+const MUG_HANDLE = new THREE.TorusGeometry(0.024, 0.007, 8, 16, Math.PI);
+MUG_HANDLE.rotateZ(-Math.PI / 2);
+const COFFEE = new THREE.MeshStandardMaterial({color: 0x3b2314, roughness: 0.15});
+const PEN_BLUE = new THREE.MeshStandardMaterial({color: 0x2848a8, roughness: 0.4});
+const PEN_RED = new THREE.MeshStandardMaterial({color: 0xb8322a, roughness: 0.4});
+const NOTEBOOKS = [0x1f2933, 0x8a3b2e, 0x2e5e4e, 0xd8cbb0].map((c) => new THREE.MeshStandardMaterial({color: c, roughness: 0.8}));
+const PHONE = new THREE.MeshStandardMaterial({color: 0x0b0c0f, roughness: 0.2, metalness: 0.4});
+const POT = new THREE.MeshStandardMaterial({color: 0xe9e4dc, roughness: 0.6});
+const LEAF = new THREE.MeshStandardMaterial({color: 0x5f8f5a, roughness: 0.6});
+const SUCCULENT = new THREE.SphereGeometry(0.022, 8, 6).scale(0.6, 1.5, 0.6);
+const STICKY = new THREE.PlaneGeometry(0.06, 0.06);
+const STICKY_MATS = [0xffe66b, 0xff9fb6, 0x9fe3c2].map((c) => new THREE.MeshStandardMaterial({color: c, roughness: 0.9}));
+/** Stable per desk: the same desk keeps the same things between visits. */
+const deskSeed = (slot: DeskSlot) => Math.abs(Math.round(slot.x * 7 + slot.z * 13)) + 3;
+
 export interface DeskParts { group: THREE.Group; screen: THREE.Mesh; screenTex: THREE.CanvasTexture; canvas: HTMLCanvasElement; }
 
 export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, agentId: string,
@@ -594,10 +701,11 @@ export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, ag
   const g = group(parent, slot.x, 0, slot.z, opts.rot ?? 0);
   const wood = opts.executive || opts.bench;
   deskTable(g, M, opts.width ?? 1.45, opts.executive ? 0.85 : opts.bench ? 0.8 : 0.72, wood ? M.wood : M.whiteSpeckle, wood ? M.steel : M.metal);
-  // Monitor (facing the chair, +z).
-  box(g, M.black, 0.2, 0.02, 0.16, 0, 0.77, -0.2);
-  box(g, M.black, 0.04, 0.3, 0.04, 0, 0.92, -0.22);
-  box(g, M.black, 0.66, 0.4, 0.035, 0, 1.13, -0.2);
+  // Monitor (facing the chair, +z): slim bezel, rear housing, arm on an oval foot.
+  rbox(g, M.steel, 0.26, 0.015, 0.18, 0, 0.768, -0.2, 0.006);
+  rbox(g, M.steel, 0.045, 0.32, 0.03, 0, 0.92, -0.235, 0.01);
+  rbox(g, M.black, 0.67, 0.405, 0.022, 0, 1.13, -0.2, 0.008);
+  rbox(g, M.black, 0.42, 0.26, 0.05, 0, 1.12, -0.225, 0.02);
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 300;
@@ -607,11 +715,47 @@ export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, ag
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.363), new THREE.MeshBasicMaterial({map: screenTex, toneMapped: false}));
   screen.position.set(0, 1.13, -0.181);
   g.add(screen);
-  // Keyboard, mouse, mug, pen pot.
-  box(g, M.black, 0.42, 0.015, 0.14, -0.05, 0.765, 0.08);
-  box(g, M.black, 0.06, 0.02, 0.09, 0.3, 0.765, 0.1);
-  cyl(g, M.white, 0.04, 0.035, 0.09, -0.5, 0.805, -0.12, 14);
-  cyl(g, M.metal, 0.035, 0.035, 0.1, 0.52, 0.81, -0.22, 10);
+  // Keyboard with a lighter key bed, mouse on a pad, mug with a handle, pen pot.
+  rbox(g, M.black, 0.43, 0.018, 0.145, -0.05, 0.768, 0.08, 0.006);
+  box(g, KEYS, 0.4, 0.004, 0.12, -0.05, 0.778, 0.08, false);
+  box(g, PAD, 0.24, 0.003, 0.2, 0.3, 0.7615, 0.1, false);
+  rbox(g, M.black, 0.06, 0.025, 0.1, 0.3, 0.775, 0.1, 0.012);
+  const mug = group(g, -0.52, 0.76, -0.1, 0.7);
+  cyl(mug, MUGS[deskSeed(slot) % MUGS.length], 0.04, 0.036, 0.095, 0, 0.0475, 0, 18);
+  const handle = new THREE.Mesh(MUG_HANDLE, MUGS[deskSeed(slot) % MUGS.length]);
+  handle.position.set(0.045, 0.05, 0);
+  mug.add(handle);
+  cyl(mug, COFFEE, 0.034, 0.034, 0.004, 0, 0.088, 0, 16);
+  cyl(g, M.metal, 0.035, 0.035, 0.1, 0.62, 0.81, -0.22, 14);
+  for (let i = 0; i < 3; i++) {
+    const pen = cyl(g, [M.black, PEN_BLUE, PEN_RED][i], 0.005, 0.005, 0.14, 0.61 + i * 0.01, 0.87, -0.22 + (i - 1) * 0.012, 6);
+    pen.rotation.z = (i - 1) * 0.15;
+  }
+  // A few personal things, different on every desk: a notebook, a phone, a small plant, sticky notes.
+  const r = deskSeed(slot);
+  const book = rbox(g, NOTEBOOKS[r % NOTEBOOKS.length], 0.16, 0.014, 0.22, -0.78, 0.767, 0.05, 0.004);
+  book.rotation.y = 0.25 - (r % 5) * 0.1;
+  if (r % 3 !== 1) {
+    const phone = rbox(g, PHONE, 0.075, 0.009, 0.155, 0.56, 0.765, 0.12, 0.008);
+    phone.rotation.y = -0.4 + (r % 4) * 0.2;
+  }
+  if (r % 2 === 0) {
+    cyl(g, POT, 0.05, 0.04, 0.08, -0.82, 0.8, -0.22, 14);
+    for (let i = 0; i < 7; i++) {
+      const leaf = new THREE.Mesh(SUCCULENT, LEAF);
+      const a = (i / 7) * Math.PI * 2;
+      leaf.position.set(-0.82 + Math.cos(a) * 0.02, 0.86, -0.22 + Math.sin(a) * 0.02);
+      leaf.rotation.set(Math.sin(a) * 0.6, 0, -Math.cos(a) * 0.6);
+      leaf.castShadow = true;
+      g.add(leaf);
+    }
+  }
+  for (let i = 0; i < 1 + (r % 3); i++) {
+    const note = new THREE.Mesh(STICKY, STICKY_MATS[(r + i) % STICKY_MATS.length]);
+    note.position.set(0.3 - i * 0.07, 1.3 - (i % 2) * 0.05, -0.1885);
+    note.rotation.z = ((r + i) % 3 - 1) * 0.08;
+    g.add(note);
+  }
   officeChair(parent, M, slot.chair.x, slot.chair.z, opts.rot ?? 0).traverse((o) => { o.userData.agentId = agentId; });
   g.traverse((o) => { o.userData.agentId = agentId; });
   return {group: g, screen, screenTex, canvas};

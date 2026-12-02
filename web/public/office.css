@@ -154,3 +154,17 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
   .agent-list { top: 112px; }
   .settings { top: 112px; left: 12px; right: 12px; width: auto; }
 }
+
+/* ---------- coffee break popup */
+.coffee-pop { position: absolute; left: 0; top: 0; width: 280px; max-height: 220px; overflow: auto; pointer-events: auto;
+  background: rgba(255, 252, 245, 0.97); border-radius: 14px; padding: 8px 12px 10px; font-size: 12.5px; line-height: 1.4;
+  box-shadow: 0 10px 28px rgba(40, 25, 10, 0.25); border: 1px solid #f0e2c8; will-change: transform; transition: opacity .2s; }
+.coffee-pop header { display: flex; align-items: center; justify-content: space-between; font-weight: 700; color: #6b4b2a; margin-bottom: 4px; }
+.coffee-pop header button { border: 0; background: none; cursor: pointer; color: #a08a6c; }
+.coffee-pop p { margin: 4px 0; overflow-wrap: anywhere; }
+.coffee-pop .think { display: inline-flex; }
+
+/* ---------- cinematic finish: soft vignette over the 3D view, lighting picker */
+#stage::after { content: ""; position: fixed; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 75% 70% at 50% 48%, transparent 58%, rgba(6, 8, 18, 0.26) 100%); }
+.settings select { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; background: #fff; color: var(--ink); }

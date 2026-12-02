@@ -68,16 +68,17 @@ export function upgradeMaterials(M: Materials, L: Layout): void {
   set(M.brick, 'brick_wall_02', [L.width / 2.2, L.height / 2.2]);
   set(M.floor, 'herringbone_parquet', [L.width / 2.4, L.depth / 2.4], 0.8);
   // A satin, slightly darker oak: no glare from the lamps.
-  M.floor.color.set(0xd2b896);
+  // A satin, natural oak (less orange): soft reflections of the windows and lamps, no glare.
+  M.floor.color.set(0xc8b6a2);
   M.floor.roughnessMap = null; // the texture's map makes some boards mirror-like under the lamps
-  M.floor.roughness = 0.82;
-  M.floor.envMapIntensity = 0.35;
+  M.floor.roughness = 0.62;
+  M.floor.envMapIntensity = 0.5;
   set(M.wall, 'painted_plaster_wall', [L.depth / 2.5, L.height / 2.5], 0.6);
   set(M.wood, 'wood_table_001', [1, 1]);
 }
 
 /** Real furniture placed around the loft; each piece hides the simple one it replaces once loaded. */
-export function dressOffice(room: THREE.Group, L: Layout): void {
+export function dressOffice(room: THREE.Group, L: Layout, onClock?: (clock: THREE.Object3D) => void): void {
   const W = L.width;
   const D = L.depth;
   const bx = -W / 2;
@@ -112,8 +113,23 @@ export function dressOffice(room: THREE.Group, L: Layout): void {
   const fp = room.userData.fatherPlant as [number, number] | undefined;
   if (fp) add('potted_plant_02', (o) => place(room, o, fp[0], 0, fp[1], 0.3, 1.4));
   for (const [x, z] of L.planters) add('planter_box_01', (o) => place(room, o, x, 0, z, 0, 1.2));
+  // The planter boxes are filled with greenery (the leaves of the potted plant, without its pot).
+  model('potted_plant_02').then((plant) => {
+    const leaves = plant.getObjectByName('potted_plant_02_leaves');
+    if (!leaves) return;
+    L.planters.forEach(([x, z], i) => {
+      for (const dx of [-0.26, 0.26]) {
+        const l = leaves.clone();
+        place(room, l, x + dx, 0.38, z, i * 2.3 + dx * 5, 0.78 + ((i * 3 + (dx > 0 ? 1 : 0)) % 3) * 0.08);
+      }
+    });
+  }).catch((e) => console.warn('office: could not load plants', e));
   // On the walls: a clock on the brick, framed pictures on the plaster wall, shelving by the booths.
-  add('wall_clock', (o) => place(room, o, bx + W * 0.5, 3.15, bz + 0.03, 0, 1.3));
+  // The clock hangs above the coffee bar (not over the neon sign), and shows the real time.
+  add('wall_clock', (o) => {
+    place(room, o, W / 2 - 2.0, 2.75, bz + 0.03, 0, 1.3);
+    onClock?.(o);
+  });
   add('hanging_picture_frame_01', (o) => place(room, o, bx + 0.03, 1.75, bz + D * 0.62, -Math.PI / 2));
   add('hanging_picture_frame_01', (o) => place(room, o, bx + 0.03, 1.75, bz + D * 0.62 + 1.0, -Math.PI / 2));
   add('steel_frame_shelves_02', (o) => place(room, o, bx + 7.9, 0, bz + 0.3));
@@ -136,9 +152,31 @@ export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   const ao = new GTAOPass(scene, camera, size.x, size.y);
   ao.updateGtaoMaterial({radius: 0.45, distanceExponent: 1.5, thickness: 1.2, scale: 1.1});
   ao.blendIntensity = 0.85;
+  // The AO depth pass draws every mesh as solid: hair strands, leaves and glass would cast a halo.
+  // Only opaque surfaces take part in it. The backdrop is left out too: a picture background is drawn
+  // with a helper plane that the pass would otherwise render as a 2 m square in the middle of the room.
+  const pass = ao as unknown as {overrideVisibility(): void; restoreVisibility(): void};
+  const base = pass.overrideVisibility.bind(ao);
+  const restore = pass.restoreVisibility.bind(ao);
+  let background: THREE.Scene['background'] = null;
+  pass.restoreVisibility = () => {
+    restore();
+    scene.background = background;
+  };
+  pass.overrideVisibility = () => {
+    base();
+    background = scene.background;
+    scene.background = null;
+    scene.traverse((o) => {
+      if ((o as THREE.Sprite).isSprite) o.visible = false;
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m || !(o as THREE.Mesh).isMesh) return;
+      if ((Array.isArray(m) ? m : [m]).some((x) => x.transparent || x.alphaTest > 0)) o.visible = false;
+    });
+  };
   composer.addPass(ao);
   // Soft glow on the neon sign, the screens and the lamps (only the brightest pixels).
-  composer.addPass(new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.35, 0.5, 0.92));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.4, 0.55, 0.9));
   composer.addPass(new OutputPass());
   return composer;
 }

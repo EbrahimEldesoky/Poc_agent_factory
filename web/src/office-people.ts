@@ -6,11 +6,16 @@ import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type {Pose} from './office-scene.js';
 
 const BASE = '/assets/people/';
-/** Alternating women and men, so a small team already looks varied. */
+/**
+ * Alternating women and men, so a small team already looks varied. Everyday office clothes (jeans,
+ * t-shirts, sweaters, an open shirt, a denim jacket): nobody wears a suit in a 2026 tech office.
+ */
 export const AVATARS = [
-  'business_female_01', 'business_male_01', 'business_female_02', 'business_male_02',
-  'business_female_03', 'business_male_03', 'business_female_04', 'business_male_04',
+  'casual_female_01', 'casual_male_01', 'casual_female_02', 'casual_male_02',
+  'casual_female_03', 'casual_male_03', 'casual_female_04', 'casual_male_04',
 ];
+/** Agent Father: the senior one, smart casual (a grey sweater and chinos). */
+export const FATHER_AVATAR = 'casual_senior_01';
 
 /** Which captured clip plays for each pose (the same names exist for both genders). */
 const CLIP: Record<Pose, string[]> = {

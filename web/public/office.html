@@ -33,7 +33,14 @@
 
 <div class="settings" id="settings" hidden role="dialog" aria-label="Office settings">
   <label>Office name <input id="set-name" maxlength="40"></label>
+  <label>Lighting <select id="set-mood">
+    <option value="live">Live: follows your local time</option>
+    <option value="day">Day</option>
+    <option value="golden">Golden hour</option>
+    <option value="night">Night</option>
+  </select></label>
   <label class="tog"><input type="checkbox" id="set-ambient" checked> Ambient behaviors <small>(coffee breaks and idle moves, only while an agent is waiting)</small></label>
+  <label class="tog"><input type="checkbox" id="set-coffee"> Coffee chats <small>(two idle agents take a coffee and really talk; each line is a model call, at most one automatic chat every 3 min)</small></label>
   <label class="tog"><input type="checkbox" id="set-labels" checked> Name and status above agents</label>
   <label class="tog"><input type="checkbox" id="set-shadows" checked> Soft shadows</label>
   <label class="tog"><input type="checkbox" id="set-quality"> High quality <small>(ambient occlusion; turn off on slow devices)</small></label>
@@ -75,6 +82,7 @@
     <ul>
       <li>“Sam et Alex, allez à la table de réunion” · “everyone, go to the coffee corner”</li>
       <li>“Alex, va au lounge” · “Sam, va téléphoner” · “Alex au tableau” · “Alex et Sam, allez au bar”</li>
+      <li>“Alex et Sam, prenez un café ensemble” (a real conversation, shown in a popup)</li>
       <li>“Alex et Sam, jouez au babyfoot” · “Alex go to the agent father office” · “tout le monde au travail”</li>
       <li>“Alex dors” · “Alex réveille-toi” · “Sam, salue” · “everyone dance”</li>
     </ul>

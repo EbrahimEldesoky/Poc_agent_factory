@@ -15,6 +15,8 @@ export class NavGrid {
   private blocked: Uint8Array;
   /** The furniture itself (no margin): near a seat people squeeze past, never through. */
   private core: Uint8Array;
+  /** Glass and thin walls: never crossed, not even next to a seat. */
+  private thin: Uint8Array;
   private near: {c: number; r: number}[] = [];
   /** Exact start and goal: the walker's own chair or seat may be entered there. */
   private ends: {x: number; z: number}[] = [];
@@ -27,6 +29,7 @@ export class NavGrid {
     this.z0 = -depth / 2;
     this.blocked = new Uint8Array(this.cols * this.rows);
     this.core = new Uint8Array(this.cols * this.rows);
+    this.thin = new Uint8Array(this.cols * this.rows);
     // Keep a margin along the walls.
     for (let c = 0; c < this.cols; c++) for (let r = 0; r < this.rows; r++) {
       if (c < 2 || r < 2 || c >= this.cols - 1 || r >= this.rows - 1) this.blocked[r * this.cols + c] = 1;
@@ -51,7 +54,15 @@ export class NavGrid {
         const lx = dx * cos - dz * sin;
         const lz = dx * sin + dz * cos;
         if (Math.abs(lx) <= hw && Math.abs(lz) <= hd) this.blocked[r * this.cols + c] = 1;
-        if (Math.abs(lx) <= rect.w / 2 + 0.04 && Math.abs(lz) <= rect.d / 2 + 0.04) this.core[r * this.cols + c] = 1;
+        // Thin walls (glass, 6 cm) must still fill at least one cell, or a path could slip through.
+        // Their ends also reach 10 cm further: people go round a glass edge, they do not brush it.
+        const thinW = Math.min(rect.w, rect.d) < 0.1;
+        const cw = Math.max(rect.w / 2 + (thinW && rect.w > rect.d ? 0.1 : 0.04), this.cell * 0.75);
+        const cd = Math.max(rect.d / 2 + (thinW && rect.d > rect.w ? 0.1 : 0.04), this.cell * 0.75);
+        if (Math.abs(lx) <= cw && Math.abs(lz) <= cd) {
+          this.core[r * this.cols + c] = 1;
+          if (thinW) this.thin[r * this.cols + c] = 1;
+        }
       }
     }
   }
@@ -68,6 +79,7 @@ export class NavGrid {
     if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return false;
     const i = r * this.cols + c;
     if (!this.blocked[i]) return true;
+    if (this.thin[i]) return false; // glass: always around it, through the door
     // Within about 1.5 m of where someone sits down or gets up, only the furniture itself blocks,
     // except the seat itself (their own chair, the sofa seat they are taking).
     if (this.core[i]) {
@@ -76,6 +88,31 @@ export class NavGrid {
     }
     const reach = 1.5 / this.cell;
     return this.near.some((p) => (p.c - c) ** 2 + (p.r - r) ** 2 <= reach * reach);
+  }
+
+  /** Is this floor point clear of furniture (with the walker's margin)? */
+  walkable(x: number, z: number): boolean {
+    const [c, r] = this.toCell(x, z);
+    return c >= 0 && r >= 0 && c < this.cols && r < this.rows && !this.blocked[r * this.cols + c];
+  }
+
+  /**
+   * Does the straight segment stay off the furniture and glass themselves? Cells within 0.45 m of
+   * `exempt` (the seat being reached) are allowed: that is where the walker sits down.
+   */
+  segmentClear(ax: number, az: number, bx: number, bz: number, exempt?: {x: number; z: number}): boolean {
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / (this.cell * 0.4)));
+    for (let i = 1; i <= n; i++) {
+      const x = ax + ((bx - ax) * i) / n;
+      const z = az + ((bz - az) * i) / n;
+      const [c, r] = this.toCell(x, z);
+      if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return false;
+      if (!this.core[r * this.cols + c]) continue;
+      if (this.thin[r * this.cols + c]) return false;
+      if (exempt && Math.hypot(x - exempt.x, z - exempt.z) < 0.45) continue;
+      return false;
+    }
+    return true;
   }
 
   /** Nearest walkable cell (people start and end inside chairs, sofas, booths…). */
@@ -97,12 +134,11 @@ export class NavGrid {
     return null;
   }
 
-  /** Straight line between two cells stays on walkable ground? */
-  private lineFree(a: [number, number], b: [number, number]): boolean {
-    const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2);
+  /** Straight walk between two floor points stays on walkable ground (sampled finer than a cell)? */
+  private straight(a: THREE.Vector3, b: THREE.Vector3): boolean {
+    const n = Math.max(1, Math.ceil(a.distanceTo(b) / (this.cell * 0.4)));
     for (let i = 1; i < n; i++) {
-      const c = Math.round(a[0] + ((b[0] - a[0]) * i) / n);
-      const r = Math.round(a[1] + ((b[1] - a[1]) * i) / n);
+      const [c, r] = this.toCell(a.x + ((b.x - a.x) * i) / n, a.z + ((b.z - a.z) * i) / n);
       if (!this.free(c, r)) return false;
     }
     return true;
@@ -199,21 +235,23 @@ export class NavGrid {
     for (let i = end; i !== -1; i = came[i]) cells.push([i % this.cols, Math.floor(i / this.cols)]);
     if (cells.length < 2) return [to.clone()];
     cells.reverse();
-    // String pulling: keep only the corners needed to stay clear of obstacles.
-    const corners: [number, number][] = [cells[0]];
-    let anchor = cells[0];
-    for (let i = 2; i < cells.length; i++) {
-      if (!this.lineFree(anchor, cells[i])) {
-        anchor = cells[i - 1];
-        corners.push(anchor);
-      }
-    }
-    corners.push(cells[cells.length - 1]);
-    const pts = corners.slice(1).map(([c, r]) => {
+    // String pulling on the real positions (exact start, cell centres, exact goal): keep only the
+    // corners needed so that every straight stretch stays on walkable ground and off the glass.
+    const pts = [from.clone().setY(0), ...cells.map(([c, r]) => {
       const [x, z] = this.toWorld(c, r);
       return new THREE.Vector3(x, 0, z);
-    });
-    pts.push(to.clone());
-    return pts;
+    }), to.clone()];
+    const out: THREE.Vector3[] = [];
+    let anchor = pts[0];
+    for (let i = 2; i < pts.length - 1; i++) {
+      if (!this.straight(anchor, pts[i])) {
+        anchor = pts[i - 1];
+        out.push(anchor);
+      }
+    }
+    // The last stretch into the goal: if it cannot be straight, go through the last cell first.
+    if (!this.straight(anchor, pts[pts.length - 1])) out.push(pts[pts.length - 2]);
+    out.push(pts[pts.length - 1]);
+    return out;
   }
 }
