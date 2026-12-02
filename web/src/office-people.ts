@@ -159,8 +159,8 @@ export class Person {
 }
 
 /** Loads (once) the avatar and its gender's clips, then builds a person for an agent. */
-export async function makePerson(index: number, agentId: string): Promise<Person> {
-  const avatar = AVATARS[index % AVATARS.length];
+export async function makePerson(index: number, agentId: string, avatarName?: string): Promise<Person> {
+  const avatar = avatarName ?? AVATARS[index % AVATARS.length];
   const [a, c] = await Promise.all([load(avatar), load(avatar.includes('female') ? 'anims_female' : 'anims_male')]);
   return new Person(a, c, agentId);
 }

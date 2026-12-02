@@ -316,6 +316,18 @@ if ($route('GET', '/agents/([0-9a-f-]+)/activity')) {
     out(read_activity($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', $after, $c['Config']['User'] ?: '1000:1000'));
 }
 
+// Agent Father's own activity (its Hermes transcript, read-only). Events carry their conversation id;
+// the API keeps only those of the caller's conversations.
+if ($route('GET', '/agentfather/activity')) {
+    $cname = af_container_name();
+    $c = container($cname);
+    if (!$c || !$c['State']['Running']) {
+        fail(409, 'Agent Father is not running');
+    }
+    $after = preg_match('/^\d{1,16}$/', (string)($_GET['after'] ?? '')) ? (string)$_GET['after'] : '0';
+    out(read_activity($cname, 'hermes', $after, $c['Config']['User'] ?: '10000:10000'));
+}
+
 // A message typed in the 3D office, answered by the real agent.
 if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
     $id = agent_id($m[1]);

@@ -94,6 +94,8 @@ export function dressOffice(room: THREE.Group, L: Layout): void {
   add('potted_plant_02', (o) => place(room, o, bx + 0.55, 0, bz + 3.4, 1.2, 1.3));
   add('potted_plant_02', (o) => place(room, o, L.meeting.x + 2.3, 0, L.meeting.z - 1.4, 2.1, 1.4));
   add('potted_plant_02', (o) => place(room, o, W / 2 - 0.6, 0, bz + 2.0, 0.6, 1.3));
+  const fp = room.userData.fatherPlant as [number, number] | undefined;
+  if (fp) add('potted_plant_02', (o) => place(room, o, fp[0], 0, fp[1], 0.3, 1.4));
   // Lounge: a real sofa along the left wall (facing the room), a coffee table in front.
   add('sofa_02', (o) => place(room, o, L.sofa.x - 0.05, 0, L.sofa.z, Math.PI / 2), 'sofa');
   add('modern_coffee_table_01', (o) => place(room, o, L.sofa.x + 1.25, 0, L.sofa.z));

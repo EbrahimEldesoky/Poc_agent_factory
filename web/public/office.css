@@ -49,6 +49,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .lbl b { font-weight: 650; }
 .lbl.sel { outline: 2px solid var(--accent); }
 .lbl .st { color: var(--muted); }
+.lbl.af { background: #20232c; color: #f3e3b2; }
+.lbl.af .st { color: #c9b98a; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--grey); flex: none; }
 .s-working .dot, .pill.s-working { background: var(--blue); }
 .s-thinking .dot, .pill.s-thinking { background: var(--violet); }
@@ -96,6 +98,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .tab-body { overflow: auto; padding: 10px 14px 14px; min-height: 120px; flex: 1; }
 .feed { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .feed li { display: grid; grid-template-columns: 62px 18px 1fr; gap: 6px; font-size: 12.5px; align-items: start; }
+.feed li.note { display: block; }
 .feed time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .feed .ic { text-align: center; }
 .feed .tx { overflow-wrap: anywhere; }

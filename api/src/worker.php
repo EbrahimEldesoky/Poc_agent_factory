@@ -24,6 +24,7 @@ while (true) {
         // Real activity for the 3D office: every 2 s, between jobs.
         if (microtime(true) - $lastActivity > 2) {
             office_ingest();
+            office_ingest_agentfather();
             $lastActivity = microtime(true);
         }
         if (microtime(true) - $lastReconcile > 5) {

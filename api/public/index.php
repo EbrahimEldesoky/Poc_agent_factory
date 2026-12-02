@@ -421,7 +421,13 @@ if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/reject')) {
 // ---------------------------------------------------------------- 3D office (real activity only)
 if ($route('GET', '/api/office')) {
     $after = (int)($_GET['after'] ?? 0);
-    json_out(office_snapshot($u['tenant_id'], max(0, $after)));
+    $snap = office_snapshot($u['tenant_id'], max(0, $after));
+    $snap['agent_father'] = office_agentfather($u, max(0, (int)($_GET['after_af'] ?? 0)));
+    json_out($snap);
+}
+
+if ($route('GET', '/api/office/agent-father/activity')) {
+    json_out(office_agentfather_history($u['tenant_id']));
 }
 
 if ($route('GET', '/api/agents/([0-9a-f-]+)/activity')) {

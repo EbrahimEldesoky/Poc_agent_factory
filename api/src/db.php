@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS agent_activity (
   meta jsonb NOT NULL DEFAULT '{}', UNIQUE (agent_id, source_key));
 CREATE INDEX IF NOT EXISTS agent_activity_tenant ON agent_activity (tenant_id, id);
 CREATE INDEX IF NOT EXISTS agent_activity_agent_ts ON agent_activity (agent_id, ts DESC, id DESC);
+CREATE TABLE IF NOT EXISTS agentfather_activity (
+  id bigserial PRIMARY KEY, tenant_id uuid NOT NULL, chat_id uuid NOT NULL,
+  source_key text NOT NULL UNIQUE, ts timestamptz NOT NULL, kind text NOT NULL, text text,
+  meta jsonb NOT NULL DEFAULT '{}');
+CREATE INDEX IF NOT EXISTS agentfather_activity_tenant ON agentfather_activity (tenant_id, id);
 CREATE TABLE IF NOT EXISTS agent_activity_cursor (
   agent_id uuid PRIMARY KEY, cursor text NOT NULL DEFAULT '0', live boolean NOT NULL DEFAULT false,
   checked_at timestamptz, error text);

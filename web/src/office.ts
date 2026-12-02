@@ -25,7 +25,17 @@ interface OfficeAgent {
   last_completed: {task: string | null; reply: string; ts: string} | null; last_search: Ev | null;
   completed_count: number; progress: number | null;
 }
-interface Snapshot { server_time: string; agents: OfficeAgent[]; events: Ev[]; cursor: number; stats: {agents: number; active: number; completed_tasks: number}; }
+interface Father {
+  status: Status; status_detail: string; live: boolean; live_reason: string | null; chat_id: string | null;
+  current_task: string | null; question: string | null; pending: {id: string; action: string; title: string}[];
+  last_applied: {title: string; ts: string} | null; last_user: string | null; last_reply: string | null;
+  events: Ev[]; cursor: number;
+}
+interface Snapshot {
+  server_time: string; agents: OfficeAgent[]; events: Ev[]; cursor: number; stats: {agents: number; active: number; completed_tasks: number};
+  agent_father?: Father;
+}
+const FATHER = 'agent-father';
 
 const STATUS_LABEL: Record<Status, string> = {
   working: 'Working', thinking: 'Thinking', searching: 'Searching the web', waiting: 'Waiting', completed: 'Completed',
@@ -231,6 +241,7 @@ function rebuild(list: OfficeAgent[]): void {
       seat.ch = person;
     }).catch((e) => console.warn('realistic avatar unavailable, keeping the simple one', e));
   });
+  buildFather(L);
   renderAgentList();
 }
 // ---------------------------------------------------------------- behaviour (driven by real status)
@@ -247,7 +258,16 @@ function route(s: Seat, to: THREE.Vector3): THREE.Vector3[] {
   const chair = layout.desks[s.index].chair;
   const pts: THREE.Vector3[] = [];
   if (p.distanceTo(chair) < 0.6) pts.push(new THREE.Vector3(chair.x, 0, chair.z + 0.35));
-  pts.push(new THREE.Vector3(p.x, 0, aisle), new THREE.Vector3(to.x, 0, aisle));
+  // Never walk through Agent Father's glass office: go around its corner when needed.
+  const f = layout.father;
+  const crosses = (z: number) => z > f.z0 - 0.4;
+  if (to.x < f.x1 + 0.4 && crosses(aisle)) {
+    const cx = f.x1 + 0.45;
+    const cz = f.z0 - 0.5;
+    pts.push(new THREE.Vector3(p.x, 0, aisle), new THREE.Vector3(cx, 0, aisle), new THREE.Vector3(cx, 0, cz), new THREE.Vector3(to.x, 0, cz));
+  } else {
+    pts.push(new THREE.Vector3(p.x, 0, aisle), new THREE.Vector3(to.x, 0, aisle));
+  }
   if (to.distanceTo(chair) < 0.6) pts.push(new THREE.Vector3(chair.x, 0, chair.z + 0.35));
   pts.push(to.clone());
   return pts;
@@ -533,7 +553,11 @@ function renderLabel(s: Seat): void {
 }
 
 function renderAgentList(): void {
-  $('#agent-list-items').innerHTML = agents.map((a, i) => `<li><button data-agent="${a.id}" class="${selected === a.id ? 'sel' : ''}">
+  const f = father?.state;
+  const head = f ? `<li><button data-agent="${FATHER}" class="${selected === FATHER ? 'sel' : ''}">
+    <span class="swatch" style="background:#e9c46a"></span><span class="nm">Agent Father</span>
+    <span class="lbl-mini s-${f.status}"><span class="dot"></span></span><small class="muted">${esc(STATUS_LABEL[f.status])}</small></button></li>` : '';
+  $('#agent-list-items').innerHTML = head + agents.map((a, i) => `<li><button data-agent="${a.id}" class="${selected === a.id ? 'sel' : ''}">
     <span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span><span class="nm">${esc(a.name)}</span>
     <span class="lbl-mini s-${a.status}"><span class="dot"></span></span><small class="muted">${esc(STATUS_LABEL[a.status])}</small></button></li>`).join('');
 }
@@ -551,6 +575,12 @@ function flyTo(pos: THREE.Vector3, target: THREE.Vector3, ms = 900): void {
 }
 
 function focusAgent(id: string): void {
+  if (id === FATHER) {
+    focusFather();
+    return;
+  }
+  setFatherTabs(false);
+  if (father) father.ring.visible = false;
   const s = seats.get(id);
   if (!s) return;
   selected = id;
@@ -582,6 +612,10 @@ function focusAgent(id: string): void {
 
 function closePanel(): void {
   selected = null;
+  if (father) {
+    father.ring.visible = false;
+    renderFatherLabel();
+  }
   $('#panel').hidden = true;
   for (const x of seats.values()) {
     x.ring.visible = false;
@@ -616,6 +650,10 @@ async function openPanel(s: Seat): Promise<void> {
 }
 
 function renderPanel(): void {
+  if (selected === FATHER) {
+    renderFatherPanel();
+    return;
+  }
   const s = selected ? seats.get(selected) : null;
   if (!s) return;
   const a = s.agent;
@@ -646,13 +684,17 @@ function renderPanel(): void {
 function renderFeed(): void {
   const ol = $('#feed');
   if (!selected) return;
+  if (!feed.length && selected === FATHER) {
+    ol.innerHTML = '<li class="note">No activity yet. Talk to Agent Father from the dashboard, or here: “Agent Father, …”.</li>';
+    return;
+  }
   if (!feed.length) {
     const a = seats.get(selected)?.agent;
     ol.innerHTML = `<li class="note">${a && !a.live ? 'Live activity unavailable: ' + esc(a.live_reason) : 'No activity recorded yet. Send this agent a message on Telegram.'}</li>`;
     return;
   }
   const lastId = feed[feed.length - 1].id;
-  const st = seats.get(selected)?.agent.status;
+  const st = selected === FATHER ? father?.state?.status : seats.get(selected)?.agent.status;
   const busy = st === 'thinking' || st === 'working' || st === 'searching';
   ol.innerHTML = feed.map((e) => {
     const [ic, label] = KIND_LABEL[e.kind] ?? ['•', e.kind];
@@ -722,7 +764,7 @@ function placePanel(): void {
 async function poll(): Promise<void> {
   let snap: Snapshot;
   try {
-    snap = await api<Snapshot>(`/office?after=${cursor}`);
+    snap = await api<Snapshot>(`/office?after=${cursor}&after_af=${afCursor}`);
   } catch (e) {
     console.error(e);
     return;
@@ -758,8 +800,299 @@ async function poll(): Promise<void> {
     if (mine.length) feed = feed.concat(mine).slice(-300);
   }
   cursor = snap.cursor;
+  if (snap.agent_father) applyFather(snap.agent_father);
   if (selected) renderPanel();
   renderAgentList();
+}
+
+// ---------------------------------------------------------------- Agent Father's office
+// He is not a Telegram agent: he lives in his glass office, his state comes from his real
+// conversations and proposals, and talking to him goes through his own chat (same as the dashboard).
+interface FatherActor {
+  state: Father | null;
+  ch: Body;
+  desk: DeskParts;
+  label: HTMLDivElement;
+  bubble: HTMLDivElement;
+  ring: THREE.Mesh;
+  gesture: Gesture | null;
+  gestureUntil: number;
+  say: {text: string; kind: 'wait' | 'agent' | 'error'; until: number} | null;
+  screenSig: string;
+}
+let father: FatherActor | null = null;
+let afCursor = 0;
+
+function buildFather(L: Layout): void {
+  father?.label.remove();
+  father?.bubble.remove();
+  const f = L.father;
+  const desk = addDesk(deskGroup, M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
+  const ch = new Character(M, '#3d3d46', 11, FATHER);
+  ch.root.position.copy(f.chair.pos);
+  ch.root.rotation.y = f.chair.facing;
+  deskGroup.add(ch.root);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.52, 40), new THREE.MeshBasicMaterial({color: 0xe9c46a, transparent: true, opacity: 0.85}));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(f.chair.pos.x, 0.012, f.chair.pos.z);
+  ring.visible = false;
+  deskGroup.add(ring);
+  const label = document.createElement('div');
+  const bubble = document.createElement('div');
+  bubble.className = 'say';
+  bubble.hidden = true;
+  bubble.dataset.agent = FATHER;
+  $('#labels').append(label, bubble);
+  father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: ''};
+  renderFatherLabel();
+  const me = father;
+  void makePerson(0, FATHER, 'business_male_04').then((p) => {
+    if (father !== me) return;
+    p.root.position.copy(me.ch.root.position);
+    p.root.rotation.copy(me.ch.root.rotation);
+    deskGroup.remove(me.ch.root);
+    deskGroup.add(p.root);
+    me.ch = p;
+  }).catch(() => undefined);
+}
+
+function renderFatherLabel(): void {
+  if (!father) return;
+  const st = father.state?.status ?? 'waiting';
+  father.label.className = `lbl af s-${st}${selected === FATHER ? ' sel' : ''}`;
+  father.label.innerHTML = `<span class="dot"></span><b>Agent Father</b><span class="st">${esc(STATUS_LABEL[st])}</span>`
+    + '<span class="think"><i></i><i></i><i></i></span><span class="ok">✓</span>';
+}
+
+function applyFather(f: Father): void {
+  if (!father) return;
+  const prev = father.state?.status;
+  if (afCursor > 0 && selected === FATHER && f.events.length) {
+    feed = feed.concat(f.events.filter((e) => !feed.some((x) => x.id === e.id))).slice(-300);
+  }
+  afCursor = f.cursor;
+  father.state = f;
+  if (prev !== f.status) {
+    renderFatherLabel();
+    if (f.status === 'completed' && prev && prev !== 'completed') {
+      father.gesture = 'cheer';
+      father.gestureUntil = performance.now() / 1000 + 1.6;
+    }
+  }
+}
+
+function fatherPose(now: number): Pose {
+  const f = father?.state;
+  if (father?.gesture && now < father.gestureUntil) return father.gesture as Pose;
+  switch (f?.status) {
+    case 'thinking': return 'think';
+    case 'working': return 'type';
+    case 'failed': return 'slump';
+    case 'paused': return 'paused';
+    default: return f && (f.pending.length || f.question) ? 'listen' : 'idle';
+  }
+}
+
+function drawFatherScreen(t: number): void {
+  if (!father) return;
+  const f = father.state;
+  const g = father.desk.canvas.getContext('2d') as CanvasRenderingContext2D;
+  g.fillStyle = '#f6f3ea';
+  g.fillRect(0, 0, 512, 300);
+  g.fillStyle = '#20232c';
+  g.fillRect(0, 0, 512, 34);
+  g.fillStyle = '#e9c46a';
+  g.font = '600 16px -apple-system, Segoe UI, sans-serif';
+  g.fillText('Agent Father · your agents', 14, 23);
+  let y = 50;
+  if (!f) {
+    g.fillStyle = '#8a94a6';
+    g.fillText('Connecting…', 20, 80);
+  } else if (f.status === 'thinking' || f.status === 'working') {
+    if (f.current_task) y = bubble(g, f.current_task, false, y, '#ffffff', '#1d2330', 3);
+    g.fillStyle = '#6d4fd0';
+    g.font = '700 26px -apple-system, Segoe UI, sans-serif';
+    g.fillText('.'.repeat(1 + (Math.floor(t * 3) % 3)) + (f.status === 'working' ? '  ' + f.status_detail : ''), 20, y + 26);
+  } else if (f.pending.length || f.question) {
+    g.fillStyle = '#1d2330';
+    g.font = '600 18px -apple-system, Segoe UI, sans-serif';
+    g.fillText(f.question ? 'Question for you' : `Waiting for your confirmation (${f.pending.length})`, 20, y + 10);
+    g.font = '15px -apple-system, Segoe UI, sans-serif';
+    y += 36;
+    if (f.question) wrap(g, f.question, 20, y, 472, 20, 6);
+    for (const p of f.pending.slice(0, 5)) {
+      g.fillStyle = '#fff4d6';
+      g.beginPath();
+      g.roundRect(20, y - 16, 472, 30, 8);
+      g.fill();
+      g.fillStyle = '#5c4a14';
+      g.fillText(clip(`${p.action.toUpperCase()} · ${p.title}`, 52), 30, y + 4);
+      y += 38;
+    }
+  } else if (f.last_reply) {
+    if (f.last_user) y = bubble(g, f.last_user, false, y, '#ffffff', '#1d2330', 2);
+    bubble(g, f.last_reply, true, y, '#fbeecb', '#1d2330', 5);
+  } else {
+    g.fillStyle = '#8a94a6';
+    g.font = '16px -apple-system, Segoe UI, sans-serif';
+    g.fillText('Ready to create and manage your agents.', 20, 80);
+  }
+  father.desk.screenTex.needsUpdate = true;
+}
+
+function updateFather(t: number, dt: number, now: number): void {
+  if (!father) return;
+  if (father.gesture && now > father.gestureUntil) father.gesture = null;
+  const pose = fatherPose(now);
+  father.ch.animate(pose, t, dt, 3.3, pose !== 'cheer');
+  const f = father.state;
+  const sig = [f?.status, f?.pending.length, f?.question, f?.last_reply, f?.current_task].join('|');
+  if (sig !== father.screenSig || ((f?.status === 'thinking' || f?.status === 'working') && Math.floor(t * 4) !== Math.floor((t - dt) * 4))) {
+    father.screenSig = sig;
+    drawFatherScreen(t);
+  }
+  if (father.ring.visible) (father.ring.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(t * 4) * 0.3;
+  father.ch.headWorld(tmp).add(new THREE.Vector3(0, 0.32, 0));
+  tmp.project(camera);
+  const visible = settings.labels && tmp.z < 1 && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1;
+  father.label.style.opacity = visible ? '1' : '0';
+  const sx = ((tmp.x + 1) / 2) * innerWidth;
+  const sy = ((1 - tmp.y) / 2) * innerHeight;
+  if (visible) father.label.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -100%)`;
+  if (father.say && now > father.say.until) father.say = null;
+  father.bubble.hidden = !father.say || !(tmp.z < 1);
+  if (father.say) father.bubble.style.transform = `translate(${sx}px, ${sy - 30}px) translate(-50%, -100%)`;
+}
+
+/** Logs and secrets of the shared Agent Father container are not shown: only this account's activity. */
+function setFatherTabs(on: boolean): void {
+  for (const t of ['browser', 'logs']) {
+    const b = document.querySelector<HTMLButtonElement>(`.tabs [data-tab="${t}"]`);
+    if (b) b.hidden = on;
+  }
+  if (on && (tab === 'browser' || tab === 'logs')) document.querySelector<HTMLButtonElement>('.tabs [data-tab="feed"]')?.click();
+}
+
+async function focusFather(): Promise<void> {
+  if (!father) return;
+  selected = FATHER;
+  for (const x of seats.values()) {
+    x.ring.visible = false;
+    renderLabel(x);
+  }
+  father.ring.visible = true;
+  renderFatherLabel();
+  setFatherTabs(true);
+  stopLogs();
+  // Inside his office, from the visitors' corner: three-quarter view of him past the side of his screen.
+  const f = layout.father;
+  const target = new THREE.Vector3(f.chair.pos.x + 0.3, 1.05, f.chair.pos.z - 0.15);
+  const pos = new THREE.Vector3(Math.min(f.desk.x + 1.9, f.x1 - 0.25), 2.0, Math.min(f.desk.z + 1.65, f.z1 - 0.25));
+  if (innerWidth > 820) {
+    // Keep him left of centre, next to the panel docked on the right (same as for agents).
+    const half = pos.distanceTo(target) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
+    const right = target.clone().sub(pos).normalize().cross(new THREE.Vector3(0, 1, 0)).normalize().multiplyScalar(half * 0.3);
+    target.add(right);
+    pos.add(right);
+  } else {
+    target.y -= 1.0;
+    pos.y += 0.6;
+  }
+  flyTo(pos, target);
+  $('#panel').hidden = false;
+  const av = $('#p-avatar');
+  av.textContent = 'AF';
+  av.style.background = '#b08d2e';
+  feed = [];
+  renderPanel();
+  try {
+    feed = await api<Ev[]>('/office/agent-father/activity');
+  } catch {
+    feed = [];
+  }
+  followFeed = true;
+  renderPanel();
+  renderAgentList();
+}
+
+function renderFatherPanel(): void {
+  const f = father?.state;
+  if (!f) return;
+  $('#p-name').textContent = 'Agent Father';
+  $('#p-meta').textContent = 'Creates and manages your agents · Hermes · asks before changing anything';
+  const pill = $('#p-status');
+  pill.className = `pill s-${f.status}`;
+  pill.textContent = STATUS_LABEL[f.status];
+  const live = $('#p-live');
+  live.className = `live ${f.live ? 'on' : 'off'}`;
+  live.textContent = f.live ? 'Live' : `${f.live_reason ?? 'Not running'}`;
+  $('#p-task').innerHTML = f.current_task ? `“${esc(clip(f.current_task, 220))}”` : '<span class="muted">No request in progress</span>';
+  $('#p-activity').textContent = f.status_detail;
+  $('#p-progress').innerHTML = f.question
+    ? `Question for you: “${esc(clip(f.question, 160))}”`
+    : f.pending.length
+      ? `${f.pending.length} proposal${f.pending.length > 1 ? 's' : ''} waiting for your confirmation`
+      : '<span class="muted">Nothing waiting for you</span>';
+  $('#p-last').innerHTML = f.last_applied
+    ? `${esc(f.last_applied.title)} <span class="muted">· ${ago(f.last_applied.ts)}</span>`
+    : '<span class="muted">Nothing applied yet</span>';
+  renderFeed();
+  $('#tab-result').innerHTML = (f.pending.length
+    ? `<p><b>Waiting for your confirmation</b></p><ul class="note">${f.pending.map((p) => `<li>${esc(p.action)} · ${esc(p.title)}</li>`).join('')}</ul>
+       <p><a class="tbtn primary" href="/">Review in the dashboard</a></p>` : '')
+    + (f.last_reply ? `<p class="note">Last answer</p><div class="result">${rich(f.last_reply)}</div>` : (f.pending.length ? '' : '<p class="note">No answer yet.</p>'));
+}
+
+const FATHER_RX = /\b(agent ?father|agentfather|le pere|the father)\b/;
+const mentionsFather = (text: string) => FATHER_RX.test(norm(text));
+
+/** "Agent Father, …": orders stay visual (he keeps his office), anything else goes to his real chat. */
+function handleFather(text: string): void {
+  if (!father) return;
+  const order = parseOrder(text);
+  if (order) {
+    if (order.kind === 'gesture') {
+      father.gesture = order.gesture;
+      father.gestureUntil = performance.now() / 1000 + (order.gesture === 'dance' ? 7 : 3.5);
+      logLine(`<b>Agent Father</b> → ${order.gesture} <span class="muted">· visual only</span>`, 'order');
+    } else {
+      logLine('<b>Agent Father</b> stays in his office (he is always available there).', 'order');
+    }
+    const others = addresseesNamed(text);
+    if (others.length) applyOrder(others, order);
+    return;
+  }
+  void talkToFather(text.replace(FATHER_RX, '').replace(/^[\s,:;-]+/, '') || text);
+}
+
+async function talkToFather(text: string): Promise<void> {
+  if (!father) return;
+  const me = father;
+  me.say = {text: '…', kind: 'wait', until: Infinity};
+  renderSay(me.bubble, me.say);
+  try {
+    const chat = await api<{id: string}>('/agent-father/chats');
+    const out = await post<{messages: {role: string; content: string}[]; pending_question: unknown; proposals: {status: string}[]}>(
+      `/agent-father/chats/${chat.id}/messages`, {message: text});
+    const reply = [...out.messages].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+    me.say = {text: reply || 'Done.', kind: 'agent', until: performance.now() / 1000 + Math.min(30, 10 + reply.length / 22)};
+    logLine(`<b style="color:#b08d2e">Agent Father</b> ${rich(reply)}`, 'agent');
+    const waiting = out.proposals.filter((p) => p.status === 'pending').length;
+    if (waiting || out.pending_question) {
+      logLine(`<span class="muted">${waiting ? `${waiting} proposal(s) waiting for your confirmation` : 'He asked you a question'} — answer in the <a href="/">dashboard</a>.</span>`);
+    }
+  } catch (e) {
+    me.say = {text: (e as Error).message, kind: 'error', until: performance.now() / 1000 + 8};
+    logLine(`<b>Agent Father</b> <span class="err">${esc((e as Error).message)}</span>`, 'err');
+  }
+  renderSay(me.bubble, me.say);
+}
+
+function renderSay(el: HTMLDivElement, say: {text: string; kind: string} | null): void {
+  if (!say) return;
+  el.className = `say ${say.kind}`;
+  el.innerHTML = say.kind === 'wait' ? '<span class="think"><i></i><i></i><i></i></span>' : esc(clip(plain(say.text), 180));
+  el.title = say.text;
 }
 
 // ---------------------------------------------------------------- render loop
@@ -801,6 +1134,7 @@ function frame(): void {
     if (s.say) s.bubble.style.transform = `translate(${sx}px, ${sy - 30}px) translate(-50%, -100%)`;
     if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
+  updateFather(t, dt, now);
   placePanel();
   if (composer) composer.render();
   else renderer.render(scene, camera);
@@ -926,6 +1260,12 @@ function parseOrder(text: string): Order | null {
     if (RX.desk.test(t)) return {kind: 'move', place: 'desk'};
   }
   return null;
+}
+
+/** Only the agents explicitly named in the text. */
+function addresseesNamed(text: string): Seat[] {
+  const t = norm(text);
+  return [...seats.values()].filter((s) => new RegExp(`(^|[^a-z0-9])${norm(s.agent.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(t));
 }
 
 /** Agents named in the text ("Sam et Alex …"), everyone, or else the selected / only agent. */
@@ -1155,8 +1495,12 @@ $('#cmd').addEventListener('submit', (e) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
-  const who = addressees(text);
   logLine(`<span class="you">You</span> ${esc(text)}`, 'you');
+  if (mentionsFather(text) || (selected === FATHER && !addresseesNamed(text).length)) {
+    handleFather(text);
+    return;
+  }
+  const who = addressees(text);
   if (!who.length) {
     logLine('Who is it for? Start with an agent\'s name (“Alex, …”), say “everyone”, or click an agent first.', 'err');
     return;
@@ -1183,6 +1527,9 @@ $('#labels').addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('.say')?.dataset.agent;
   if (id) focusAgent(id);
 });
+
+// Dev aid: /office?debug exposes the camera for inspection (never used by the page itself).
+if (new URLSearchParams(location.search).has('debug')) Object.assign(window, {__office: {camera, controls, get layout() { return layout; }}});
 
 // ---------------------------------------------------------------- start
 (async () => {

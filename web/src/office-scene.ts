@@ -205,6 +205,8 @@ export interface Layout {
   center: THREE.Vector3;
   meeting: {x: number; z: number; rot: number};
   meetingSpots: Spot[];
+  /** Agent Father's private glass office (front-left corner) and where he sits. */
+  father: {x0: number; x1: number; z0: number; z1: number; desk: THREE.Vector3; chair: Spot};
   sofa: {x: number; z: number};
   sofaSpots: Spot[];
 }
@@ -241,8 +243,15 @@ export function computeLayout(n: number): Layout {
   const meetingSpots = seatLocal.map(([x, z, f, seated]) => ({pos: toWorld(meeting.x, meeting.z, meeting.rot, x, z), facing: f + meeting.rot, seated}));
   const sofa = {x: bx + 0.55, z: bz + 5.2};
   const sofaSpots = [-0.6, 0, 0.6].map((x) => ({pos: toWorld(sofa.x, sofa.z, Math.PI / 2, x, 0.12), facing: Math.PI / 2, seated: true}));
+  const fx0 = bx;
+  const fx1 = bx + 4.8;
+  const fz1 = depth / 2;
+  const fz0 = fz1 - 4.4;
+  const fdesk = new THREE.Vector3((fx0 + fx1) / 2 + 0.2, 0, (fz0 + fz1) / 2);
+  const father = {x0: fx0, x1: fx1, z0: fz0, z1: fz1, desk: fdesk,
+    chair: {pos: new THREE.Vector3(fdesk.x - 0.62, 0, fdesk.z), facing: Math.PI / 2, seated: true}};
   return {
-    width, depth, height: 3.4, desks,
+    width, depth, height: 3.4, desks, father,
     coffee: new THREE.Vector3(width / 2 - 3.75, 0, bz + 1.15),
     coffeeFacing: Math.PI,
     center: new THREE.Vector3(0, 0, 0),
@@ -379,6 +388,8 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   officeChair(mt, M, 0.8, -1.0, Math.PI);
   cubeShelf(room, M, W / 2 - 3.6, D / 2 - 2.0, 2, 2, Math.PI / 2);
 
+  buildFatherOffice(room, M, L);
+
   // Pendant lamps.
   pendant(room, M, bx + W * 0.3, bz + 3.2);
   pendant(room, M, bx + W * 0.5, bz + 3.0);
@@ -387,12 +398,66 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   return room;
 }
 
+/** Agent Father's office: glass partitions with metal posts, a door, a sign, visitor chairs. */
+function buildFatherOffice(room: THREE.Object3D, M: Materials, L: Layout): void {
+  const f = L.father;
+  const H = 2.5;
+  const glass = new THREE.MeshStandardMaterial({color: 0xdfeefa, transparent: true, opacity: 0.16, roughness: 0.05, metalness: 0.1,
+    depthWrite: false, side: THREE.DoubleSide});
+  const post = (x: number, z: number) => box(room, M.black, 0.05, H, 0.05, x, H / 2, z);
+  const pane = (x: number, z: number, w: number, alongX: boolean) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, H - 0.06), glass);
+    m.position.set(x, H / 2, z);
+    if (!alongX) m.rotation.y = Math.PI / 2;
+    m.renderOrder = 2;
+    room.add(m);
+  };
+  // Front wall (along x at z0) and side wall (along z at x1) with a door opening.
+  const door0 = f.z0 + 0.35;
+  const door1 = door0 + 1.0;
+  pane((f.x0 + f.x1) / 2, f.z0, f.x1 - f.x0, true);
+  pane(f.x1, (door1 + f.z1) / 2, f.z1 - door1, false);
+  pane(f.x1, (f.z0 + door0) / 2, door0 - f.z0, false);
+  for (let x = f.x0; x <= f.x1 + 0.01; x += (f.x1 - f.x0) / 4) post(x, f.z0);
+  for (const z of [door0, door1, (door1 + f.z1) / 2, f.z1 - 0.03]) post(f.x1, z);
+  box(room, M.black, f.x1 - f.x0, 0.05, 0.06, (f.x0 + f.x1) / 2, H, f.z0, false);
+  box(room, M.black, 0.06, 0.05, f.z1 - f.z0, f.x1, H, (f.z0 + f.z1) / 2, false);
+  box(room, M.black, 0.06, 0.05, door1 - door0, f.x1, 2.1, (door0 + door1) / 2, false); // door header
+  // Sign on the glass, readable from the open space.
+  const sign = canvasTexture(512, 96, (g) => {
+    g.fillStyle = 'rgba(20,24,32,0.85)';
+    g.fillRect(0, 0, 512, 96);
+    g.fillStyle = '#e9c46a';
+    g.font = '600 46px -apple-system, Segoe UI, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('AGENT FATHER', 256, 64);
+  });
+  const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.28), new THREE.MeshBasicMaterial({map: sign, transparent: true, toneMapped: false}));
+  signMesh.position.set(f.x1 + 0.03, 2.28, (door1 + f.z1) / 2);
+  signMesh.rotation.y = Math.PI / 2;
+  room.add(signMesh);
+  const signFront = signMesh.clone();
+  signFront.position.set((f.x0 + f.x1) / 2, 2.28, f.z0 - 0.03);
+  signFront.rotation.y = Math.PI;
+  room.add(signFront);
+  // Two visitor chairs facing his desk, a rug.
+  officeChair(room, M, f.desk.x + 1.05, f.desk.z - 0.45, -Math.PI / 2);
+  officeChair(room, M, f.desk.x + 1.05, f.desk.z + 0.45, -Math.PI / 2);
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.6), new THREE.MeshStandardMaterial({color: 0x8a6f5a, roughness: 1}));
+  rug.rotation.x = -Math.PI / 2;
+  rug.position.set(f.desk.x + 0.1, 0.006, f.desk.z);
+  rug.receiveShadow = true;
+  room.add(rug);
+  room.userData.fatherPlant = [f.x0 + 0.5, f.z1 - 0.5];
+}
+
 // ---------------------------------------------------------------- desks and screens
 export interface DeskParts { group: THREE.Group; screen: THREE.Mesh; screenTex: THREE.CanvasTexture; canvas: HTMLCanvasElement; }
 
-export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, agentId: string): DeskParts {
-  const g = group(parent, slot.x, 0, slot.z);
-  deskTable(g, M, 1.45, 0.72, M.whiteSpeckle, M.metal);
+export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, agentId: string,
+  opts: {rot?: number; width?: number; executive?: boolean} = {}): DeskParts {
+  const g = group(parent, slot.x, 0, slot.z, opts.rot ?? 0);
+  deskTable(g, M, opts.width ?? 1.45, opts.executive ? 0.85 : 0.72, opts.executive ? M.wood : M.whiteSpeckle, opts.executive ? M.black : M.metal);
   // Monitor (facing the chair, +z).
   box(g, M.black, 0.2, 0.02, 0.16, 0, 0.77, -0.2);
   box(g, M.black, 0.04, 0.3, 0.04, 0, 0.92, -0.22);
@@ -411,7 +476,7 @@ export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, ag
   box(g, M.black, 0.06, 0.02, 0.09, 0.3, 0.765, 0.1);
   cyl(g, M.white, 0.04, 0.035, 0.09, -0.5, 0.805, -0.12, 14);
   cyl(g, M.metal, 0.035, 0.035, 0.1, 0.52, 0.81, -0.22, 10);
-  officeChair(parent, M, slot.chair.x, slot.chair.z, 0);
+  officeChair(parent, M, slot.chair.x, slot.chair.z, opts.rot ?? 0).traverse((o) => { o.userData.agentId = agentId; });
   g.traverse((o) => { o.userData.agentId = agentId; });
   return {group: g, screen, screenTex, canvas};
 }

@@ -37,15 +37,16 @@ except sqlite3.Error:
 
 reasoning = "reasoning" if "reasoning" in cols else "NULL"
 rows = db.execute(
-    f"SELECT id, role, content, tool_calls, tool_name, timestamp, finish_reason, {reasoning} "
+    f"SELECT id, role, content, tool_calls, tool_name, timestamp, finish_reason, {reasoning}, session_id "
     f"FROM messages WHERE id > ? ORDER BY id LIMIT {LIMIT}",
     (after,),
 ).fetchall()
 
 events = []
 cursor = after
-for mid, role, content, tool_calls, tool_name, ts, finish, reason in rows:
+for mid, role, content, tool_calls, tool_name, ts, finish, reason, session in rows:
     cursor = max(cursor, mid)
+    first = len(events)
     ts_ms = int(float(ts) * 1000) if ts else 0
     key = f"m:{mid}"
     if role == "user":
@@ -73,5 +74,8 @@ for mid, role, content, tool_calls, tool_name, ts, finish, reason in rows:
     elif role == "tool":
         events.append({"key": key, "ts": ts_ms, "kind": "agent.action_completed", "text": clip(text_of(content), 1500),
                        "meta": {"tool": tool_name, "error": False}})
+    # Which conversation each event belongs to (the Agent Father container serves several accounts).
+    for e in events[first:]:
+        e["meta"]["session"] = session
 
 print(json.dumps({"cursor": cursor, "events": events}))

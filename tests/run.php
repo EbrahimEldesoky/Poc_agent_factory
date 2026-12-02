@@ -1190,5 +1190,74 @@ test('Agent Father unique session titles, persistent chat history on error, sess
     assert_eq(1, count(af_chat_list($u)));
 });
 
+test('Agent Father activity is filed under the account that owns the conversation', function () {
+    $inserted = [];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$inserted): array {
+        if (str_starts_with($sql, 'SELECT id, tenant_id, hermes_session_id FROM agentfather_chats')) {
+            return ['rows' => [
+                ['id' => 'chat-a', 'tenant_id' => 'tenant-a', 'hermes_session_id' => 'af_a'],
+                ['id' => 'chat-b', 'tenant_id' => 'tenant-b', 'hermes_session_id' => 'af_b'],
+            ]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO agentfather_activity')) {
+            $inserted[] = [$params[0], $params[1], $params[2], json_decode($params[6], true)];
+            return ['rows' => [['id' => count($inserted)]]];
+        }
+        return ['rows' => []];
+    }));
+    set_broker_handler(fn() => ['cursor' => '3', 'events' => [
+        ['key' => 'm:1', 'ts' => 1, 'kind' => 'task.started', 'text' => 'create a bot', 'meta' => ['session' => 'af_a']],
+        ['key' => 'm:2', 'ts' => 2, 'kind' => 'agent.action_started', 'text' => 't', 'meta' => ['session' => 'af_b', 'tool' => 'mcp__agent_factory__list_agents']],
+        ['key' => 'm:3', 'ts' => 3, 'kind' => 'task.started', 'text' => 'someone else', 'meta' => ['session' => 'af_unknown']],
+    ]]);
+    assert_eq(2, office_ingest_agentfather());
+    set_broker_handler(null);
+    assert_eq(['tenant-a', 'chat-a', 'm:1'], array_slice($inserted[0], 0, 3));
+    assert_eq(['tenant-b', 'chat-b', 'm:2'], array_slice($inserted[1], 0, 3));
+    assert_true(!isset($inserted[0][3]['session']), 'the session id is not stored');
+    assert_eq('list agents', office_af_tool('mcp__agent_factory__list_agents'));
+});
+
+test('Agent Father status comes from his real turn, question and proposals', function () {
+    $state = ['busy' => false, 'question' => null, 'pending' => [], 'applied' => null, 'last' => null];
+    set_pdo(new MockPdo(function (string $sql) use (&$state): array {
+        if (str_contains($sql, 'FROM agentfather_chats WHERE tenant_id=?')) {
+            return ['rows' => [[
+                'id' => 'chat-a', 'busy' => $state['busy'], 'pending_question' => $state['question'],
+                'messages' => json_encode([['role' => 'user', 'content' => 'make me a support bot'], ['role' => 'assistant', 'content' => 'Sure']]),
+            ]]];
+        }
+        if (str_contains($sql, "status='pending'")) {
+            return ['rows' => $state['pending']];
+        }
+        if (str_contains($sql, "status='applied'")) {
+            return ['rows' => $state['applied'] ? [$state['applied']] : []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_activity')) {
+            return ['rows' => $state['last'] ? [$state['last']] : []];
+        }
+        return ['rows' => []];
+    }));
+    $u = ['id' => 'user-a', 'tenant_id' => 'tenant-a'];
+    assert_eq('waiting', office_agentfather($u, 0)['status']);
+    $state['busy'] = true;
+    $out = office_agentfather($u, 0);
+    assert_eq('thinking', $out['status']);
+    assert_eq('make me a support bot', $out['current_task']);
+    $state['last'] = ['kind' => 'agent.action_started', 'meta' => json_encode(['tool' => 'mcp__agent_factory__propose_create_agent'])];
+    assert_eq('Using propose create agent', office_agentfather($u, 0)['status_detail']);
+    $state['busy'] = false;
+    $state['pending'] = [['id' => 'p1', 'action_type' => 'create', 'title' => 'Create Nova', 'created_at' => 'now']];
+    assert_eq('Waiting for your confirmation', office_agentfather($u, 0)['status_detail']);
+    $state['question'] = json_encode(['question' => 'Which language?']);
+    $out = office_agentfather($u, 0);
+    assert_eq('Waiting for your answer', $out['status_detail']);
+    assert_eq('Which language?', $out['question']);
+    $state['question'] = null;
+    $state['pending'] = [];
+    $state['applied'] = ['title' => 'Create Nova', 'at' => time() - 5, 'applied_at' => gmdate('c')];
+    assert_eq('completed', office_agentfather($u, 0)['status']);
+});
+
 echo "\nSummary: $passed passed, $failed failed\n";
 exit($failed > 0 ? 1 : 0);
