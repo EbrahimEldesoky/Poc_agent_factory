@@ -55,16 +55,44 @@
           </div>
           <div id="af-prov-box"></div>
         </section>
+        <section class="af-prov-section">
+          <div class="af-prov-head">
+            <div>
+              <h2>Agent Father channels</h2>
+              <p class="page-sub">Connect Telegram or WhatsApp to control Agent Father directly from your phone or desktop. Activating a channel unlocks its button on the Agent Father page.</p>
+            </div>
+          </div>
+          <div class="prov-grid" id="af-chan-grid">
+            <div id="af-tg-slot"></div>
+            <div id="af-wa-slot"></div>
+          </div>
+        </section>
         <p class="muted small prov-foot">Keys go straight to the deployment broker's secrets store and are checked with the provider. They are never stored in the database or shown again.</p>
       </div>
 
       <div id="view-agentfather" hidden>
-        <header class="page-head">
+        <header class="page-head af-page-head">
           <div class="af-title-row">
             <h1>Agent Father</h1>
             <span class="badge active" id="af-rt-badge" hidden></span>
           </div>
           <div class="row-btns af-head-actions">
+            <div class="af-chan-launchers" id="af-chan-launchers">
+              <span class="af-chan-wrap" id="af-wa-wrap" title="Connect WhatsApp QR in Model providers to activate">
+                <button class="btn af-chan-btn af-chan-wa" id="af-btn-whatsapp" type="button" disabled>
+                  <span class="af-chan-ico" id="af-btn-wa-ico" aria-hidden="true"></span>
+                  <span>WhatsApp</span>
+                  <span class="af-chan-dot" aria-hidden="true"></span>
+                </button>
+              </span>
+              <span class="af-chan-wrap" id="af-tg-wrap" title="Add Telegram bot token in Model providers to activate">
+                <button class="btn af-chan-btn af-chan-tg" id="af-btn-telegram" type="button" disabled>
+                  <span class="af-chan-ico" id="af-btn-tg-ico" aria-hidden="true"></span>
+                  <span>Telegram</span>
+                  <span class="af-chan-dot" aria-hidden="true"></span>
+                </button>
+              </span>
+            </div>
             <select id="af-session-select" aria-label="Saved chats"></select>
             <button class="btn" id="af-del-chat" type="button" hidden>Delete chat</button>
             <button class="btn" id="af-new-chat" type="button">+ New chat</button>

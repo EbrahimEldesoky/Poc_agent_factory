@@ -7,6 +7,7 @@ rand() { openssl rand -hex "$1"; }
 umask 077
 cat > "$out" <<ENV
 BROKER_TOKEN=$(rand 32)
+CHANNELS_TOKEN=$(rand 32)
 SESSION_SECRET=$(rand 32)
 POSTGRES_PASSWORD=$(rand 24)
 OWNER_EMAIL=ci-owner@example.test

@@ -7,6 +7,7 @@ require_once __DIR__ . '/../api/src/db.php';
 require_once __DIR__ . '/../api/src/agentfather.php';
 require_once __DIR__ . '/../api/src/agent_ops.php';
 require_once __DIR__ . '/../api/src/agentfather_hermes.php';
+require_once __DIR__ . '/../api/src/agentfather_channels.php';
 require_once __DIR__ . '/../api/src/jobs.php';
 require_once __DIR__ . '/../api/src/security.php';
 require_once __DIR__ . '/../api/src/office.php';
@@ -1159,7 +1160,7 @@ test('Agent Father unique session titles, persistent chat history on error, sess
             $chats[$id]['messages'] = $params[1];
             return ['rows' => []];
         }
-        if (str_starts_with($sql, 'SELECT id, title, messages, created_at, updated_at FROM agentfather_chats')) {
+        if (str_starts_with($sql, 'SELECT id, title, channel, messages, created_at, updated_at FROM agentfather_chats')) {
             return ['rows' => array_values(array_filter($chats, fn($c) => $c['tenant_id'] === $params[0] && $c['user_id'] === $params[1]))];
         }
         if (str_starts_with($sql, 'DELETE FROM agentfather_chats WHERE id=?')) {
@@ -1188,6 +1189,256 @@ test('Agent Father unique session titles, persistent chat history on error, sess
     assert_throws(HttpError::class, fn() => af_chat_delete($cid2, $otherU), 404);
     assert_eq(['deleted' => true], af_chat_delete($cid2, $u));
     assert_eq(1, count(af_chat_list($u)));
+});
+
+// ---------------------------------------------------------------- 7. Agent Father Telegram & WhatsApp channels
+test('CHANNELS_TOKEN config validation and Agent Father Telegram secret isolation + collision checks', function () {
+    $badApi = validate_api_env([
+        'BROKER_TOKEN' => str_repeat('a', 32),
+        'SESSION_SECRET' => str_repeat('b', 32),
+        'OWNER_PASSWORD' => 'Str0ngPass!2026',
+        'DATABASE_URL' => 'postgresql://agentfactory:dbpass123@db:5432/agentfactory',
+        'BROKER_URL' => 'http://broker:8100',
+        'CHANNELS_URL' => 'http://channels:8200',
+        'CHANNELS_TOKEN' => 'changeme',
+    ], true);
+    assert_eq(1, count($badApi));
+    assert_true(!str_contains(implode(' ', $badApi), 'changeme'));
+
+    $badBroker = validate_broker_env([
+        'BROKER_TOKEN' => str_repeat('a', 32),
+        'CHANNELS_URL' => 'http://channels:8200',
+        'CHANNELS_TOKEN' => 'short',
+    ]);
+    assert_eq(1, count($badBroker));
+
+    $dir = sys_get_temp_dir() . '/af_test_chsec_' . bin2hex(random_bytes(4));
+    mkdir($dir, 0700, true);
+    try {
+        $afTok = '987654321:' . str_repeat('B', 35);
+        $agentTok = '111222333:' . str_repeat('C', 35);
+
+        $afRes = store_af_telegram_secret($afTok, fn() => ['ok' => true, 'username' => 'af_master_bot'], $dir);
+        assert_eq(true, $afRes['configured']);
+        assert_eq('@af_master_bot', $afRes['account']);
+        assert_eq(0600, fileperms(af_telegram_file($dir)) & 0777);
+
+        $status = af_telegram_status($dir);
+        assert_true(!str_contains(json_encode($status), str_repeat('B', 20)), 'status must never leak bot token');
+
+        // An agent cannot reuse Agent Father's Telegram bot token
+        assert_throws(HttpError::class, fn() => store_telegram_secret($afTok, fn() => ['ok' => true, 'username' => 'af_master_bot'], $dir), 409);
+
+        // Agent Father cannot reuse an existing agent's Telegram bot token
+        $agentSec = store_telegram_secret($agentTok, fn() => ['ok' => true, 'username' => 'agent_bot'], $dir);
+        assert_eq('@agent_bot', $agentSec['account']);
+        assert_throws(HttpError::class, fn() => store_af_telegram_secret($agentTok, fn() => ['ok' => true, 'username' => 'agent_bot'], $dir), 409);
+
+        // Replacing Agent Father's own token succeeds
+        $afRes2 = store_af_telegram_secret($afTok, fn() => ['ok' => true, 'username' => 'af_master_bot'], $dir);
+        assert_eq('@af_master_bot', $afRes2['account']);
+
+        delete_af_telegram_secret($dir);
+        assert_eq(false, af_telegram_status($dir)['configured']);
+    } finally {
+        array_map('unlink', glob("$dir/*") ?: []);
+        @unlink("$dir/.secrets.lock");
+        @rmdir($dir);
+    }
+});
+
+test('Agent Father channel status, deep links, one-click pairing rotation, and turn/proposal authorization', function () {
+    putenv('CHANNELS_TOKEN=' . str_repeat('de', 16));
+    assert_true(af_channels_authorize(str_repeat('de', 16)));
+    assert_true(!af_channels_authorize('wrong-token'));
+
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $u = ['id' => $uid, 'tenant_id' => $tid, 'email' => 'owner@acme.test', 'role' => 'owner'];
+    $policies = [];
+    $chats = [];
+    $proposals = [];
+    $agents = [[
+        'id' => '11111111-1111-4111-8111-111111111111',
+        'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support',
+        'instructions' => 'Be helpful.', 'prohibited_tasks' => '[]',
+        'channel_type' => 'telegram', 'channel_account' => '@novabot',
+        'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'enabled' => true, 'state' => 'active', 'runtime' => 'openclaw', 'model' => 'claude-sonnet-4-6',
+        'allowed_users' => '[]', 'skills' => '[]', 'features' => '{}',
+        'state_reason' => null, 'last_message_at' => null, 'created_at' => '2026-01-01T00:00:00Z',
+    ]];
+
+    set_pdo(new MockPdo(function (string $sql, array $params) use ($u, &$policies, &$chats, &$proposals, &$agents): array {
+        if (str_contains($sql, 'FROM users ORDER BY')) {
+            return ['rows' => [$u]];
+        }
+        if (str_contains($sql, 'FROM agentfather_channels') && str_starts_with($sql, 'SELECT')) {
+            $k = $params[2];
+            return ['rows' => isset($policies[$k]) ? [$policies[$k]] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO agentfather_channels')) {
+            $k = $params[2];
+            if (!isset($policies[$k])) {
+                $policies[$k] = [
+                    'tenant_id' => $params[0], 'user_id' => $params[1], 'channel' => $k,
+                    'access_mode' => $params[3], 'allowed_users' => '[]', 'paired_users' => '[]',
+                    'pairing_token' => $params[4],
+                ];
+            }
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE agentfather_channels SET paired_users=?::jsonb, pairing_token=?')) {
+            $k = $params[4];
+            $policies[$k]['paired_users'] = $params[0];
+            $policies[$k]['pairing_token'] = $params[1];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE agentfather_channels SET access_mode=?, allowed_users=?::jsonb')) {
+            $k = $params[4];
+            $policies[$k]['access_mode'] = $params[0];
+            $policies[$k]['allowed_users'] = $params[1];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE agentfather_channels SET pairing_token=?')) {
+            $k = $params[3];
+            $policies[$k]['pairing_token'] = $params[0];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE agentfather_channels SET paired_users='[]'::jsonb")) {
+            $k = $params[3];
+            $policies[$k]['paired_users'] = '[]';
+            $policies[$k]['pairing_token'] = $params[0];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_chats WHERE tenant_id=? AND user_id=? AND channel=?')) {
+            foreach ($chats as $c) {
+                if ($c['channel'] === $params[2] && $c['external_chat_id'] === $params[3]) {
+                    return ['rows' => [$c]];
+                }
+            }
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO agentfather_chats')) {
+            $chats[$params[0]] = [
+                'id' => $params[0], 'tenant_id' => $params[1], 'user_id' => $params[2],
+                'title' => $params[3], 'channel' => $params[4], 'external_chat_id' => $params[5],
+                'hermes_session_id' => $params[6], 'messages' => $params[7],
+                'pending_question' => null, 'created_at' => gmdate(DATE_ATOM), 'updated_at' => gmdate(DATE_ATOM),
+            ];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_chats WHERE id=?')) {
+            return ['rows' => isset($chats[$params[0]]) ? [$chats[$params[0]]] : []];
+        }
+        if (str_starts_with($sql, 'UPDATE agentfather_chats SET external_chat_id=NULL')) {
+            foreach ($chats as &$c) {
+                if ($c['channel'] === $params[2] && $c['external_chat_id'] === $params[3]) {
+                    $c['external_chat_id'] = null;
+                }
+            }
+            return ['rows' => []];
+        }
+        if (str_contains($sql, 'FROM agents WHERE tenant_id=?') && str_contains($sql, 'ORDER BY created_at')) {
+            return ['rows' => $agents];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_proposals WHERE id=?')) {
+            return ['rows' => isset($proposals[$params[0]]) ? [$proposals[$params[0]]] : []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=?')) {
+            return ['rows' => [$agents[0]]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO jobs')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE agents SET enabled=?')) {
+            $agents[0]['state'] = $params[1];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE agentfather_proposals SET status='applied'")) {
+            $proposals[$params[2]]['status'] = 'applied';
+            $proposals[$params[2]]['result_note'] = $params[1];
+            return ['rows' => [$proposals[$params[2]]]];
+        }
+        return ['rows' => []];
+    }));
+
+    set_broker_handler(function (string $method, string $path): array {
+        if ($method === 'GET' && $path === '/agentfather/channels') {
+            return [
+                'gateway_reachable' => true,
+                'telegram' => ['configured' => true, 'account' => '@af_bot', 'username' => 'af_bot', 'running' => true, 'last_error' => null],
+                'whatsapp' => ['status' => 'connected', 'connected' => true, 'qr' => null, 'phone' => '201012345678', 'name' => 'Ibrahim', 'error' => null],
+            ];
+        }
+        return [];
+    });
+
+    try {
+        $st = af_channels_status($u);
+        assert_eq(true, $st['telegram']['active']);
+        assert_eq(true, $st['whatsapp']['active']);
+        assert_eq('https://wa.me/201012345678', $st['whatsapp']['deep_link']);
+        assert_true(str_starts_with((string)$st['telegram']['deep_link'], 'https://t.me/af_bot?start='));
+
+        $pairToken = $policies['telegram']['pairing_token'];
+
+        // Stranger without pairing token is blocked (403)
+        assert_throws(HttpError::class, fn() => af_channels_handle_turn([
+            'channel' => 'telegram', 'external_chat_id' => '999', 'sender_id' => '999', 'message' => '/agents',
+        ]), 403);
+
+        // Owner pairs once via dashboard deep link -> pairs user 777 & rotates pairing_token
+        $pairedRes = af_channels_handle_turn([
+            'channel' => 'telegram', 'external_chat_id' => '777', 'sender_id' => '777',
+            'sender_username' => 'ibrahim', 'message' => '/start', 'start_token' => $pairToken,
+        ]);
+        assert_eq(true, $pairedRes['paired_now']);
+        assert_true($policies['telegram']['pairing_token'] !== $pairToken, 'pairing_token must rotate after pairing');
+
+        // Reusing old pairing token by another user is blocked (403)
+        assert_throws(HttpError::class, fn() => af_channels_handle_turn([
+            'channel' => 'telegram', 'external_chat_id' => '888', 'sender_id' => '888',
+            'message' => '/start', 'start_token' => $pairToken,
+        ]), 403);
+
+        // Paired user 777 can run /agents and /new
+        $agentsRes = af_channels_handle_turn([
+            'channel' => 'telegram', 'external_chat_id' => '777', 'sender_id' => '777', 'message' => '/agents',
+        ]);
+        assert_true(str_contains($agentsRes['reply'], 'Nova'));
+
+        // Valid and invalid WhatsApp allowlist normalization
+        assert_eq(['201012345678'], af_normalize_whatsapp_users('+20 101-234-5678'));
+        assert_throws(HttpError::class, fn() => af_normalize_whatsapp_users(['bad']), 422);
+        assert_throws(HttpError::class, fn() => af_normalize_whatsapp_users(['123']), 422);
+
+        // WhatsApp self_chat rejects non-self-chat and accepts self-chat
+        assert_throws(HttpError::class, fn() => af_channels_handle_turn([
+            'channel' => 'whatsapp', 'external_chat_id' => '201099@s.whatsapp.net', 'sender_id' => '201099',
+            'is_self_chat' => false, 'message' => '/agents',
+        ]), 403);
+        $waRes = af_channels_handle_turn([
+            'channel' => 'whatsapp', 'external_chat_id' => '201012345678@s.whatsapp.net', 'sender_id' => '201012345678',
+            'is_self_chat' => true, 'message' => '/agents',
+        ]);
+        assert_true(str_contains($waRes['reply'], 'Nova'));
+
+        // Remote proposal apply works for authorized sender
+        $pid = '55555555-5555-4555-8555-555555555555';
+        $proposals[$pid] = [
+            'id' => $pid, 'chat_id' => $waRes['chat_id'], 'tenant_id' => $tid, 'user_id' => $uid,
+            'agent_id' => $agents[0]['id'], 'action_type' => 'switch', 'title' => 'Turn Off: Nova',
+            'summary' => 'Turn off Nova', 'payload' => json_encode(['enabled' => false]),
+            'status' => 'pending', 'result_note' => null, 'created_at' => gmdate(DATE_ATOM), 'applied_at' => null,
+        ];
+        $applied = af_channels_handle_proposal($pid, 'apply', [
+            'channel' => 'whatsapp', 'sender_id' => '201012345678', 'is_self_chat' => true,
+        ]);
+        assert_eq('applied', $applied['proposal']['status']);
+    } finally {
+        set_broker_handler(null);
+    }
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

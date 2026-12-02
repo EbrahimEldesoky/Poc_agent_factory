@@ -33,7 +33,14 @@ assert_broker_config();
 $method = $_SERVER['REQUEST_METHOD'];
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
-if ($path !== '/health' || $method !== 'GET') {
+$isInternalChannelCredRoute = ($method === 'GET' && $path === '/internal/channels/telegram-credential');
+if ($isInternalChannelCredRoute) {
+    $expectedCh = getenv('CHANNELS_TOKEN');
+    $providedCh = $_SERVER['HTTP_X_CHANNELS_TOKEN'] ?? '';
+    if (!broker_authenticate(is_string($expectedCh) ? $expectedCh : null, $providedCh)) {
+        fail(401, 'unauthorized');
+    }
+} elseif ($path !== '/health' || $method !== 'GET') {
     $expected = getenv('BROKER_TOKEN');
     $provided = $_SERVER['HTTP_X_BROKER_TOKEN'] ?? '';
     if (!broker_authenticate(is_string($expected) ? $expected : null, $provided)) {
@@ -146,6 +153,105 @@ if ($route('POST', '/agentfather/runtime/ensure')) {
     $mcpUrl = is_string($b['mcp_url'] ?? null) ? $b['mcp_url'] : '';
     $mcpToken = is_string($b['mcp_token'] ?? null) ? $b['mcp_token'] : '';
     out(ensure_agentfather_runtime($mcpUrl, $mcpToken));
+}
+
+if ($route('GET', '/internal/channels/telegram-credential')) {
+    $cred = af_telegram_credential();
+    if ($cred === null) {
+        out(['configured' => false, 'token' => null, 'account' => null, 'username' => null]);
+    }
+    out([
+        'configured' => true,
+        'token' => $cred['value'],
+        'account' => $cred['account'],
+        'username' => $cred['username'],
+    ]);
+}
+
+if ($route('GET', '/agentfather/channels')) {
+    $tgSecret = af_telegram_status();
+    $gatewayReachable = true;
+    $gwStatus = [];
+    try {
+        $gwStatus = channels_call('GET', '/internal/status', null, 5);
+    } catch (HttpError) {
+        $gatewayReachable = false;
+    }
+    $tgGw = is_array($gwStatus['telegram'] ?? null) ? $gwStatus['telegram'] : [];
+    $waGw = is_array($gwStatus['whatsapp'] ?? null) ? $gwStatus['whatsapp'] : [];
+    out([
+        'gateway_reachable' => $gatewayReachable,
+        'telegram' => [
+            'configured' => $tgSecret['configured'],
+            'account' => $tgSecret['account'],
+            'username' => $tgSecret['username'],
+            'running' => (bool)($tgGw['running'] ?? false),
+            'last_error' => $tgGw['last_error'] ?? null,
+        ],
+        'whatsapp' => [
+            'status' => (string)($waGw['status'] ?? 'disconnected'),
+            'connected' => (bool)($waGw['connected'] ?? false),
+            'qr' => $waGw['qr'] ?? null,
+            'phone' => $waGw['phone'] ?? null,
+            'name' => $waGw['name'] ?? null,
+            'error' => $waGw['error'] ?? null,
+            'access_mode' => $waGw['access_mode'] ?? 'self_chat',
+            'allowed_users' => $waGw['allowed_users'] ?? [],
+        ],
+    ]);
+}
+
+if ($route('PUT', '/agentfather/channels/telegram')) {
+    $b = body();
+    if (!is_string($b['value'] ?? null) || strlen($b['value']) > 400) {
+        fail(422, 'invalid token');
+    }
+    $hadPrev = af_telegram_credential();
+    $res = store_af_telegram_secret($b['value'], 'verify_telegram_token_live');
+    $cred = af_telegram_credential();
+    try {
+        $gw = channels_call('PUT', '/internal/telegram', [
+            'token' => $cred['value'] ?? '',
+            'bot_username' => $res['username'],
+        ]);
+    } catch (Throwable $e) {
+        if ($hadPrev === null) {
+            delete_af_telegram_secret();
+        }
+        throw $e;
+    }
+    logline("agentfather telegram bot {$res['account']} connected");
+    out([
+        'configured' => true,
+        'account' => $res['account'],
+        'username' => $res['username'],
+        'running' => (bool)($gw['running'] ?? true),
+    ]);
+}
+
+if ($route('DELETE', '/agentfather/channels/telegram')) {
+    try {
+        channels_call('DELETE', '/internal/telegram');
+    } catch (HttpError) {
+        // Still delete local secret even if channels container is offline.
+    }
+    delete_af_telegram_secret();
+    logline('agentfather telegram bot disconnected');
+    out(['configured' => false, 'account' => null, 'username' => null, 'running' => false]);
+}
+
+if ($route('POST', '/agentfather/channels/whatsapp/connect')) {
+    $b = body();
+    out(channels_call('POST', '/internal/whatsapp/connect', $b, 20));
+}
+
+if ($route('PUT', '/agentfather/channels/whatsapp/policy')) {
+    $b = body();
+    out(channels_call('PUT', '/internal/whatsapp/policy', $b, 10));
+}
+
+if ($route('DELETE', '/agentfather/channels/whatsapp')) {
+    out(channels_call('DELETE', '/internal/whatsapp', null, 15));
 }
 
 if ($route('DELETE', '/secrets/(sec_[a-f0-9]{32})')) {

@@ -8,7 +8,7 @@ isolated [OpenClaw](https://docs.openclaw.ai) container, reach it on Telegram, a
 Requirements: Docker (with Compose). Nothing else on the host.
 
 ```bash
-cp .env.example .env      # fill BROKER_TOKEN, SESSION_SECRET, POSTGRES_PASSWORD, OWNER_PASSWORD, and a provider key
+cp .env.example .env      # fill BROKER_TOKEN, CHANNELS_TOKEN, SESSION_SECRET, POSTGRES_PASSWORD, OWNER_PASSWORD, and a provider key
 docker compose up -d --build
 open http://localhost:3000   # sign in with OWNER_EMAIL / OWNER_PASSWORD from .env
 ```
@@ -61,6 +61,7 @@ and paste it in the token field of the AgentFather summary.
 6. **Delete** another agent → its container, network, volume and token are removed.
 7. **Log** on any row shows the agent's event log (real platform events).
 8. **Agent Father** tab (below **Model providers**) → configure a dedicated **Agent Father provider** key (Claude, Gemini, Groq, or OpenAI) in **Model providers**, then chat with the isolated **Hermes** orchestrator to inspect agents, create new ones, edit instructions/models/runtimes, attach curated or custom `SKILL.md` skills, toggle features (`memory`, `web_search`, `reasoning`, `auto_escalate`, `response_style`), or switch/redeploy/delete agents via reviewed Action Cards. You can also click **Edit** on any agent row for direct edits.
+9. **Agent Father Remote Channels (Telegram & WhatsApp)** → under **Agent Father channels** in **Model providers**, connect a dedicated **Telegram** bot token (from `@BotFather`) and/or link **WhatsApp** via QR code. Once connected, the **WhatsApp** and **Telegram** buttons in the **Agent Father** page header become active and launch straight into Telegram / WhatsApp so you can control Agent Father remotely (with interactive question buttons, Action Card approvals, and synced chat history).
 
 ## Architecture
 
@@ -85,8 +86,9 @@ Browser ──► web (nginx + TypeScript page) ──► api (PHP + MCP /intern
 | `web` | nginx serving the page + sign-in (TypeScript, compiled by `tsc` in the image); talks only to `/api` | no | no |
 | `api` | PHP 8.3: auth, AgentFather questionnaire, Agent Father MCP/proposals, config validation, enqueues jobs | no | no |
 | `worker` | PHP CLI loop: runs jobs (Postgres `FOR UPDATE SKIP LOCKED`), reconciles states, records events | no | no |
-| `db` | Postgres: `users`, `agents`, `agentfather_sessions`, `agentfather_chats`, `agentfather_proposals`, `jobs`, `events`, `login_attempts` | no | no |
+| `db` | Postgres: `users`, `agents`, `agentfather_sessions`, `agentfather_chats`, `agentfather_proposals`, `agentfather_channels`, `jobs`, `events`, `login_attempts` | no | no |
 | `broker` | PHP 8.3: validates the agent manifest, drives the Docker Engine API over the unix socket, secrets store, manages `af-agentfather` | **yes** | model keys + bot tokens |
+| `channels` | Node 22: Agent Father Telegram long-poller & Baileys WhatsApp Web gateway; forwards authorized turns to `api` | no | WhatsApp session + in-memory AF bot token |
 | `egress` | Forward proxy, default deny, provider API hosts and Telegram allowed | no | no |
 | `af-agentfather` | Hardened `nousresearch/hermes-agent:v0.23.0` (unmodified) with `api_server` enabled, talking to `api` over `/internal/mcp` | no | own provider key only |
 
