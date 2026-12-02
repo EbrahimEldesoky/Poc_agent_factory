@@ -11,6 +11,7 @@ if [ ! -f .env ]; then
   umask 077
   {
     echo "BROKER_TOKEN=$(openssl rand -hex 32)"
+    echo "CHANNELS_TOKEN=$(openssl rand -hex 32)"
     echo "SESSION_SECRET=$(openssl rand -hex 32)"
     echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
     echo "OWNER_EMAIL=${OWNER_EMAIL:-owner@agentfactory.test}"
@@ -22,6 +23,11 @@ if [ ! -f .env ]; then
     echo "GROQ_API_KEY="
   } > .env
   echo "Created .env with fresh secrets"
+fi
+
+if ! grep -q '^CHANNELS_TOKEN=.\+' .env; then
+  sed -i '/^CHANNELS_TOKEN=/d' .env
+  echo "CHANNELS_TOKEN=$(openssl rand -hex 32)" >> .env
 fi
 
 $COMPOSE up -d --build --remove-orphans

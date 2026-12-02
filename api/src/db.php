@@ -50,6 +50,22 @@ CREATE TABLE IF NOT EXISTS agentfather_chats (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE agentfather_chats ADD COLUMN IF NOT EXISTS pending_question jsonb;
+ALTER TABLE agentfather_chats ADD COLUMN IF NOT EXISTS channel text NOT NULL DEFAULT 'web';
+ALTER TABLE agentfather_chats ADD COLUMN IF NOT EXISTS external_chat_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS af_chats_external_unique
+  ON agentfather_chats (tenant_id, user_id, channel, external_chat_id)
+  WHERE external_chat_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS agentfather_channels (
+  tenant_id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  channel text NOT NULL CHECK (channel IN ('telegram','whatsapp')),
+  access_mode text NOT NULL DEFAULT 'pairing',
+  allowed_users jsonb NOT NULL DEFAULT '[]',
+  paired_users jsonb NOT NULL DEFAULT '[]',
+  pairing_token text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, user_id, channel)
+);
 CREATE TABLE IF NOT EXISTS agentfather_proposals (
   id uuid PRIMARY KEY,
   chat_id uuid NOT NULL,

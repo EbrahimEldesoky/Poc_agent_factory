@@ -148,7 +148,7 @@ function send_hermes_chat_turn(array $runtime, string $hermesSessionId, string $
 function af_chat_list(array $u): array
 {
     $rows = q(
-        'SELECT id, title, messages, created_at, updated_at FROM agentfather_chats WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 50',
+        'SELECT id, title, channel, messages, created_at, updated_at FROM agentfather_chats WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 50',
         $u['tenant_id'],
         $u['id']
     );
@@ -157,6 +157,7 @@ function af_chat_list(array $u): array
         return [
             'id' => $r['id'],
             'title' => $r['title'],
+            'channel' => $r['channel'] ?? 'web',
             'message_count' => is_array($msgs) ? count($msgs) : 0,
             'created_at' => (new DateTimeImmutable($r['created_at']))->format(DATE_ATOM),
             'updated_at' => (new DateTimeImmutable($r['updated_at']))->format(DATE_ATOM),
@@ -204,18 +205,20 @@ function af_chat_get_or_create(array $u): array
     return af_chat_create($u);
 }
 
-function af_chat_create(array $u): array
+function af_chat_create(array $u, string $channel = 'web', ?string $externalChatId = null, string $title = 'Agent Father'): array
 {
     $id = uuid4();
     $hermesSid = 'af_' . str_replace('-', '', $id);
     $greeting = "Hi, I'm Agent Father. Tell me what kind of agent you'd like to build or update, and I'll walk through the options with you.";
     $msgs = [['role' => 'assistant', 'content' => $greeting]];
     q(
-        'INSERT INTO agentfather_chats(id, tenant_id, user_id, title, hermes_session_id, messages) VALUES (?,?,?,?,?,?::jsonb)',
+        'INSERT INTO agentfather_chats(id, tenant_id, user_id, title, channel, external_chat_id, hermes_session_id, messages) VALUES (?,?,?,?,?,?,?,?::jsonb)',
         $id,
         $u['tenant_id'],
         $u['id'],
-        'Agent Father',
+        $title,
+        $channel,
+        $externalChatId,
         $hermesSid,
         json_encode($msgs, JSON_UNESCAPED_UNICODE)
     );
@@ -263,6 +266,7 @@ function af_chat_out(array $chat): array
     return [
         'id' => $chat['id'],
         'title' => $chat['title'],
+        'channel' => $chat['channel'] ?? 'web',
         'messages' => is_string($chat['messages']) ? json_decode($chat['messages'], true) : $chat['messages'],
         'pending_question' => is_array($pendingQ) ? $pendingQ : null,
         'proposals' => array_map('af_proposal_out', $proposals),

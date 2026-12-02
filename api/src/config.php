@@ -69,6 +69,20 @@ function validate_api_env(array $env, bool $requireSessionSecret = true): array
         $errors[] = 'BROKER_URL must be a valid http(s) URL';
     }
 
+    $channelsUrl = trim($get('CHANNELS_URL'));
+    $channelsTok = $get('CHANNELS_TOKEN');
+    if ($channelsUrl !== '' || $channelsTok !== '') {
+        if ($channelsUrl !== '') {
+            $chParts = parse_url($channelsUrl);
+            if (!is_array($chParts) || !in_array($chParts['scheme'] ?? '', ['http', 'https'], true) || empty($chParts['host'])) {
+                $errors[] = 'CHANNELS_URL must be a valid http(s) URL';
+            }
+        }
+        if (is_weak_secret($channelsTok, 16)) {
+            $errors[] = 'CHANNELS_TOKEN must be set to a non-default secret of at least 16 characters';
+        }
+    }
+
     return $errors;
 }
 
@@ -81,6 +95,8 @@ function current_api_env(): array
         'OWNER_PASSWORD' => getenv('OWNER_PASSWORD'),
         'DATABASE_URL' => getenv('DATABASE_URL'),
         'BROKER_URL' => getenv('BROKER_URL'),
+        'CHANNELS_URL' => getenv('CHANNELS_URL'),
+        'CHANNELS_TOKEN' => getenv('CHANNELS_TOKEN'),
     ];
 }
 
@@ -88,7 +104,7 @@ function assert_api_config(bool $requireSessionSecret = true): void
 {
     $errors = validate_api_env(current_api_env(), $requireSessionSecret);
     if ($errors !== []) {
-        fwrite(STDERR, "Configuration error:\n - " . implode("\n - ", $errors) . "\n");
+        file_put_contents('php://stderr', "Configuration error:\n - " . implode("\n - ", $errors) . "\n");
         exit(1);
     }
 }

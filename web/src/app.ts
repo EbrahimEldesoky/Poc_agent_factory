@@ -180,6 +180,7 @@ interface AfPendingQuestion {
 interface AfChatSummary {
   id: string;
   title: string;
+  channel?: 'web' | 'telegram' | 'whatsapp';
   message_count: number;
   created_at: string;
   updated_at: string;
@@ -188,12 +189,48 @@ interface AfChatSummary {
 interface AfChat {
   id: string;
   title: string;
+  channel?: 'web' | 'telegram' | 'whatsapp';
   messages: ChatMessage[];
   pending_question: AfPendingQuestion | null;
   proposals: AfProposal[];
   sessions?: AfChatSummary[];
   created_at: string;
   updated_at: string;
+}
+
+type AfTelegramAccessMode = 'pairing' | 'allowlist' | 'open';
+type AfWhatsappAccessMode = 'self_chat' | 'allowlist' | 'open';
+
+interface AfTelegramChannelStatus {
+  configured: boolean;
+  active: boolean;
+  running: boolean;
+  bot_username: string | null;
+  account: string | null;
+  deep_link: string | null;
+  access_mode: AfTelegramAccessMode;
+  allowed_users: string[];
+  paired_users: Array<{id: string; username?: string; name?: string; paired_at?: string}>;
+  last_error: string | null;
+}
+
+interface AfWhatsappChannelStatus {
+  status: string;
+  connected: boolean;
+  active: boolean;
+  qr: string | null;
+  phone: string | null;
+  name: string | null;
+  deep_link: string | null;
+  access_mode: AfWhatsappAccessMode;
+  allowed_users: string[];
+  error: string | null;
+}
+
+interface AfChannelsStatus {
+  gateway_reachable: boolean;
+  telegram: AfTelegramChannelStatus;
+  whatsapp: AfWhatsappChannelStatus;
 }
 
 const AF_CHAT_KEY = 'af_active_chat_id';
@@ -221,6 +258,16 @@ const ICON_GROQ = `<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" 
 const ICON_OPENAI = `<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#10A37F"/>
   <circle cx="20" cy="20" r="8" fill="none" stroke="#fff" stroke-width="2.8"/>
   <path d="M20 9 V31 M10.5 14.5 L29.5 25.5 M29.5 14.5 L10.5 25.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+const ICON_TELEGRAM = `<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#229ED9"/>
+  <path d="M29.5 11.5 L9.5 19.3 c-1.1.4-1.1 1.4-.1 1.8 l4.9 1.6 1.9 5.8 c.3.8.8.9 1.4.4 l2.8-2.6 5.2 3.8 c.9.6 1.6.3 1.9-.8 l3-16.2 c.3-1.2-.5-1.9-1.5-1.6Z" fill="#fff"/></svg>`;
+const ICON_WHATSAPP = `<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#25D366"/>
+  <path d="M20 9.5 A10.3 10.3 0 0 0 11 25.1 L9.7 30.3 L15 28.9 A10.3 10.3 0 1 0 20 9.5Z" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M16.4 15.8 c.3-.5.7-.5 1-.5 h.8 c.3 0 .6.2.7.5 l.9 2.1 c.1.3 0 .6-.2.8 l-.7.8 c.6 1.2 1.6 2.1 2.8 2.7 l.8-.7 c.2-.2.5-.3.8-.2 l2.1.9 c.3.1.5.4.5.7 v.8 c0 .3 0 .7-.5 1 -.7.4-1.8.6-3.3 0 -2.1-.8-4.7-3.4-5.5-5.5 -.6-1.5-.4-2.6 0-3.4Z" fill="#fff"/></svg>`;
+const ICON_TELEGRAM_SM = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#229ED9"/>
+  <path d="M17.4 7.3 L5.8 11.8 c-.6.2-.6.8 0 1 l2.9.9 1.1 3.4 c.2.5.5.5.8.2 l1.6-1.5 3 2.2 c.5.3.9.2 1.1-.5 l1.8-9.3 c.2-.7-.3-1.1-.7-.9Z" fill="#fff"/></svg>`;
+const ICON_WHATSAPP_SM = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#25D366"/>
+  <path d="M12 6.2 A5.7 5.7 0 0 0 7 14.8 L6.3 17.7 L9.3 16.9 A5.7 5.7 0 1 0 12 6.2Z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M10 9.7 c.2-.3.4-.3.6-.3 h.4 c.2 0 .3.1.4.3 l.5 1.2 c.1.2 0 .3-.1.4 l-.4.4 c.3.7.9 1.2 1.6 1.5 l.4-.4 c.1-.1.3-.2.4-.1 l1.2.5 c.2.1.3.2.3.4 v.4 c0 .2 0 .4-.3.6 -.4.2-1 .3-1.9 0 -1.2-.5-2.6-1.9-3.1-3.1 -.3-.9-.2-1.5 0-1.8Z" fill="#fff"/></svg>`;
 
 const PROVIDERS: Record<ProviderId, {name: string; by: string; icon: string; models: string; placeholder: string; help: string}> = {
   anthropic: {
@@ -283,6 +330,26 @@ const afProvState: {selectedProvider: AfProviderId; selectedModel: string; busy:
 };
 
 let afRuntime: AfRuntimeStatus | null = null;
+let afChannels: AfChannelsStatus | null = null;
+const afChanState: {
+  tgBusy: boolean;
+  tgError: string | null;
+  tgMode: AfTelegramAccessMode;
+  waBusy: boolean;
+  waError: string | null;
+  waMode: AfWhatsappAccessMode;
+  waPollTimer: number | null;
+  lastWaRenderKey: string;
+} = {
+  tgBusy: false,
+  tgError: null,
+  tgMode: 'pairing',
+  waBusy: false,
+  waError: null,
+  waMode: 'self_chat',
+  waPollTimer: null,
+  lastWaRenderKey: '',
+};
 let afChat: AfChat | null = null;
 let afBusy = false;
 let afChatError: string | null = null;
@@ -291,12 +358,14 @@ let afQStep = 0;
 let afQPicked = new Map<number, Set<string>>();
 const afApplyingProposal = new Set<string>();
 let catalogCache: CatalogResponse | null = null;
+let currentView: ViewName = 'agents';
 
 /** The account's company profile (every agent of the account is told about it). */
 let company: Company | null = null;
 
 /** Tabs: Agents, Company, Model providers, and Agent Father. */
 function showView(view: ViewName): void {
+  currentView = view;
   $('#view-agents').hidden = view !== 'agents';
   $('#view-company').hidden = view !== 'company';
   $('#nav-company').classList.toggle('active', view === 'company');
@@ -306,6 +375,8 @@ function showView(view: ViewName): void {
   $('#nav-providers').classList.toggle('active', view === 'providers');
   $('#nav-agentfather').classList.toggle('active', view === 'agentfather');
   if (view !== 'agents' && side) closeSide();
+  if (view !== 'providers') stopWaPoll();
+  else syncWaPoll();
   const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : '';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
@@ -322,6 +393,41 @@ async function loadAfProvider(): Promise<AfProviderStatus> {
     afProvState.selectedModel = afProvider.model ?? AF_PROVIDER_META[afProvider.provider].models[0];
   }
   return afProvider;
+}
+
+async function loadAfChannels(): Promise<AfChannelsStatus> {
+  afChannels = await api<AfChannelsStatus>('/agent-father/channels');
+  afChanState.tgMode = afChannels.telegram.access_mode;
+  afChanState.waMode = afChannels.whatsapp.access_mode;
+  renderAfChannelButtons();
+  return afChannels;
+}
+
+function renderAfChannelButtons(): void {
+  const waBtn = $<HTMLButtonElement>('#af-btn-whatsapp');
+  const tgBtn = $<HTMLButtonElement>('#af-btn-telegram');
+  const waWrap = $('#af-wa-wrap');
+  const tgWrap = $('#af-tg-wrap');
+  const waIco = $('#af-btn-wa-ico');
+  const tgIco = $('#af-btn-tg-ico');
+  if (!waIco.innerHTML) waIco.innerHTML = ICON_WHATSAPP_SM;
+  if (!tgIco.innerHTML) tgIco.innerHTML = ICON_TELEGRAM_SM;
+
+  const wa = afChannels?.whatsapp;
+  const waActive = Boolean(wa?.active && wa?.deep_link);
+  waBtn.disabled = !waActive;
+  waBtn.classList.toggle('is-active', waActive);
+  waWrap.title = waActive && wa?.phone
+    ? `Open Agent Father on WhatsApp (+${wa.phone})`
+    : 'Scan WhatsApp QR in Model providers to activate';
+
+  const tg = afChannels?.telegram;
+  const tgActive = Boolean(tg?.active && tg?.deep_link);
+  tgBtn.disabled = !tgActive;
+  tgBtn.classList.toggle('is-active', tgActive);
+  tgWrap.title = tgActive && tg?.bot_username
+    ? `Open Agent Father on Telegram (@${tg.bot_username})`
+    : 'Add Telegram bot token in Model providers to activate';
 }
 
 function providerBadge(p: {configured: boolean; kind: string | null; source: string | null}): string {
@@ -404,15 +510,202 @@ function renderProviders(): void {
   $('#prov-grid').innerHTML = cards;
   $('#prov-create').hidden = !providers.some((p) => p.configured);
   renderAfProvider();
+  renderAfChannelCards();
+}
+
+function stopWaPoll(): void {
+  if (afChanState.waPollTimer !== null) {
+    clearInterval(afChanState.waPollTimer);
+    afChanState.waPollTimer = null;
+  }
+}
+
+function syncWaPoll(): void {
+  const st = afChannels?.whatsapp.status;
+  const shouldPoll = currentView === 'providers' && (st === 'pairing' || st === 'connecting');
+  if (!shouldPoll) {
+    stopWaPoll();
+    return;
+  }
+  if (afChanState.waPollTimer !== null) return;
+  afChanState.waPollTimer = window.setInterval(() => {
+    void pollWhatsappStatus();
+  }, 2000);
+}
+
+async function pollWhatsappStatus(): Promise<void> {
+  if (currentView !== 'providers') {
+    stopWaPoll();
+    return;
+  }
+  const wasConnected = Boolean(afChannels?.whatsapp.connected);
+  try {
+    await loadAfChannels();
+  } catch {
+    return;
+  }
+  renderAfWhatsappCard();
+  syncWaPoll();
+  if (!wasConnected && afChannels?.whatsapp.connected) {
+    provState.notice = 'WhatsApp connected! The WhatsApp button on the Agent Father page is now active.';
+    $('#prov-notice').textContent = provState.notice;
+    $('#prov-notice').hidden = false;
+  }
+}
+
+function renderAfTelegramCard(): void {
+  const slot = $('#af-tg-slot');
+  const tg = afChannels?.telegram;
+  const gwOk = afChannels?.gateway_reachable ?? true;
+  const busy = afChanState.tgBusy;
+  const mode = afChanState.tgMode;
+  const badge = !tg?.configured
+    ? '<span class="badge inactive">Not connected</span>'
+    : tg.active
+      ? `<span class="badge active">Active · @${esc(tg.bot_username ?? '')}</span>`
+      : !gwOk
+        ? '<span class="badge unhealthy">Gateway offline</span>'
+        : '<span class="badge starting">Connecting…</span>';
+  const info = tg?.configured && tg.bot_username
+    ? `Bot: <b>@${esc(tg.bot_username)}</b>${tg.deep_link ? ` · <a href="${esc(tg.deep_link)}" target="_blank" rel="noopener">Open in Telegram ↗</a>` : ''}`
+    : 'Control Agent Father from your own Telegram bot';
+  const pairedHtml = tg?.paired_users?.length
+    ? `<div class="af-paired-list"><span class="muted small">Paired:</span>${tg.paired_users.map((pu) =>
+        `<span class="af-paired-pill">${esc(pu.username ? `@${pu.username}` : pu.name || pu.id)}<button type="button" title="Revoke access" data-tg-revoke="${esc(pu.id)}">✕</button></span>`
+      ).join('')}</div>`
+    : '';
+  const allowValue = (tg?.allowed_users ?? []).join(', ');
+  const errMsg = afChanState.tgError || tg?.last_error;
+
+  slot.innerHTML = `<div class="prov-card ${tg?.active ? 'on' : ''}">
+    <div class="prov-head">
+      <span class="prov-icon">${ICON_TELEGRAM}</span>
+      <div class="prov-title"><b>Telegram</b><span class="muted">Agent Father bot</span></div>
+      ${badge}
+    </div>
+    <div class="prov-models">${info}</div>
+    <form class="prov-form" id="af-tg-form">
+      <input id="af-tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA…" ${busy ? 'disabled' : ''}>
+      <button class="btn primary small" type="submit" ${busy ? 'disabled' : ''}>${busy ? 'Checking…' : tg?.configured ? 'Replace' : 'Add'}</button>
+    </form>
+    <p class="muted small">Create a dedicated bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> (<code>/newbot</code>) for Agent Father.</p>
+    <div class="af-chan-access">
+      <label>Who can control Agent Father
+        <select id="af-tg-mode" ${busy ? 'disabled' : ''}>
+          <option value="pairing" ${mode === 'pairing' ? 'selected' : ''}>Paired via dashboard button &amp; allowlist (recommended)</option>
+          <option value="allowlist" ${mode === 'allowlist' ? 'selected' : ''}>Allowed Telegram IDs only</option>
+          <option value="open" ${mode === 'open' ? 'selected' : ''}>Open (anyone with bot link)</option>
+        </select>
+      </label>
+      <div class="af-chan-row" ${mode === 'open' ? 'hidden' : ''}>
+        <input id="af-tg-allowed" type="text" value="${esc(allowValue)}" placeholder="Allowed numeric IDs (optional, e.g. 123456789)" ${busy ? 'disabled' : ''}>
+        ${tg?.configured ? `<button class="btn small" id="af-tg-save-access" type="button" ${busy ? 'disabled' : ''}>Save</button>` : ''}
+      </div>
+      ${pairedHtml}
+    </div>
+    ${errMsg ? `<p class="error">${esc(errMsg)}</p>` : ''}
+    ${tg?.configured ? `<div class="af-chan-row">
+      <button class="btn small danger-outline" id="af-tg-remove" type="button" ${busy ? 'disabled' : ''}>Remove</button>
+      ${mode === 'pairing' ? `<button class="btn small" id="af-tg-rotate" type="button" ${busy ? 'disabled' : ''}>Rotate link</button>` : ''}
+    </div>` : ''}
+  </div>`;
+}
+
+function renderAfWhatsappCard(force = false): void {
+  const slot = $('#af-wa-slot');
+  const wa = afChannels?.whatsapp;
+  const gwOk = afChannels?.gateway_reachable ?? true;
+  const busy = afChanState.waBusy;
+  const mode = afChanState.waMode;
+  const status = wa?.status ?? 'disconnected';
+  const renderKey = JSON.stringify([
+    gwOk, status, wa?.connected, wa?.qr, wa?.phone, wa?.name,
+    wa?.error, afChanState.waError, mode, wa?.allowed_users, busy,
+  ]);
+  if (!force && renderKey === afChanState.lastWaRenderKey && slot.innerHTML !== '') {
+    return;
+  }
+  afChanState.lastWaRenderKey = renderKey;
+
+  const badge = !gwOk
+    ? '<span class="badge unhealthy">Gateway offline</span>'
+    : status === 'connected'
+      ? `<span class="badge active">Active · +${esc(wa?.phone ?? '')}</span>`
+      : status === 'pairing' || status === 'connecting'
+        ? '<span class="badge starting">Waiting for QR scan</span>'
+        : status === 'expired' || status === 'error'
+          ? '<span class="badge failed">Disconnected</span>'
+          : '<span class="badge inactive">Not connected</span>';
+
+  const info = status === 'connected' && wa?.phone
+    ? `Linked: <b>+${esc(wa.phone)}</b>${wa.name ? ` (${esc(wa.name)})` : ''}`
+    : status === 'pairing'
+      ? 'Scan the QR code below with WhatsApp on your phone'
+      : status === 'connecting'
+        ? 'Connecting to WhatsApp Web gateway…'
+        : 'Link WhatsApp Web via QR code to control Agent Father';
+
+  let qrHtml = '';
+  if (status === 'pairing' && wa?.qr) {
+    qrHtml = `<div class="af-wa-qr">${qrSvg(wa.qr, 'L')}
+      <p class="small">Open WhatsApp → <b>Linked Devices</b> → <b>Link a Device</b> and scan.</p>
+    </div>`;
+  } else if (status === 'pairing' || status === 'connecting') {
+    qrHtml = '<p class="muted small">Generating WhatsApp QR code…</p>';
+  }
+
+  const allowValue = (wa?.allowed_users ?? []).join(', ');
+  const errMsg = afChanState.waError || wa?.error;
+
+  slot.innerHTML = `<div class="prov-card ${wa?.active ? 'on' : ''}">
+    <div class="prov-head">
+      <span class="prov-icon">${ICON_WHATSAPP}</span>
+      <div class="prov-title"><b>WhatsApp</b><span class="muted">Agent Father gateway</span></div>
+      ${badge}
+    </div>
+    <div class="prov-models">${info}</div>
+    ${qrHtml}
+    <div class="af-chan-access">
+      <label>Who can control Agent Father
+        <select id="af-wa-mode" ${busy ? 'disabled' : ''}>
+          <option value="self_chat" ${mode === 'self_chat' ? 'selected' : ''}>Self-chat only (your linked phone — recommended)</option>
+          <option value="allowlist" ${mode === 'allowlist' ? 'selected' : ''}>Allowed phone numbers only</option>
+          <option value="open" ${mode === 'open' ? 'selected' : ''}>Open (any direct message)</option>
+        </select>
+      </label>
+      <div class="af-chan-row" ${mode === 'allowlist' ? '' : 'hidden'}>
+        <input id="af-wa-allowed" type="text" value="${esc(allowValue)}" placeholder="Numbers with country code (e.g. 201012345678)" ${busy ? 'disabled' : ''}>
+      </div>
+      ${wa?.connected ? `<div class="af-chan-row"><button class="btn small" id="af-wa-save-access" type="button" ${busy ? 'disabled' : ''}>Save access</button></div>` : ''}
+    </div>
+    ${errMsg ? `<p class="error">${esc(errMsg)}</p>` : ''}
+    <div class="af-chan-row">
+      ${status === 'connected' && wa?.deep_link
+        ? `<a class="btn primary small" href="${esc(wa.deep_link)}" target="_blank" rel="noopener">Open in WhatsApp</a>
+           <button class="btn small danger-outline" id="af-wa-disconnect" type="button" ${busy ? 'disabled' : ''}>Disconnect</button>`
+        : status === 'pairing' || status === 'connecting'
+          ? `<button class="btn small" id="af-wa-connect" type="button" ${busy ? 'disabled' : ''}>${busy ? 'Starting…' : 'New QR'}</button>
+             <button class="btn small danger-outline" id="af-wa-disconnect" type="button" ${busy ? 'disabled' : ''}>Cancel</button>`
+          : `<button class="btn primary small" id="af-wa-connect" type="button" ${busy ? 'disabled' : ''}>${busy ? 'Starting…' : 'Connect WhatsApp (QR)'}</button>`}
+    </div>
+  </div>`;
+}
+
+function renderAfChannelCards(): void {
+  renderAfTelegramCard();
+  renderAfWhatsappCard(true);
+  syncWaPoll();
 }
 
 async function openProviders(notice: string | null = null): Promise<void> {
   provState.notice = notice;
   provState.error = null;
   afProvState.error = null;
+  afChanState.tgError = null;
+  afChanState.waError = null;
   showView('providers');
   try {
-    await Promise.all([loadProviders(), loadAfProvider()]);
+    await Promise.all([loadProviders(), loadAfProvider(), loadAfChannels().catch(() => null)]);
   } catch (e) {
     $('#prov-grid').innerHTML = `<p class="error">${esc((e as Error).message)}</p>`;
     return;
@@ -483,6 +776,147 @@ async function disconnectAfProvider(): Promise<void> {
   renderProviders();
 }
 
+function parseCsvField(selector: string, allowSpacesInsideItem = false): string[] {
+  const raw = document.querySelector<HTMLInputElement>(selector)?.value ?? '';
+  const re = allowSpacesInsideItem ? /[\r\n,;]+/ : /[\s,;]+/;
+  return raw.split(re).map((s) => s.trim()).filter(Boolean);
+}
+
+async function saveAfTelegram(token?: string): Promise<void> {
+  const mode = (document.querySelector<HTMLSelectElement>('#af-tg-mode')?.value as AfTelegramAccessMode) || afChanState.tgMode;
+  const allowed_users = parseCsvField('#af-tg-allowed');
+  afChanState.tgMode = mode;
+  afChanState.tgBusy = true;
+  afChanState.tgError = null;
+  renderAfTelegramCard();
+  try {
+    const body: Record<string, unknown> = {access_mode: mode, allowed_users};
+    if (token) body.key = token;
+    afChannels = await api<AfChannelsStatus>('/agent-father/channels/telegram', {method: 'PUT', body});
+    renderAfChannelButtons();
+    provState.notice = token
+      ? `Telegram (${afChannels.telegram.account ?? 'bot'}) connected! The Telegram button on the Agent Father page is now active.`
+      : 'Telegram access settings updated.';
+    $('#prov-notice').textContent = provState.notice;
+    $('#prov-notice').hidden = false;
+  } catch (err) {
+    afChanState.tgError = (err as Error).message;
+  }
+  afChanState.tgBusy = false;
+  renderAfTelegramCard();
+}
+
+async function rotateAfTelegramLink(): Promise<void> {
+  afChanState.tgBusy = true;
+  afChanState.tgError = null;
+  renderAfTelegramCard();
+  try {
+    afChannels = await api<AfChannelsStatus>('/agent-father/channels/telegram/rotate-link', {method: 'POST'});
+    renderAfChannelButtons();
+    provState.notice = 'Generated a fresh Telegram pairing link.';
+    $('#prov-notice').textContent = provState.notice;
+    $('#prov-notice').hidden = false;
+  } catch (err) {
+    afChanState.tgError = (err as Error).message;
+  }
+  afChanState.tgBusy = false;
+  renderAfTelegramCard();
+}
+
+async function revokeAfTelegramUser(id: string): Promise<void> {
+  afChanState.tgBusy = true;
+  afChanState.tgError = null;
+  renderAfTelegramCard();
+  try {
+    afChannels = await api<AfChannelsStatus>(`/agent-father/channels/telegram/paired/${encodeURIComponent(id)}`, {method: 'DELETE'});
+    renderAfChannelButtons();
+  } catch (err) {
+    afChanState.tgError = (err as Error).message;
+  }
+  afChanState.tgBusy = false;
+  renderAfTelegramCard();
+}
+
+async function disconnectAfTelegram(): Promise<void> {
+  if (!confirm('Disconnect Agent Father Telegram bot? The Telegram button will become inactive until reconnected.')) return;
+  afChanState.tgBusy = true;
+  afChanState.tgError = null;
+  renderAfTelegramCard();
+  try {
+    afChannels = await api<AfChannelsStatus>('/agent-father/channels/telegram', {method: 'DELETE'});
+    renderAfChannelButtons();
+    provState.notice = 'Agent Father Telegram bot disconnected.';
+    $('#prov-notice').textContent = provState.notice;
+    $('#prov-notice').hidden = false;
+  } catch (err) {
+    afChanState.tgError = (err as Error).message;
+  }
+  afChanState.tgBusy = false;
+  renderAfTelegramCard();
+}
+
+async function connectAfWhatsapp(): Promise<void> {
+  const mode = (document.querySelector<HTMLSelectElement>('#af-wa-mode')?.value as AfWhatsappAccessMode) || afChanState.waMode;
+  const allowed_users = parseCsvField('#af-wa-allowed', true);
+  afChanState.waMode = mode;
+  afChanState.waBusy = true;
+  afChanState.waError = null;
+  renderAfWhatsappCard(true);
+  try {
+    afChannels = await api<AfChannelsStatus>('/agent-father/channels/whatsapp/connect', {
+      method: 'POST',
+      body: {reset: true, access_mode: mode, allowed_users},
+    });
+    renderAfChannelButtons();
+  } catch (err) {
+    afChanState.waError = (err as Error).message;
+  }
+  afChanState.waBusy = false;
+  renderAfWhatsappCard(true);
+  syncWaPoll();
+}
+
+async function saveAfWhatsappAccess(): Promise<void> {
+  const mode = (document.querySelector<HTMLSelectElement>('#af-wa-mode')?.value as AfWhatsappAccessMode) || afChanState.waMode;
+  const allowed_users = parseCsvField('#af-wa-allowed', true);
+  afChanState.waMode = mode;
+  afChanState.waBusy = true;
+  afChanState.waError = null;
+  renderAfWhatsappCard(true);
+  try {
+    afChannels = await api<AfChannelsStatus>('/agent-father/channels/whatsapp', {
+      method: 'PUT',
+      body: {access_mode: mode, allowed_users},
+    });
+    provState.notice = 'WhatsApp access settings updated.';
+    $('#prov-notice').textContent = provState.notice;
+    $('#prov-notice').hidden = false;
+  } catch (err) {
+    afChanState.waError = (err as Error).message;
+  }
+  afChanState.waBusy = false;
+  renderAfWhatsappCard(true);
+}
+
+async function disconnectAfWhatsapp(): Promise<void> {
+  if (afChannels?.whatsapp.connected && !confirm('Disconnect WhatsApp from Agent Father? The WhatsApp button will become inactive until re-linked.')) return;
+  afChanState.waBusy = true;
+  afChanState.waError = null;
+  renderAfWhatsappCard(true);
+  try {
+    afChannels = await api<AfChannelsStatus>('/agent-father/channels/whatsapp', {method: 'DELETE'});
+    renderAfChannelButtons();
+    provState.notice = 'Agent Father WhatsApp disconnected.';
+    $('#prov-notice').textContent = provState.notice;
+    $('#prov-notice').hidden = false;
+  } catch (err) {
+    afChanState.waError = (err as Error).message;
+  }
+  afChanState.waBusy = false;
+  renderAfWhatsappCard(true);
+  syncWaPoll();
+}
+
 // qrcode-generator@1.4.4 (loaded from /qrcode.js, bundled at build time).
 declare function qrcode(typeNumber: number, errorCorrectionLevel: 'L' | 'M' | 'Q' | 'H'): {
   addData(data: string): void;
@@ -490,8 +924,8 @@ declare function qrcode(typeNumber: number, errorCorrectionLevel: 'L' | 'M' | 'Q
   createSvgTag(cellSize?: number, margin?: number): string;
 };
 
-function qrSvg(url: string): string {
-  const qr = qrcode(0, 'M');
+function qrSvg(url: string, ecl: 'L' | 'M' = 'M'): string {
+  const qr = qrcode(0, ecl);
   qr.addData(url);
   qr.make();
   return qr.createSvgTag(6, 2);
@@ -1025,7 +1459,10 @@ function renderAfSessions(): void {
     ? [{id: afChat.id, title: afChat.title, message_count: afChat.messages.length, created_at: afChat.created_at, updated_at: afChat.updated_at}]
     : []);
   sel.innerHTML = sessions.length
-    ? sessions.map((s) => `<option value="${esc(s.id)}" ${s.id === afChat?.id ? 'selected' : ''}>${esc(s.title)} (${s.message_count})</option>`).join('')
+    ? sessions.map((s) => {
+        const tag = s.channel === 'telegram' ? '[Telegram] ' : s.channel === 'whatsapp' ? '[WhatsApp] ' : '';
+        return `<option value="${esc(s.id)}" ${s.id === afChat?.id ? 'selected' : ''}>${esc(tag + s.title)} (${s.message_count})</option>`;
+      }).join('')
     : '<option value="">No saved chats</option>';
   sel.disabled = afBusy || !sessions.length;
   delBtn.hidden = sessions.length <= 1;
@@ -1062,9 +1499,14 @@ function renderAfChat(): void {
 async function openAgentFather(): Promise<void> {
   showView('agentfather');
   afChatError = null;
+  renderAfChannelButtons();
   renderAfChat();
   if (afBusy && afChat) {
-    afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
+    const [rt] = await Promise.all([
+      api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime),
+      loadAfChannels().catch(() => afChannels),
+    ]);
+    afRuntime = rt;
     renderAfRuntime();
     return;
   }
@@ -1083,6 +1525,7 @@ async function openAgentFather(): Promise<void> {
     const [rt, chat] = await Promise.all([
       api<AfRuntimeStatus>('/agent-father/runtime'),
       fetchChat(),
+      loadAfChannels().catch(() => null),
     ]);
     afRuntime = rt;
     setAfChat(chat);
@@ -1090,6 +1533,7 @@ async function openAgentFather(): Promise<void> {
     afChatError = (e as Error).message;
   }
   renderAfRuntime();
+  renderAfChannelButtons();
   renderAfChat();
 }
 
@@ -1496,6 +1940,57 @@ $('#af-prov-box').addEventListener('click', (e) => {
   }
 });
 
+$('#af-tg-slot').addEventListener('submit', (e) => {
+  if ((e.target as HTMLElement).id !== 'af-tg-form') return;
+  e.preventDefault();
+  const input = $<HTMLInputElement>('#af-tg-token');
+  const token = input.value.trim();
+  input.value = '';
+  if (token) void saveAfTelegram(token);
+});
+$('#af-tg-slot').addEventListener('change', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'af-tg-mode') {
+    afChanState.tgMode = (el as HTMLSelectElement).value as AfTelegramAccessMode;
+    renderAfTelegramCard();
+  }
+});
+$('#af-tg-slot').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'af-tg-save-access') void saveAfTelegram();
+  else if (el.id === 'af-tg-remove') void disconnectAfTelegram();
+  else if (el.id === 'af-tg-rotate') void rotateAfTelegramLink();
+  const revokeId = el.closest<HTMLElement>('[data-tg-revoke]')?.dataset.tgRevoke;
+  if (revokeId) void revokeAfTelegramUser(revokeId);
+});
+
+$('#af-wa-slot').addEventListener('change', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'af-wa-mode') {
+    afChanState.waMode = (el as HTMLSelectElement).value as AfWhatsappAccessMode;
+    renderAfWhatsappCard(true);
+  }
+});
+$('#af-wa-slot').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'af-wa-connect') void connectAfWhatsapp();
+  else if (el.id === 'af-wa-save-access') void saveAfWhatsappAccess();
+  else if (el.id === 'af-wa-disconnect') void disconnectAfWhatsapp();
+});
+
+$('#af-btn-whatsapp').addEventListener('click', () => {
+  const wa = afChannels?.whatsapp;
+  if (wa?.active && wa.deep_link) {
+    window.open(wa.deep_link, '_blank', 'noopener,noreferrer');
+  }
+});
+$('#af-btn-telegram').addEventListener('click', () => {
+  const tg = afChannels?.telegram;
+  if (tg?.active && tg.deep_link) {
+    window.open(tg.deep_link, '_blank', 'noopener,noreferrer');
+  }
+});
+
 $('#af-new-chat').addEventListener('click', () => void startNewAfChat());
 $('#af-del-chat').addEventListener('click', () => void deleteAfChat());
 $('#af-session-select').addEventListener('change', (e) => {
@@ -1708,10 +2203,15 @@ $('#rows').addEventListener('click', async (e) => {
 });
 
 void (async () => {
-  const me = await api<{email: string; csrf_token?: string; company?: Company | null}>('/me');
+  const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean}>('/me');
+  // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
+  const channelsOn = me.af_channels !== false;
+  $('#af-chan-section').hidden = !channelsOn;
+  $('#af-chan-launchers').hidden = !channelsOn;
   csrfToken = me.csrf_token ?? '';
   company = me.company ?? null;
   $('#me').textContent = company ? `${me.email} · ${company.name}` : me.email;
+  renderAfChannelButtons();
   await refresh();
   // First visit of an account without a company profile: describe the company before anything else.
   if (!company) {
@@ -1720,7 +2220,7 @@ void (async () => {
   }
   if (location.hash === '#company') openCompany();
   try {
-    const [list] = await Promise.all([loadProviders(), loadAfProvider()]);
+    const [list] = await Promise.all([loadProviders(), loadAfProvider(), loadAfChannels().catch(() => null)]);
     if (!list.some((p) => p.configured)) {
       void openProviders('Welcome! Start by choosing the AI providers your agents can use: Claude, Gemini or Groq.');
     } else if (location.hash === '#providers') {
@@ -1731,5 +2231,12 @@ void (async () => {
   } catch (e) {
     console.error(e);
   }
-  setInterval(() => void refresh(), 2000);
+  let tick = 0;
+  setInterval(() => {
+    void refresh();
+    tick++;
+    if (currentView === 'agentfather' && tick % 3 === 0) {
+      void loadAfChannels().catch(() => undefined);
+    }
+  }, 2000);
 })();

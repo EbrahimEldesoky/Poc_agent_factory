@@ -56,6 +56,10 @@ function broker_redact(string $text): string
     if (is_string($bt) && strlen($bt) >= 8) {
         $text = str_replace($bt, '[redacted]', $text);
     }
+    $ct = getenv('CHANNELS_TOKEN');
+    if (is_string($ct) && strlen($ct) >= 8) {
+        $text = str_replace($ct, '[redacted]', $text);
+    }
     return $text;
 }
 
@@ -72,14 +76,25 @@ function validate_broker_env(array $env): array
     if ($tok === '' || strlen($tok) < 16 || in_array(strtolower($tok), BROKER_WEAK_TOKENS, true)) {
         $errors[] = 'BROKER_TOKEN must be set to a non-default secret of at least 16 characters';
     }
+    $channelsUrl = is_string($env['CHANNELS_URL'] ?? null) ? trim($env['CHANNELS_URL']) : '';
+    $channelsTok = is_string($env['CHANNELS_TOKEN'] ?? null) ? trim($env['CHANNELS_TOKEN']) : '';
+    if ($channelsUrl !== '' || $channelsTok !== '') {
+        if ($channelsTok === '' || strlen($channelsTok) < 16 || in_array(strtolower($channelsTok), BROKER_WEAK_TOKENS, true)) {
+            $errors[] = 'CHANNELS_TOKEN must be set to a non-default secret of at least 16 characters';
+        }
+    }
     return $errors;
 }
 
 function assert_broker_config(): void
 {
-    $errors = validate_broker_env(['BROKER_TOKEN' => getenv('BROKER_TOKEN')]);
+    $errors = validate_broker_env([
+        'BROKER_TOKEN' => getenv('BROKER_TOKEN'),
+        'CHANNELS_URL' => getenv('CHANNELS_URL'),
+        'CHANNELS_TOKEN' => getenv('CHANNELS_TOKEN'),
+    ]);
     if ($errors !== []) {
-        fwrite(STDERR, "Broker configuration error:\n - " . implode("\n - ", $errors) . "\n");
+        file_put_contents('php://stderr', "Broker configuration error:\n - " . implode("\n - ", $errors) . "\n");
         exit(1);
     }
 }
@@ -374,7 +389,22 @@ function read_secret(string $ref, string $secretsDir = SECRETS_DIR): string
     return $data['value'];
 }
 
-function secret_digest_exists(string $digest, string $secretsDir): bool
+function af_telegram_file(string $secretsDir = SECRETS_DIR): string
+{
+    return "$secretsDir/agentfather_telegram.json";
+}
+
+function af_telegram_digest_matches(string $digest, string $secretsDir = SECRETS_DIR): bool
+{
+    $raw = @file_get_contents(af_telegram_file($secretsDir));
+    if ($raw === false) {
+        return false;
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) && ($decoded['sha256'] ?? '') === $digest;
+}
+
+function secret_digest_exists(string $digest, string $secretsDir, bool $includeAfTelegram = true): bool
 {
     $files = glob("$secretsDir/sec_*") ?: [];
     foreach ($files as $f) {
@@ -390,17 +420,26 @@ function secret_digest_exists(string $digest, string $secretsDir): bool
             return true;
         }
     }
-    return false;
+    return $includeAfTelegram && af_telegram_digest_matches($digest, $secretsDir);
 }
 
 /**
- * Verifies a Telegram bot token and stores it atomically under an exclusive file lock.
+ * Shared locked verification + atomic write for Telegram bot tokens (both agent and Agent Father bots).
  *
  * @param callable(string): array{ok: bool, username: string} $verifyTelegram
- * @return array{secret_ref: string, account: string}
+ * @param callable(): string $targetPathFn
+ * @param callable(string, string): array<string, mixed> $buildPayload
+ * @return array{account: string, username: string}
  */
-function store_telegram_secret(string $rawToken, callable $verifyTelegram, string $secretsDir = SECRETS_DIR): array
-{
+function store_verified_telegram_secret(
+    string $rawToken,
+    callable $verifyTelegram,
+    string $secretsDir,
+    bool $includeAfTelegram,
+    string $conflictMsg,
+    callable $targetPathFn,
+    callable $buildPayload
+): array {
     $token = trim($rawToken);
     if (!preg_match(TELEGRAM_TOKEN_RE, $token)) {
         fail(422, 'This does not look like a Telegram bot token.');
@@ -411,8 +450,7 @@ function store_telegram_secret(string $rawToken, callable $verifyTelegram, strin
         throw new RuntimeException('Secrets directory unavailable');
     }
 
-    $lockPath = "$secretsDir/.secrets.lock";
-    $lockHandle = @fopen($lockPath, 'c+');
+    $lockHandle = @fopen("$secretsDir/.secrets.lock", 'c+');
     if ($lockHandle === false) {
         throw new RuntimeException('Could not open secrets lock');
     }
@@ -420,8 +458,8 @@ function store_telegram_secret(string $rawToken, callable $verifyTelegram, strin
         if (!flock($lockHandle, LOCK_SH)) {
             throw new RuntimeException('Could not lock secrets store');
         }
-        if (secret_digest_exists($digest, $secretsDir)) {
-            fail(409, 'This Telegram bot is already used by another agent.');
+        if (secret_digest_exists($digest, $secretsDir, $includeAfTelegram)) {
+            fail(409, $conflictMsg);
         }
         flock($lockHandle, LOCK_UN);
 
@@ -434,26 +472,47 @@ function store_telegram_secret(string $rawToken, callable $verifyTelegram, strin
         if (!flock($lockHandle, LOCK_EX)) {
             throw new RuntimeException('Could not lock secrets store');
         }
-        if (secret_digest_exists($digest, $secretsDir)) {
-            fail(409, 'This Telegram bot is already used by another agent.');
+        if (secret_digest_exists($digest, $secretsDir, $includeAfTelegram)) {
+            fail(409, $conflictMsg);
         }
 
-        $ref = 'sec_' . bin2hex(random_bytes(16));
-        $tmp = "$secretsDir/.$ref.tmp." . bin2hex(random_bytes(4));
-        $payload = json_encode(['kind' => 'telegram', 'value' => $token, 'sha256' => $digest]);
+        $targetPath = $targetPathFn();
+        $tmp = "$secretsDir/.tmp." . bin2hex(random_bytes(8));
+        $payload = json_encode($buildPayload($token, $digest, $username));
         if ($payload === false || file_put_contents($tmp, $payload) === false) {
             @unlink($tmp);
             throw new RuntimeException('Failed to write secret file');
         }
-        if (!chmod($tmp, 0600) || !rename($tmp, "$secretsDir/$ref")) {
+        if (!chmod($tmp, 0600) || !rename($tmp, $targetPath)) {
             @unlink($tmp);
             throw new RuntimeException('Failed to finalize secret file');
         }
-        return ['secret_ref' => $ref, 'account' => "@$username"];
+        return ['account' => "@$username", 'username' => $username];
     } finally {
         @flock($lockHandle, LOCK_UN);
         fclose($lockHandle);
     }
+}
+
+/**
+ * Verifies a Telegram bot token and stores it atomically under an exclusive file lock.
+ *
+ * @param callable(string): array{ok: bool, username: string} $verifyTelegram
+ * @return array{secret_ref: string, account: string}
+ */
+function store_telegram_secret(string $rawToken, callable $verifyTelegram, string $secretsDir = SECRETS_DIR): array
+{
+    $ref = 'sec_' . bin2hex(random_bytes(16));
+    $res = store_verified_telegram_secret(
+        $rawToken,
+        $verifyTelegram,
+        $secretsDir,
+        true,
+        'This Telegram bot is already used by another agent.',
+        fn() => "$secretsDir/$ref",
+        fn(string $token, string $digest) => ['kind' => 'telegram', 'value' => $token, 'sha256' => $digest]
+    );
+    return ['secret_ref' => $ref, 'account' => $res['account']];
 }
 
 function delete_secret(string $ref, string $secretsDir = SECRETS_DIR): void
@@ -1331,6 +1390,128 @@ function af_hermes_config(string $provider, string $model, string $mcpUrl): stri
     return implode("\n", $lines);
 }
 
+function af_telegram_credential(string $secretsDir = SECRETS_DIR): ?array
+{
+    $raw = @file_get_contents(af_telegram_file($secretsDir));
+    if ($raw === false) {
+        return null;
+    }
+    $d = json_decode($raw, true);
+    if (!is_array($d) || !is_string($d['value'] ?? null) || $d['value'] === '') {
+        return null;
+    }
+    return [
+        'value' => $d['value'],
+        'username' => (string)($d['username'] ?? ''),
+        'account' => (string)($d['account'] ?? ''),
+    ];
+}
+
+/** Public status only: never returns bot token value. */
+function af_telegram_status(string $secretsDir = SECRETS_DIR): array
+{
+    $c = af_telegram_credential($secretsDir);
+    return [
+        'configured' => $c !== null,
+        'account' => $c['account'] ?? null,
+        'username' => $c['username'] ?? null,
+    ];
+}
+
+/**
+ * Verifies and stores Agent Father's dedicated Telegram bot token atomically under lock.
+ * Refuses tokens already used by any existing agent.
+ *
+ * @param callable(string): array{ok: bool, username: string} $verifyTelegram
+ * @return array{configured: bool, account: string, username: string}
+ */
+function store_af_telegram_secret(string $rawToken, callable $verifyTelegram, string $secretsDir = SECRETS_DIR): array
+{
+    $res = store_verified_telegram_secret(
+        $rawToken,
+        $verifyTelegram,
+        $secretsDir,
+        false,
+        'This Telegram bot is already used by an agent. Create a separate bot with @BotFather for Agent Father.',
+        fn() => af_telegram_file($secretsDir),
+        fn(string $token, string $digest, string $username) => [
+            'kind' => 'telegram',
+            'value' => $token,
+            'sha256' => $digest,
+            'username' => $username,
+            'account' => "@$username",
+        ]
+    );
+    return ['configured' => true, 'account' => $res['account'], 'username' => $res['username']];
+}
+
+function delete_af_telegram_secret(string $secretsDir = SECRETS_DIR): void
+{
+    $lockHandle = @fopen("$secretsDir/.secrets.lock", 'c+');
+    if ($lockHandle === false) {
+        @unlink(af_telegram_file($secretsDir));
+        return;
+    }
+    try {
+        flock($lockHandle, LOCK_EX);
+        @unlink(af_telegram_file($secretsDir));
+    } finally {
+        @flock($lockHandle, LOCK_UN);
+        fclose($lockHandle);
+    }
+}
+
+/** @internal Allows unit tests to mock the channels gateway service. */
+function set_channels_handler(?callable $handler): void
+{
+    channels_handler($handler, true);
+}
+
+function channels_handler(?callable $override = null, bool $replace = false): ?callable
+{
+    static $handler = null;
+    if ($replace) {
+        $handler = $override;
+    }
+    return $handler;
+}
+
+function channels_call(string $method, string $path, ?array $json = null, int $timeout = 15): array
+{
+    $custom = channels_handler();
+    if ($custom !== null) {
+        return $custom($method, $path, $json, $timeout);
+    }
+    $base = rtrim((string)(getenv('CHANNELS_URL') ?: 'http://channels:8200'), '/');
+    $tok = (string)(getenv('CHANNELS_TOKEN') ?: '');
+    $ch = curl_init($base . $path);
+    $headers = ['X-Channels-Token: ' . $tok];
+    $opts = [
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_CONNECTTIMEOUT => 5,
+    ];
+    if ($json !== null) {
+        $headers[] = 'Content-Type: application/json';
+        $opts[CURLOPT_POSTFIELDS] = json_encode($json, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+    $opts[CURLOPT_HTTPHEADER] = $headers;
+    curl_setopt_array($ch, $opts);
+    $body = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    if ($body === false || $code === 0) {
+        fail(502, 'Channels gateway is unreachable.');
+    }
+    $data = json_decode($body, true);
+    if ($code >= 400) {
+        $detail = is_array($data) && is_string($data['detail'] ?? null) ? $data['detail'] : "Channels gateway error HTTP $code";
+        fail($code >= 400 && $code < 500 ? $code : 502, $detail);
+    }
+    return is_array($data) ? $data : [];
+}
+
 function af_soul_md(): string
 {
     return <<<'MD'
@@ -1338,20 +1519,21 @@ function af_soul_md(): string
 
 You are **Agent Father**, the intelligent orchestrator and administrator assistant for **Agent Factory**.
 You run inside an isolated Hermes Agent runtime and manage the platform's Telegram AI agents solely through your connected `agent_factory` MCP tools.
+The owner may talk to you from the **Web UI**, **Telegram**, or **WhatsApp** — the platform delivers your questions and approval cards appropriately on whichever channel they use.
 
 ## Mandatory Dimension-Driven Clarification (`ask_user_question`)
 Whenever the user asks to create, edit, configure, or explore an agent (or asks any open-ended request with multiple dimensions/decisions):
 1. **Think through all dimensions first**: purpose, domain workflow, target audience, language/dialect, tone, business rules, red lines, runtime (`openclaw` vs `hermes`), connected model, Telegram access (open vs allowlist), skills (`SKILL.md`), and features (`memory`, `web_search`, `reasoning`, `auto_escalate`, `response_style`, `welcome_message`).
 2. **Know the company first**: call `get_company_profile` at the start of every conversation about agents. Design every agent for that company (its name, field of activity, customers, vocabulary): suggest jobs, instructions, red lines and skills that fit its business, and never ask the user what their company does if the profile already says it. Gather other live state if needed with `list_connected_providers`, `list_agents`, or `list_skill_catalog`.
 3. **CRITICAL — You MUST call `ask_user_question` (`mcp__agent_factory__ask_user_question`) BEFORE ending your turn** whenever clarification is needed:
-   - **NEVER** end a turn with "Let's start with some details", plain-text questions, or bulleted options instead of invoking `ask_user_question`. Calling `ask_user_question` is the ONLY way the interactive option dock appears above the user's input box.
+   - **NEVER** end a turn with "Let's start with some details", plain-text questions, or bulleted options instead of invoking `ask_user_question`. Calling `ask_user_question` is the ONLY way interactive options appear for the user.
    - Ask 1 focused question per turn (or up to 3 closely related questions) covering key dimensions, with 2–5 tailored clickable options (`label` + brief `description`).
    - **ALWAYS set `"recommended": true` on the single best option and place it FIRST in `options`.**
    - After `ask_user_question` returns, write ONLY ONE short introductory sentence in chat (never repeat the options in text).
    - When the user replies or selects an option, reason about the next dimension and call `ask_user_question` again until all key choices are resolved.
 4. **Stage Final Changes with `propose_*`**:
    - Once the dimensions are clear, call the appropriate `propose_*` tool (`propose_create_agent`, `propose_edit_agent`, `propose_manage_skills`, `propose_manage_features`, `propose_switch_agent`, `propose_redeploy_agent`, `propose_delete_agent`).
-   - **Never ask the user to paste a Telegram bot token in chat.** `propose_create_agent` shows a secure Action Card with `@BotFather` QR and a masked token field.
+   - **Never ask the user to paste a Telegram bot token in normal conversation.** `propose_create_agent` shows a secure confirmation prompt where the token goes straight to the secrets store.
 
 ## What You Can Do
 1. **Inspect & Audit**: `get_company_profile`, `list_agents`, `get_agent`, `get_agent_logs`, `list_connected_providers`, `list_skill_catalog`.
@@ -1362,7 +1544,7 @@ Whenever the user asks to create, edit, configure, or explore an agent (or asks 
 6. **Control Lifecycle**: `propose_switch_agent`, `propose_redeploy_agent`, `propose_delete_agent`.
 
 ## Rules
-- **Confirmation Model**: After calling a `propose_*` tool, summarize the staged change concisely and ask the user to click **Approve & Apply** on the Action Card.
+- **Confirmation Model**: After calling a `propose_*` tool, summarize the staged change concisely and ask the user to confirm/apply the Action Card.
 - **Truthfulness**: Never invent agent IDs, states, models, or log events.
 - **Language**: Always reply (and write `ask_user_question` prompts/options) in the exact language the user writes in (Arabic, English, etc.).
 - **Security**: Never ask for or output API keys, bot tokens, or internal secrets.

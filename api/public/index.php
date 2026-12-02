@@ -12,6 +12,7 @@ require_once __DIR__ . '/../src/security.php';
 require_once __DIR__ . '/../src/office.php';
 require_once __DIR__ . '/../src/agent_ops.php';
 require_once __DIR__ . '/../src/agentfather_hermes.php';
+require_once __DIR__ . '/../src/agentfather_channels.php';
 require_once __DIR__ . '/../src/company.php';
 
 const COOKIE = 'af_session';
@@ -272,6 +273,25 @@ if ($path === '/internal/mcp') {
     json_out($res['body'], $res['status']);
 }
 
+// Internal endpoints for the isolated channels gateway (Telegram & WhatsApp).
+if (str_starts_with((string)$path, '/internal/channels/')) {
+    if (!af_channels_authorize($_SERVER['HTTP_X_CHANNELS_TOKEN'] ?? null)) {
+        fail(401, 'Unauthorized channel gateway request');
+    }
+    if ($route('GET', '/internal/channels/policy')) {
+        json_out(af_channels_internal_policy());
+    }
+    if ($route('POST', '/internal/channels/turn')) {
+        $GLOBALS['af_enabled_providers'] = enabled_providers();
+        json_out(af_channels_handle_turn(body()));
+    }
+    if ($route('POST', '/internal/channels/proposals/([0-9a-f-]+)/(apply|reject)')) {
+        $GLOBALS['af_enabled_providers'] = enabled_providers();
+        json_out(af_channels_handle_proposal($m[1], $m[2], body()));
+    }
+    fail(404, 'Not found');
+}
+
 $u = current_user();
 $GLOBALS['af_key_scope'] = key_scope_for($u['tenant_id']); // this account's own model keys and Agent Father
 
@@ -285,6 +305,7 @@ if ($route('GET', '/api/me')) {
     json_out([
         'email' => $u['email'], 'role' => $u['role'], 'csrf_token' => $u['csrf_token'],
         'company' => company_profile($u['tenant_id']),
+        'af_channels' => key_scope_for($u['tenant_id']) === '',
     ]);
 }
 
@@ -346,7 +367,7 @@ if ($route('DELETE', '/api/providers/([a-z]+)')) {
     json_out(providers_list());
 }
 
-if (str_starts_with((string)$path, '/api/agentfather/')) {
+if (str_starts_with((string)$path, '/api/agentfather/') || str_starts_with((string)$path, '/api/agent-father/')) {
     $GLOBALS['af_enabled_providers'] = enabled_providers();
 }
 
@@ -461,6 +482,44 @@ if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/apply')) {
 
 if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/reject')) {
     json_out(af_reject_proposal($m[1], $u));
+}
+
+// ---------------------------------------------------------------- Agent Father remote channels (Telegram & WhatsApp)
+// One Telegram bot and one WhatsApp session for the whole server: they belong to the platform owner's
+// account. Other accounts can neither see nor change them.
+if (str_starts_with((string)$path, '/api/agent-father/channels') && key_scope_for($u['tenant_id']) !== '') {
+    fail(403, 'Agent Father on Telegram and WhatsApp is only available on the platform owner account.');
+}
+if ($route('GET', '/api/agent-father/channels')) {
+    json_out(af_channels_status($u));
+}
+
+if ($route('PUT', '/api/agent-father/channels/telegram')) {
+    json_out(af_channels_update_telegram($u, body()));
+}
+
+if ($route('POST', '/api/agent-father/channels/telegram/rotate-link')) {
+    json_out(af_channels_rotate_telegram_link($u));
+}
+
+if ($route('DELETE', '/api/agent-father/channels/telegram/paired/(\d{3,15})')) {
+    json_out(af_channels_revoke_telegram_user($u, $m[1]));
+}
+
+if ($route('DELETE', '/api/agent-father/channels/telegram')) {
+    json_out(af_channels_disconnect_telegram($u));
+}
+
+if ($route('POST', '/api/agent-father/channels/whatsapp/connect')) {
+    json_out(af_channels_connect_whatsapp($u, optional_body()));
+}
+
+if ($route('PUT', '/api/agent-father/channels/whatsapp')) {
+    json_out(af_channels_update_whatsapp($u, body()));
+}
+
+if ($route('DELETE', '/api/agent-father/channels/whatsapp')) {
+    json_out(af_channels_disconnect_whatsapp($u));
 }
 
 // ---------------------------------------------------------------- 3D office (real activity only)

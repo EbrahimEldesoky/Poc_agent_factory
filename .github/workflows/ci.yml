@@ -49,6 +49,12 @@ jobs:
           npm ci
           npx tsc -p tsconfig.json --noEmit
 
+      - name: Channels gateway unit tests
+        working-directory: channels
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
       - name: Shell scripts (shellcheck)
         run: shellcheck -S warning tests/integration/*.sh tests/e2e/*.sh
 
@@ -70,7 +76,7 @@ jobs:
 
       - name: Dockerfile lint (hadolint)
         run: |
-          for f in api broker web egress; do
+          for f in api broker web egress channels; do
             echo "::group::$f/Dockerfile"
             docker run --rm -i hadolint/hadolint:v2.12.0 hadolint --failure-threshold error - < "$f/Dockerfile"
             echo "::endgroup::"
@@ -95,11 +101,10 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
-      - name: npm audit (web)
-        working-directory: web
+      - name: npm audit (web & channels)
         run: |
-          npm ci --ignore-scripts
-          npm audit --audit-level=high
+          (cd web && npm ci --ignore-scripts && npm audit --audit-level=high)
+          (cd channels && npm ci --ignore-scripts && npm audit --audit-level=high)
 
   # ------------------------------------------------------------------ images
   build:
@@ -109,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [api, broker, web, egress]
+        service: [api, broker, web, egress, channels]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

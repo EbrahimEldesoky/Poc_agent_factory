@@ -72,6 +72,11 @@ echo "== Agent Father workspace & catalog"
 req GET /api/skills/catalog; check "skills & features catalog returned (200)" '[ "$code" = 200 ] && grep -q "faq-knowledge-base" "$BODY"'
 req GET /api/agent-father/chats; check "Agent Father workspace chat initialized (200)" '[ "$code" = 200 ] && [ -n "$(json "d.get(\"id\",\"\")")" ]'
 req GET /api/agent-father/runtime; check "Agent Father runtime status reachable (200)" '[ "$code" = 200 ]'
+req GET /api/agent-father/channels; check "Agent Father channels gateway reachable & initially inactive (200)" '[ "$code" = 200 ] && [ "$(json "d[\"gateway_reachable\"]")" = True ] && [ "$(json "d[\"telegram\"][\"active\"]")" = False ] && [ "$(json "d[\"whatsapp\"][\"active\"]")" = False ]'
+req PUT /api/agent-father/channels/telegram '{"key":"not-a-telegram-token"}'; check "malformed Agent Father Telegram token rejected (422)" '[ "$code" = 422 ]'
+req PUT /api/agent-father/channels/whatsapp '{"access_mode":"allowlist","allowed_users":["bad"]}'; check "invalid WhatsApp allowlist number rejected (422)" '[ "$code" = 422 ]'
+req PUT /api/agent-father/channels/whatsapp '{"access_mode":"allowlist","allowed_users":["201012345678"]}'; check "WhatsApp policy updated cleanly (200)" '[ "$code" = 200 ] && [ "$(json "d[\"whatsapp\"][\"access_mode\"]")" = allowlist ]'
+req PUT /api/agent-father/channels/whatsapp '{"access_mode":"self_chat","allowed_users":[]}'; check "WhatsApp policy restored to self_chat (200)" '[ "$code" = 200 ] && [ "$(json "d[\"whatsapp\"][\"access_mode\"]")" = self_chat ]'
 
 echo "== AgentFather guided flow"
 req POST /api/agentfather/sessions ''; check "session opened" '[ "$code" = 200 ]'
@@ -105,13 +110,18 @@ req GET "/api/agent-father/chats/$AFCID"; check "can switch back to earlier save
 req DELETE "/api/agent-father/chats/$AFCID2"; check "can delete a saved chat session" '[ "$code" = 200 ] && [ "$(json "d[\"deleted\"]")" = True ]'
 
 echo "== Isolation invariants"
-for svc in web api worker db egress; do
+for svc in web api worker db egress channels; do
   cid=$("${COMPOSE[@]}" ps -q "$svc")
   check "$svc has no Docker socket" '! docker inspect "$cid" --format "{{range .Mounts}}{{.Source}} {{end}}" | grep -q docker.sock'
 done
+check "channels container has no BROKER_TOKEN or SESSION_SECRET" '! "${COMPOSE[@]}" exec -T channels env | grep -qE "^(BROKER_TOKEN|SESSION_SECRET)="'
 check "broker is the one with the Docker socket" 'docker inspect "$("${COMPOSE[@]}" ps -q broker)" --format "{{range .Mounts}}{{.Source}} {{end}}" | grep -q docker.sock'
 check "broker /health reveals nothing but ok" '[ "$("${COMPOSE[@]}" exec -T broker php -r "echo file_get_contents(\"http://127.0.0.1:8100/health\");")" = "{\"ok\":true}" ]'
+check "channels /health reveals nothing but ok" '[ "$("${COMPOSE[@]}" exec -T channels node -e "fetch(\"http://127.0.0.1:8200/health\").then(r=>r.text()).then(t=>process.stdout.write(t))")" = "{\"ok\":true}" ]'
 check "broker refuses requests without its token (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://broker:8100/providers\");curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
+check "broker telegram-credential route refuses X-Broker-Token without X-Channels-Token (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://broker:8100/internal/channels/telegram-credential\");curl_setopt(\$c,CURLOPT_HTTPHEADER,[\"X-Broker-Token: \".getenv(\"BROKER_TOKEN\")]);curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
+check "channels internal status refuses unauthenticated requests (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://channels:8200/internal/status\");curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
+check "internal channels turn refuses unauthenticated requests (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://127.0.0.1:8000/internal/channels/turn\");curl_setopt(\$c,CURLOPT_POST,1);curl_setopt(\$c,CURLOPT_POSTFIELDS,\"{}\");curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
 check "MCP endpoint refuses unauthenticated requests (401)" '[ "$("${COMPOSE[@]}" exec -T api php -r "\$c=curl_init(\"http://127.0.0.1:8000/internal/mcp\");curl_setopt(\$c,CURLOPT_POST,1);curl_setopt(\$c,CURLOPT_POSTFIELDS,\"{}\");curl_setopt(\$c,CURLOPT_RETURNTRANSFER,1);curl_exec(\$c);echo curl_getinfo(\$c,CURLINFO_RESPONSE_CODE);")" = 401 ]'
 
 echo "== Egress allowlist"
@@ -121,7 +131,7 @@ check "non-allowlisted host blocked (www.google.com)" '[ "$(probe https://www.go
 
 echo "== No secret in logs or database"
 LOGS=$("${COMPOSE[@]}" logs 2>&1); DUMP=$("${COMPOSE[@]}" exec -T db pg_dump -U agentfactory agentfactory 2>/dev/null)
-for var in BROKER_TOKEN SESSION_SECRET POSTGRES_PASSWORD OWNER_PASSWORD ANTHROPIC_API_KEY; do
+for var in BROKER_TOKEN CHANNELS_TOKEN SESSION_SECRET POSTGRES_PASSWORD OWNER_PASSWORD ANTHROPIC_API_KEY; do
   val="${!var}"
   check "$var absent from logs and DB" '! grep -qF -- "$val" <<<"$LOGS$DUMP"'
 done
