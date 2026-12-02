@@ -448,6 +448,9 @@ function buildFoosball(room: THREE.Object3D, M: Materials, L: Layout): void {
   room.userData.foosball = {rods, ball};
 }
 
+/** Bar stools around the high table (offsets from its centre). */
+export const BAR_STOOLS: [number, number][] = [[-0.62, -0.45], [0.62, 0.45], [0.55, -0.55]];
+
 /** Floor footprints of everything people must walk around (mirrors buildRoom and the real furniture). */
 export function obstacles(L: Layout): Rect[] {
   const W = L.width;
@@ -458,7 +461,13 @@ export function obstacles(L: Layout): Rect[] {
   const door0 = f.doorIn.z - 0.5;
   const door1 = door0 + 1.0;
   const out: Rect[] = [];
-  for (const d of L.desks) out.push({x: d.x, z: d.z, w: 2.3, d: 0.8});
+  for (const d of L.desks) {
+    out.push({x: d.x, z: d.z, w: 2.3, d: 0.8});
+    out.push({x: d.chair.x, z: d.chair.z, w: 0.55, d: 0.55}); // its chair (only its owner sits in it)
+  }
+  out.push({x: f.chair.pos.x, z: f.chair.pos.z, w: 0.55, d: 0.55});
+  for (const v of f.visitors.slice(0, 2)) out.push({x: v.pos.x, z: v.pos.z, w: 0.55, d: 0.55});
+  for (const [dx, dz] of BAR_STOOLS) out.push({x: L.barTable.x + dx, z: L.barTable.z + dz, w: 0.45, d: 0.45});
   out.push({x: f.desk.x, z: f.desk.z, w: 1.8, d: 0.85, rot: -Math.PI / 2});
   out.push({x: (f.x0 + f.x1) / 2, z: f.z0, w: f.x1 - f.x0, d: 0.06});
   out.push({x: f.x1, z: (f.z0 + door0) / 2, w: 0.06, d: door0 - f.z0});

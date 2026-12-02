@@ -16,6 +16,8 @@ export class NavGrid {
   /** The furniture itself (no margin): near a seat people squeeze past, never through. */
   private core: Uint8Array;
   private near: {c: number; r: number}[] = [];
+  /** Exact start and goal: the walker's own chair or seat may be entered there. */
+  private ends: {x: number; z: number}[] = [];
 
   constructor(width: number, depth: number, cell = 0.2) {
     this.cell = cell;
@@ -66,8 +68,12 @@ export class NavGrid {
     if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return false;
     const i = r * this.cols + c;
     if (!this.blocked[i]) return true;
-    // Within about 1.5 m of where someone sits down or gets up, only the furniture itself blocks.
-    if (this.core[i]) return false;
+    // Within about 1.5 m of where someone sits down or gets up, only the furniture itself blocks,
+    // except the seat itself (their own chair, the sofa seat they are taking).
+    if (this.core[i]) {
+      const [wx, wz] = this.toWorld(c, r);
+      return this.ends.some((e) => Math.hypot(e.x - wx, e.z - wz) <= 0.42);
+    }
     const reach = 1.5 / this.cell;
     return this.near.some((p) => (p.c - c) ** 2 + (p.r - r) ** 2 <= reach * reach);
   }
@@ -110,6 +116,7 @@ export class NavGrid {
     const s0 = this.toCell(from.x, from.z);
     const g0 = this.toCell(to.x, to.z);
     this.near = [{c: s0[0], r: s0[1]}, {c: g0[0], r: g0[1]}];
+    this.ends = [{x: from.x, z: from.z}, {x: to.x, z: to.z}];
     const s = this.nearestFree(s0[0], s0[1]);
     const g = this.nearestFree(g0[0], g0[1]);
     if (!s || !g) return [to.clone()];

@@ -250,6 +250,7 @@ function rebuild(list: OfficeAgent[]): void {
 }
 // ---------------------------------------------------------------- behaviour (driven by real status)
 function deskSpot(s: Seat): Spot {
+  if (s.agent.id === FATHER) return layout.father.chair;
   const c = layout.desks[s.index].chair;
   return {pos: new THREE.Vector3(c.x, 0, c.z - 0.02), facing: Math.PI, seated: true};
 }
@@ -261,8 +262,11 @@ function route(s: Seat, to: THREE.Vector3): THREE.Vector3[] {
   return nav.findPath(s.ch.root.position, to);
 }
 
+/** Everyone who moves around the office: the agents and Agent Father. */
+const everyone = (): Seat[] => (father?.seat ? [...seats.values(), father.seat] : [...seats.values()]);
+
 function freeSpot(spots: Spot[], place: Place, me: Seat): Spot {
-  const taken = new Set([...seats.values()].filter((x) => x !== me && x.place === place).map((x) => x.spot));
+  const taken = new Set(everyone().filter((x) => x !== me && x.place === place).map((x) => x.spot));
   return spots.find((sp) => !taken.has(sp)) ?? spots[spots.length - 1];
 }
 
@@ -305,6 +309,7 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
     const thinking = BUSY.includes(s.agent.status);
     return s.spot?.seated ? {pose: thinking ? 'think' : 'listen', seated: true} : {pose: 'stand', seated: false};
   }
+  if (s.agent.id === FATHER) return {pose: fatherPose(now), seated: true};
   switch (s.agent.status) {
     case 'working':
     case 'searching':
@@ -398,11 +403,11 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   }
 }
 
-const foosBusy = () => [...seats.values()].some((x) => x.place === 'foos');
+const foosBusy = () => everyone().some((x) => x.place === 'foos');
 
 /** Another agent really idle at its desk, free for a chat or a game. */
 function idlePartner(me: Seat, now: number): Seat | null {
-  const free = [...seats.values()].filter((x) => x !== me && x.place === 'desk' && !x.path.length && !x.asleep && !x.ordered
+  const free = everyone().filter((x) => x !== me && x.place === 'desk' && !x.path.length && !x.asleep && !x.ordered
     && x.agent.status === 'waiting' && x.agent.live && now - x.idleSince > 5);
   return free.length ? free[Math.floor(Math.random() * free.length)] : null;
 }
@@ -568,6 +573,10 @@ function screenSignature(a: OfficeAgent): string {
 
 // ---------------------------------------------------------------- labels, list, stats
 function renderLabel(s: Seat): void {
+  if (s.agent.id === FATHER) {
+    renderFatherLabel();
+    return;
+  }
   const a = s.agent;
   s.label.className = `lbl s-${a.status}${selected === a.id ? ' sel' : ''}${s.asleep ? ' asleep' : ''}`;
   s.label.innerHTML = `<span class="dot"></span><b>${esc(a.name)}</b><span class="st">${esc(STATUS_LABEL[a.status])}</span>`
@@ -850,6 +859,8 @@ interface FatherActor {
   gestureUntil: number;
   say: {text: string; kind: 'wait' | 'agent' | 'error'; until: number} | null;
   screenSig: string;
+  /** Same life as the agents (walks, activities, orders), driven by his real status. */
+  seat: Seat;
 }
 let father: FatherActor | null = null;
 let afCursor = 0;
@@ -874,7 +885,16 @@ function buildFather(L: Layout): void {
   bubble.hidden = true;
   bubble.dataset.agent = FATHER;
   $('#labels').append(label, bubble);
-  father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: ''};
+  const now = performance.now() / 1000;
+  const pseudo = {id: FATHER, name: 'Agent Father', job: 'Creates and manages your agents', runtime: 'hermes', model: '', channel_account: null,
+    state: 'active', state_reason: null, status: 'waiting', status_detail: '', live: true, live_reason: null, current_task: null,
+    current_action: null, last_completed: null, last_search: null, completed_count: 0, progress: null} as OfficeAgent;
+  const seat: Seat = {
+    agent: pseudo, index: 7, color: '#e9c46a', desk, ch, label, bubble, ring, screenSig: '',
+    place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
+    nextAmbient: now + 10 + Math.random() * 20, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null, inMeeting: false,
+  };
+  father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: '', seat};
   renderFatherLabel();
   const me = father;
   void makePerson(0, FATHER, 'business_male_04').then((p) => {
@@ -884,6 +904,7 @@ function buildFather(L: Layout): void {
     deskGroup.remove(me.ch.root);
     deskGroup.add(p.root);
     me.ch = p;
+    me.seat.ch = p;
   }).catch(() => undefined);
 }
 
@@ -906,15 +927,15 @@ function applyFather(f: Father): void {
   if (prev !== f.status) {
     renderFatherLabel();
     if (f.status === 'completed' && prev && prev !== 'completed') {
-      father.gesture = 'cheer';
-      father.gestureUntil = performance.now() / 1000 + 1.6;
+      father.seat.gesture = 'cheer';
+      father.seat.gestureUntil = performance.now() / 1000 + 1.6;
     }
   }
 }
 
 function fatherPose(now: number): Pose {
   const f = father?.state;
-  if (father?.gesture && now < father.gestureUntil) return father.gesture as Pose;
+  void now;
   switch (f?.status) {
     case 'thinking': return 'think';
     case 'working': return 'type';
@@ -973,9 +994,14 @@ function drawFatherScreen(t: number): void {
 
 function updateFather(t: number, dt: number, now: number): void {
   if (!father) return;
-  if (father.gesture && now > father.gestureUntil) father.gesture = null;
-  const pose = fatherPose(now);
-  father.ch.animate(pose, t, dt, 3.3, pose !== 'cheer');
+  // Real status first: answering you (thinking/working) brings him straight back to his desk.
+  father.seat.agent.status = father.state?.status ?? 'waiting';
+  // Waiting for your answer or your confirmation: he stays at his desk for you.
+  father.seat.agent.live = !(father.state && (father.state.pending.length || father.state.question));
+  const seat = father.seat;
+  updateBehaviour(seat, now, dt);
+  const {pose, seated} = poseFor(seat, now);
+  father.ch.animate(pose, t, dt, 3.3, seated);
   const f = father.state;
   const sig = [f?.status, f?.pending.length, f?.question, f?.last_reply, f?.current_task].join('|');
   if (sig !== father.screenSig || ((f?.status === 'thinking' || f?.status === 'working') && Math.floor(t * 4) !== Math.floor((t - dt) * 4))) {
@@ -1081,17 +1107,12 @@ const FATHER_FIRST = /^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfa
 /** "Agent Father, …": orders stay visual (he keeps his office), anything else goes to his real chat. */
 function handleFather(text: string): void {
   if (!father) return;
-  const order = parseOrder(text);
+  // "Agent Father, …" names who the order is for: it is not the destination.
+  const body = text.replace(/^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfather)\b[\s,:;!-]*/i, '');
+  const order = parseOrder(body);
   if (order) {
-    if (order.kind === 'gesture') {
-      father.gesture = order.gesture;
-      father.gestureUntil = performance.now() / 1000 + (order.gesture === 'dance' ? 7 : 3.5);
-      logLine(`<b>Agent Father</b> → ${order.gesture} <span class="muted">· visual only</span>`, 'order');
-    } else {
-      logLine('<b>Agent Father</b> stays in his office (he is always available there).', 'order');
-    }
     const others = addresseesNamed(text);
-    if (others.length) applyOrder(others, order);
+    applyOrder([father.seat, ...others], order);
     return;
   }
   void talkToFather(text.replace(FATHER_RX, '').replace(/^[\s,:;-]+/, '') || text);
@@ -1131,7 +1152,7 @@ function renderSay(el: HTMLDivElement, say: {text: string; kind: string} | null)
 function animateFoosball(t: number): void {
   const fb = roomGroup?.userData.foosball as {rods: THREE.Group[]; ball: THREE.Mesh} | undefined;
   if (!fb) return;
-  const players = [...seats.values()].filter((x) => x.place === 'foos' && !x.path.length).length;
+  const players = everyone().filter((x) => x.place === 'foos' && !x.path.length).length;
   if (players < 2) return;
   fb.rods.forEach((rod, i) => {
     rod.rotation.z = Math.sin(t * 7 + i * 1.3) * 0.9;
@@ -1432,7 +1453,10 @@ function applyOrder(who: Seat[], order: Order): void {
   for (const s of who) {
     if (order.kind === 'move') {
       s.asleep = false;
-      sendTo(s, order.place, true);
+      const place = s.agent.id === FATHER && order.place === 'father' ? 'desk' : order.place;
+      sendTo(s, place, true);
+      // Sent back to work: stay there a while before any ambient activity.
+      if (place === 'desk') s.nextAmbient = now + 60 + Math.random() * 30;
     } else if (order.kind === 'sleep') {
       s.asleep = true;
       s.gesture = null;
@@ -1652,10 +1676,10 @@ $('#labels').addEventListener('click', (e) => {
 // Dev aid: /office?debug exposes the camera for inspection (never used by the page itself).
 if (new URLSearchParams(location.search).has('debug')) {
   Object.assign(window, {__office: {camera, controls, get layout() { return layout; },
-    positions: () => [...seats.values()].map((x) => ({name: x.agent.name, x: x.ch.root.position.x, z: x.ch.root.position.z, place: x.place, walking: x.path.length > 0})),
+    positions: () => everyone().map((x) => ({name: x.agent.name, x: x.ch.root.position.x, z: x.ch.root.position.z, place: x.place, walking: x.path.length > 0})),
     obstacles: () => obstacles(layout),
     path: (fx: number, fz: number, tx: number, tz: number) => nav.findPath(new THREE.Vector3(fx, 0, fz), new THREE.Vector3(tx, 0, tz)).map((v) => [+v.x.toFixed(2), +v.z.toFixed(2)]),
-    targets: () => Object.fromEntries([...seats.values()].filter((x) => x.path.length).map((x) => [x.agent.name, x.path[x.path.length - 1]]))}});
+    targets: () => Object.fromEntries(everyone().filter((x) => x.path.length).map((x) => [x.agent.name, x.path[x.path.length - 1]]))}});
 }
 
 // ---------------------------------------------------------------- start

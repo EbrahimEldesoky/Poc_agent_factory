@@ -9,7 +9,7 @@ import {RenderPass} from 'three/examples/jsm/postprocessing/RenderPass.js';
 import {GTAOPass} from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import {OutputPass} from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {UnrealBloomPass} from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import type {Layout, Materials} from './office-scene.js';
+import {BAR_STOOLS, type Layout, type Materials} from './office-scene.js';
 
 const ENV = '/assets/env/';
 const loader = new GLTFLoader();
@@ -99,7 +99,7 @@ export function dressOffice(room: THREE.Group, L: Layout): void {
   add('modern_coffee_table_01', (o) => place(room, o, L.sofa.x, 0, L.sofa.z + 1.3, Math.PI / 2));
   // Coffee bar: high wooden table with stools, a coffee cart along the right.
   add('round_wooden_table_01', (o) => place(room, o, L.barTable.x, 0, L.barTable.z, 0, 0.8), 'hightable');
-  for (const [dx, dz] of [[-0.62, -0.45], [0.62, 0.45], [0.55, -0.55]]) {
+  for (const [dx, dz] of BAR_STOOLS) {
     add('bar_chair_round_01', (o) => place(room, o, L.barTable.x + dx, 0, L.barTable.z + dz));
   }
   add('CoffeeCart_01', (o) => place(room, o, W / 2 - 0.65, 0, bz + 3.9, -Math.PI / 2, 0.9));
