@@ -126,7 +126,8 @@ jobs:
           load: true
           tags: agentfactory-${{ matrix.service }}:ci
           cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          # Pull requests from forks get a read-only token: they use the cache but cannot write it.
+          cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=gha,mode=max,scope={0}', matrix.service) || '' }}
 
       - name: Image vulnerability scan (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
