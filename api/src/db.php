@@ -106,6 +106,14 @@ DO $$ BEGIN
       CHECK (type IN ('create','enable','disable','delete','reconfigure'));
   END IF;
 END $$;
+-- Company profile per account (tenant): every agent of the company is told who it works for.
+CREATE TABLE IF NOT EXISTS tenants (
+  id uuid PRIMARY KEY, company_name text NOT NULL, company_domain text NOT NULL,
+  company_description text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+-- Sign-ups per IP (abuse limit), kept for a day.
+CREATE TABLE IF NOT EXISTS signup_attempts (ip text NOT NULL, at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS signup_attempts_ip ON signup_attempts (ip, at);
 -- At most one in-flight job per agent: the DB enforces it, not the UI.
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_agent ON jobs(agent_id)
   WHERE state IN ('queued','running','rolling_back');

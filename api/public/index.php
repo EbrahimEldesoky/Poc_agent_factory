@@ -12,6 +12,7 @@ require_once __DIR__ . '/../src/security.php';
 require_once __DIR__ . '/../src/office.php';
 require_once __DIR__ . '/../src/agent_ops.php';
 require_once __DIR__ . '/../src/agentfather_hermes.php';
+require_once __DIR__ . '/../src/company.php';
 
 const COOKIE = 'af_session';
 const PROVIDER_IDS = ['anthropic', 'gemini', 'groq'];
@@ -19,7 +20,7 @@ const PROVIDER_IDS = ['anthropic', 'gemini', 'groq'];
 function providers_list(): array
 {
     try {
-        $rows = broker('GET', '/providers');
+        $rows = broker('GET', '/providers', null, key_scope_query());
     } catch (StepError) {
         fail(502, 'Deployment broker unreachable');
     }
@@ -214,6 +215,22 @@ if ($route('POST', '/api/login')) {
     ]);
 }
 
+// Account creation: open to anyone. Each account brings its own model keys and is kept apart from
+// the others. The new account is signed in right away, with its company profile ready for its agents.
+if ($route('GET', '/api/signup')) {
+    json_out(['open' => signup_open()]);
+}
+
+if ($route('POST', '/api/signup')) {
+    $nu = signup(body(), client_ip());
+    $exp = time() + 12 * 3600;
+    setcookie(COOKIE, sign($nu['id'] . ':' . $exp), cookie_options($exp, $secureCookie));
+    json_out([
+        'email' => $nu['email'],
+        'csrf_token' => csrf_token_for_session($nu['id'], $exp, (string)getenv('SESSION_SECRET')),
+    ], 201);
+}
+
 if ($route('POST', '/api/logout')) {
     // A signed-in user can only be logged out with their CSRF token (no cross-site logout).
     // Without a valid session there is nothing to protect, so the cookie is simply cleared.
@@ -231,9 +248,12 @@ if ($route('POST', '/api/logout')) {
 
 // Internal Streamable HTTP MCP endpoint for the isolated Hermes Agent Father container.
 if ($path === '/internal/mcp') {
-    if (!af_mcp_authorize($_SERVER['HTTP_X_MCP_TOKEN'] ?? null)) {
+    // The token names the account whose Agent Father is calling: it only ever acts for that account.
+    $mcpTenant = af_mcp_authorize($_SERVER['HTTP_X_MCP_TOKEN'] ?? null);
+    if ($mcpTenant === null) {
         fail(401, 'Unauthorized MCP request');
     }
+    $GLOBALS['af_key_scope'] = key_scope_for($mcpTenant);
     if (in_array($method, ['HEAD', 'GET'], true)) {
         header('Allow: POST');
         json_out(['detail' => 'Use POST for MCP JSON-RPC'], 405);
@@ -243,6 +263,7 @@ if ($path === '/internal/mcp') {
     }
     $rpc = body();
     $GLOBALS['af_enabled_providers'] = enabled_providers();
+    $GLOBALS['af_mcp_tenant'] = $mcpTenant;
     $res = handle_mcp_payload($rpc);
     if ($res['status'] === 202 || $res['body'] === null) {
         http_response_code(202);
@@ -252,6 +273,7 @@ if ($path === '/internal/mcp') {
 }
 
 $u = current_user();
+$GLOBALS['af_key_scope'] = key_scope_for($u['tenant_id']); // this account's own model keys and Agent Father
 
 if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
     if (!verify_csrf_token($u['csrf_token'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null)) {
@@ -260,8 +282,31 @@ if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
 }
 
 if ($route('GET', '/api/me')) {
-    json_out(['email' => $u['email'], 'role' => $u['role'], 'csrf_token' => $u['csrf_token']]);
+    json_out([
+        'email' => $u['email'], 'role' => $u['role'], 'csrf_token' => $u['csrf_token'],
+        'company' => company_profile($u['tenant_id']),
+    ]);
 }
+
+// ---------------------------------------------------------------- company profile
+if ($route('GET', '/api/company')) {
+    json_out(['company' => company_profile($u['tenant_id'])]);
+}
+
+if ($route('PUT', '/api/company')) {
+    $b = body();
+    [$company, $err] = validate_company($b);
+    if ($company === null) {
+        fail(422, $err ?? 'Describe your company.');
+    }
+    save_company($u['tenant_id'], $company);
+    event($u['tenant_id'], null, 'company_profile_saved', 'completed');
+    // Running agents learn it on their next deployment; on request, re-deploy them now.
+    $queued = !empty($b['apply_to_agents']) ? apply_company_to_agents($u['tenant_id']) : 0;
+    json_out(['company' => $company, 'agents_updating' => $queued]);
+}
+
+
 
 // ---------------------------------------------------------------- model providers
 // Keys go straight to the broker's secrets store; the API only ever sees connected yes/no.
@@ -279,7 +324,7 @@ if ($route('PUT', '/api/providers/([a-z]+)')) {
         fail(422, 'Paste the API key.');
     }
     try {
-        broker('PUT', '/providers/' . $m[1], ['value' => $key]);
+        broker('PUT', '/providers/' . $m[1], ['value' => $key], key_scope_query());
     } catch (StepError $e) {
         $code = $e->getCode();
         fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
@@ -293,7 +338,7 @@ if ($route('DELETE', '/api/providers/([a-z]+)')) {
         fail(404, 'Unknown provider');
     }
     try {
-        broker('DELETE', '/providers/' . $m[1]);
+        broker('DELETE', '/providers/' . $m[1], null, key_scope_query());
     } catch (StepError $e) {
         fail(502, $e->getMessage());
     }
@@ -338,7 +383,7 @@ if ($route('GET', '/api/skills/catalog')) {
 // ---------------------------------------------------------------- Agent Father provider & Hermes workspace
 if ($route('GET', '/api/agent-father/provider')) {
     try {
-        json_out(broker('GET', '/agentfather/provider'));
+        json_out(broker('GET', '/agentfather/provider', null, key_scope_query()));
     } catch (StepError) {
         fail(502, 'Deployment broker unreachable');
     }
@@ -356,7 +401,7 @@ if ($route('PUT', '/api/agent-father/provider')) {
         fail(422, 'Paste the API key.');
     }
     try {
-        $res = broker('PUT', '/agentfather/provider', ['provider' => $provider, 'model' => $model, 'value' => $key]);
+        $res = broker('PUT', '/agentfather/provider', ['provider' => $provider, 'model' => $model, 'value' => $key], key_scope_query());
     } catch (StepError $e) {
         $code = $e->getCode();
         fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
@@ -367,7 +412,7 @@ if ($route('PUT', '/api/agent-father/provider')) {
 
 if ($route('DELETE', '/api/agent-father/provider')) {
     try {
-        $res = broker('DELETE', '/agentfather/provider');
+        $res = broker('DELETE', '/agentfather/provider', null, key_scope_query());
     } catch (StepError $e) {
         fail(502, $e->getMessage());
     }
@@ -377,7 +422,7 @@ if ($route('DELETE', '/api/agent-father/provider')) {
 
 if ($route('GET', '/api/agent-father/runtime')) {
     try {
-        json_out(broker('GET', '/agentfather/runtime/status'));
+        json_out(broker('GET', '/agentfather/runtime/status', null, key_scope_query()));
     } catch (StepError) {
         fail(502, 'Deployment broker unreachable');
     }

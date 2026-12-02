@@ -15,7 +15,34 @@
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="error" id="err" hidden></p>
     <button class="btn primary" type="submit">Sign in</button>
+    <p class="login-switch" id="to-signup" hidden>New here? <a href="/signup">Create an account</a></p>
   </form>
+
+  <form class="login-card signup-card" id="signup" hidden>
+    <div class="brand dark"><span class="logo">AF</span> Agent Factory</div>
+    <h1>Create your account</h1>
+    <p class="muted small">Your agents will know your company: who they work for, its field and what it does. Your account is private: you use your own AI model keys, and nobody else sees your agents.</p>
+    <fieldset>
+      <legend>Your company</legend>
+      <label>Company name<input name="company_name" maxlength="80" required placeholder="e.g. Trip Composer"></label>
+      <label>Field of activity<input name="company_domain" maxlength="80" required list="signup-domains" placeholder="e.g. Travel agency"></label>
+      <label>What it does <small class="muted">(optional)</small>
+        <textarea name="company_description" maxlength="600" rows="3" placeholder="e.g. Tailor-made trips in Europe for families and small groups."></textarea></label>
+    </fieldset>
+    <fieldset>
+      <legend>Your login</legend>
+      <label>Email<input name="email" type="email" autocomplete="username" required></label>
+      <label>Password <small class="muted">(10 characters or more)</small><input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    </fieldset>
+    <p class="error" id="signup-err" hidden></p>
+    <button class="btn primary" type="submit" id="signup-btn">Create account</button>
+    <p class="login-switch">Already have an account? <a href="/login">Sign in</a></p>
+  </form>
+  <datalist id="signup-domains">
+    <option value="Travel agency"><option value="E-commerce"><option value="Restaurant"><option value="Real estate">
+    <option value="Health clinic"><option value="Law firm"><option value="Accounting"><option value="Software / SaaS">
+    <option value="Education / Training"><option value="Hotel"><option value="Retail store"><option value="Marketing agency">
+  </datalist>
 <script src="/login.js"></script>
 </body>
 </html>

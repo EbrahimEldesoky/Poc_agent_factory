@@ -267,6 +267,90 @@ test('manifest building, broker validation, and secret atomic storage', function
     assert_true(!str_contains(broker_redact('err 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
 });
 
+test('company profile: validation, manifest, agent prompt, Agent Father tool', function () {
+    [$ok, $err] = validate_company(['name' => '  Trip   Composer ', 'domain' => 'Travel agency', 'description' => 'Tailor-made trips.']);
+    assert_eq(null, $err);
+    assert_eq('Trip Composer', $ok['name']);
+    assert_eq(null, validate_company(['name' => 'X', 'domain' => 'Travel'])[0], 'name too short');
+    assert_eq(null, validate_company(['name' => 'Acme', 'domain' => ''])[0], 'domain required');
+    assert_eq(null, validate_company(['name' => 'Acme', 'domain' => 'Travel', 'description' => str_repeat('a', 601)])[0]);
+
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $row = [
+        'id' => $aid, 'name' => 'Nova', 'job' => 'Bookings and reservations', 'instructions' => 'Help customers book trips.',
+        'prohibited_tasks' => '[]', 'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'runtime' => 'hermes', 'model' => 'claude-sonnet-4-6', 'allowed_users' => '[]',
+    ];
+    // Without a profile the manifest is unchanged (older accounts keep working).
+    assert_true(!array_key_exists('company', manifest($row)));
+    $m = validate_manifest(manifest($row, $ok), $aid);
+    $md = agents_md($m);
+    assert_true(str_contains($md, 'working for **Trip Composer**'), 'agent knows its company');
+    assert_true(str_contains($md, '- Field of activity: Travel agency'));
+    assert_true(str_contains($md, '- What the company does: Tailor-made trips.'));
+    // The broker refuses a malformed company block.
+    assert_throws(HttpError::class, fn() => validate_manifest(manifest($row, ['name' => 'A', 'domain' => 'x', 'description' => '']), $aid), 422);
+    assert_throws(HttpError::class, fn() => validate_manifest(manifest($row, $ok + ['extra' => 'x']), $aid), 422);
+
+    $names = array_column(af_mcp_tools(), 'name');
+    assert_true(in_array('get_company_profile', $names, true), 'Agent Father can read the company');
+    assert_true(str_contains(af_soul_md(), 'get_company_profile'));
+});
+
+test('accounts are kept apart: own model keys, own Agent Father, open sign-up', function () {
+    putenv('SIGNUP_ENABLED');
+    assert_true(signup_open(), 'sign-up is open by default');
+    putenv('SIGNUP_ENABLED=0');
+    assert_true(!signup_open());
+    assert_throws(HttpError::class, fn() => signup(['email' => 'a@b.co'], '1.2.3.4'), 403);
+    putenv('SIGNUP_ENABLED');
+
+    $tb = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    $tc = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $dir = sys_get_temp_dir() . '/af_scope_' . bin2hex(random_bytes(4));
+    mkdir($dir, 0700, true);
+    putenv('GROQ_API_KEY=gsk_' . str_repeat('o', 30));
+    try {
+        // The .env key is the owner's only.
+        assert_true(provider_credential('groq', $dir) !== null);
+        assert_eq(null, provider_credential('groq', $dir, $tb));
+        store_provider_credential('groq', 'gsk_' . str_repeat('b', 30), fn() => true, $dir, $tb);
+        assert_eq('gsk_' . str_repeat('b', 30), provider_credential('groq', $dir, $tb)['value']);
+        assert_eq(null, provider_credential('groq', $dir, $tc), 'account C does not see account B\'s key');
+        assert_eq('gsk_' . str_repeat('o', 30), provider_credential('groq', $dir)['value'], 'the owner keeps its key');
+        assert_true(str_contains(model_env(model_spec('groq-gpt-oss-120b'), 'hermes', $dir, $tb), str_repeat('b', 30)));
+        assert_throws(HttpError::class, fn() => model_env(model_spec('groq-gpt-oss-120b'), 'hermes', $dir, $tc), 500);
+        delete_provider_credential('groq', $dir, $tb);
+        assert_eq(null, provider_credential('groq', $dir, $tb));
+        assert_true(provider_credential('groq', $dir) !== null, 'removing B\'s key leaves the owner\'s');
+        // Agent Father: own key and own container per account.
+        store_af_provider_credential('groq', null, 'gsk_' . str_repeat('f', 30), fn() => true, $dir, $tb);
+        assert_true(af_provider_status($dir, $tb)['configured']);
+        assert_true(!af_provider_status($dir, $tc)['configured']);
+        assert_true(af_container_name($tb) !== af_container_name($tc) && af_container_name($tb) !== af_container_name(''));
+        assert_true(af_gateway_key($dir, $tb) !== af_gateway_key($dir, $tc));
+    } finally {
+        putenv('GROQ_API_KEY');
+        array_map('unlink', glob("$dir/*") ?: []);
+        @rmdir($dir);
+    }
+    assert_throws(HttpError::class, fn() => key_scope('../etc'), 422);
+
+    // An agent of another account is deployed with that account's key scope.
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $row = [
+        'id' => $aid, 'name' => 'Nova', 'job' => 'Bookings', 'instructions' => 'Help customers.',
+        'prohibited_tasks' => '[]', 'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'runtime' => 'hermes', 'model' => 'claude-sonnet-4-6', 'allowed_users' => '[]',
+    ];
+    assert_eq($tb, validate_manifest(manifest($row, null, $tb), $aid)['key_scope']);
+    assert_true(!array_key_exists('key_scope', manifest($row)), 'the owner\'s agents are unchanged');
+
+    // Broker calls fail closed when the request did not identify its account.
+    unset($GLOBALS['af_key_scope']);
+    assert_throws(RuntimeException::class, fn() => key_scope_query());
+});
+
 // ---------------------------------------------------------------- 5. Negative cases: confirm, tenant isolation, enqueue, cleanup, worker
 test('negative cases: cross-tenant session, duplicate confirm, broker failure, DB failure + compensation', function () {
     $tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -990,9 +1074,11 @@ test('edit_agent updates active agents with reconfigure job keeping data', funct
 
 test('MCP endpoint authorizes token, validates proposals, and applies/rejects safely', function () {
     putenv('SESSION_SECRET=' . str_repeat('ab', 16));
-    $tok = af_mcp_token();
-    assert_true(af_mcp_authorize($tok));
-    assert_true(!af_mcp_authorize('wrong-token'));
+    $tok = af_mcp_token('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    assert_eq('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', af_mcp_authorize($tok), 'the token names its account');
+    assert_eq(null, af_mcp_authorize('wrong-token'));
+    // Another account's id with this account's signature is refused.
+    assert_eq(null, af_mcp_authorize('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.' . explode('.', $tok, 2)[1]));
 
     $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -1191,12 +1277,17 @@ test('Agent Father unique session titles, persistent chat history on error, sess
 });
 
 test('Agent Father activity is filed under the account that owns the conversation', function () {
+    $ta = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; // the platform owner's account
+    $tb = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     $inserted = [];
-    set_pdo(new MockPdo(function (string $sql, array $params) use (&$inserted): array {
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$inserted, $ta, $tb): array {
+        if (str_starts_with($sql, 'SELECT tenant_id FROM users WHERE email')) {
+            return ['rows' => [['tenant_id' => $ta]]];
+        }
         if (str_starts_with($sql, 'SELECT id, tenant_id, hermes_session_id FROM agentfather_chats')) {
             return ['rows' => [
-                ['id' => 'chat-a', 'tenant_id' => 'tenant-a', 'hermes_session_id' => 'af_a'],
-                ['id' => 'chat-b', 'tenant_id' => 'tenant-b', 'hermes_session_id' => 'af_b'],
+                ['id' => 'chat-a', 'tenant_id' => $ta, 'hermes_session_id' => 'af_a'],
+                ['id' => 'chat-b', 'tenant_id' => $tb, 'hermes_session_id' => 'af_b'],
             ]];
         }
         if (str_starts_with($sql, 'INSERT INTO agentfather_activity')) {
@@ -1205,15 +1296,25 @@ test('Agent Father activity is filed under the account that owns the conversatio
         }
         return ['rows' => []];
     }));
-    set_broker_handler(fn() => ['cursor' => '3', 'events' => [
-        ['key' => 'm:1', 'ts' => 1, 'kind' => 'task.started', 'text' => 'create a bot', 'meta' => ['session' => 'af_a']],
-        ['key' => 'm:2', 'ts' => 2, 'kind' => 'agent.action_started', 'text' => 't', 'meta' => ['session' => 'af_b', 'tool' => 'mcp__agent_factory__list_agents']],
-        ['key' => 'm:3', 'ts' => 3, 'kind' => 'task.started', 'text' => 'someone else', 'meta' => ['session' => 'af_unknown']],
-    ]]);
+    // Each account has its own Agent Father container: the broker is asked once per account.
+    $asked = [];
+    set_broker_handler(function ($m, $path, $json, $query) use (&$asked, $tb) {
+        $asked[] = $query['scope'];
+        return $query['scope'] === $tb
+            ? ['cursor' => '9', 'events' => [
+                ['key' => 'm:2', 'ts' => 2, 'kind' => 'agent.action_started', 'text' => 't', 'meta' => ['session' => 'af_b', 'tool' => 'mcp__agent_factory__list_agents']],
+                ['key' => 'm:3', 'ts' => 3, 'kind' => 'task.started', 'text' => 'not this account', 'meta' => ['session' => 'af_a']],
+            ]]
+            : ['cursor' => '3', 'events' => [
+                ['key' => 'm:1', 'ts' => 1, 'kind' => 'task.started', 'text' => 'create a bot', 'meta' => ['session' => 'af_a']],
+                ['key' => 'm:4', 'ts' => 4, 'kind' => 'task.started', 'text' => 'someone else', 'meta' => ['session' => 'af_unknown']],
+            ]];
+    });
     assert_eq(2, office_ingest_agentfather());
     set_broker_handler(null);
-    assert_eq(['tenant-a', 'chat-a', 'm:1'], array_slice($inserted[0], 0, 3));
-    assert_eq(['tenant-b', 'chat-b', 'm:2'], array_slice($inserted[1], 0, 3));
+    assert_eq(['', $tb], $asked);
+    assert_eq([$ta, 'chat-a', 'm:1'], array_slice($inserted[0], 0, 3));
+    assert_eq([$tb, 'chat-b', "$tb:m:2"], array_slice($inserted[1], 0, 3), 'other accounts get their own event keys');
     assert_true(!isset($inserted[0][3]['session']), 'the session id is not stored');
     assert_eq('list agents', office_af_tool('mcp__agent_factory__list_agents'));
 });

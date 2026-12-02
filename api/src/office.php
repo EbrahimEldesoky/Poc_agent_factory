@@ -322,24 +322,37 @@ function office_message(array $agent, string $text, string $session = 'office'):
 const OFFICE_AF_CURSOR = '00000000-0000-4000-8000-00000000af00';
 
 /**
- * Reads new events from the shared Agent Father container and files each one under the account
- * whose conversation it belongs to (matched by Hermes session id). Events of unknown sessions are dropped.
+ * Reads new events from each account's Agent Father container and files each one under that account
+ * (matched by Hermes session id; events of unknown sessions are dropped). The owner's account keeps the
+ * original container, cursor and event keys; other accounts' keys are prefixed with the account id.
  */
 function office_ingest_agentfather(): int
 {
     $chats = q('SELECT id, tenant_id, hermes_session_id FROM agentfather_chats');
-    if (!$chats) {
-        return 0;
+    $byTenant = [];
+    foreach ($chats as $c) {
+        $byTenant[$c['tenant_id']][$c['hermes_session_id']] = $c;
     }
-    $bySession = array_column($chats, null, 'hermes_session_id');
-    $cursor = q1('SELECT cursor FROM agent_activity_cursor WHERE agent_id=?', OFFICE_AF_CURSOR)['cursor'] ?? '0';
+    $added = 0;
+    foreach ($byTenant as $tenant => $bySession) {
+        $scope = key_scope_for((string)$tenant);
+        $added += office_ingest_agentfather_scope($scope, $bySession);
+    }
+    return $added;
+}
+
+/** @param array<string, array> $bySession this account's conversations, by Hermes session id */
+function office_ingest_agentfather_scope(string $scope, array $bySession): int
+{
+    $cursorKey = $scope === '' ? OFFICE_AF_CURSOR : $scope;
+    $cursor = q1('SELECT cursor FROM agent_activity_cursor WHERE agent_id=?', $cursorKey)['cursor'] ?? '0';
     try {
-        $res = broker('GET', '/agentfather/activity', null, ['after' => $cursor], 30);
+        $res = broker('GET', '/agentfather/activity', null, ['after' => $cursor, 'scope' => $scope], 30);
     } catch (StepError $e) {
         q(
             "INSERT INTO agent_activity_cursor(agent_id, live, checked_at, error) VALUES (?, false, now(), ?)
              ON CONFLICT (agent_id) DO UPDATE SET live=false, checked_at=now(), error=EXCLUDED.error",
-            OFFICE_AF_CURSOR,
+            $cursorKey,
             mb_substr($e->getMessage(), 0, 300)
         );
         return 0;
@@ -360,7 +373,7 @@ function office_ingest_agentfather(): int
              VALUES (?, ?, ?, to_timestamp(? / 1000.0), ?, ?, ?::jsonb) ON CONFLICT (source_key) DO NOTHING RETURNING id',
             $chat['tenant_id'],
             $chat['id'],
-            (string)$e['key'],
+            ($scope === '' ? '' : "$scope:") . (string)$e['key'],
             (int)$e['ts'],
             (string)$e['kind'],
             redact((string)($e['text'] ?? '')),
@@ -370,7 +383,7 @@ function office_ingest_agentfather(): int
     q(
         "INSERT INTO agent_activity_cursor(agent_id, cursor, live, checked_at, error) VALUES (?, ?, true, now(), NULL)
          ON CONFLICT (agent_id) DO UPDATE SET cursor=EXCLUDED.cursor, live=true, checked_at=now(), error=NULL",
-        OFFICE_AF_CURSOR,
+        $cursorKey,
         (string)($res['cursor'] ?? $cursor)
     );
     return $added;

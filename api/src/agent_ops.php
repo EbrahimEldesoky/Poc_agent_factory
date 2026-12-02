@@ -223,6 +223,7 @@ function provision_new_agent(
     if ($token === '') {
         api_fail(422, 'Paste the Telegram bot token from @BotFather.');
     }
+    check_agent_quota($u['tenant_id']);
     [$validCfg, $cfgErr] = validate_config($cfg);
     if (!$validCfg) {
         api_fail(422, 'Configuration rejected by the platform: ' . ($cfgErr ?? 'incomplete'));

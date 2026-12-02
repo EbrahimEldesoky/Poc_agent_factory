@@ -83,8 +83,11 @@ if ($route('POST', '/secrets')) {
     out($res);
 }
 
+// Model keys and Agent Father belong to one account: `scope` (query) is the account, '' the owner's.
+$scope = key_scope($_GET['scope'] ?? '');
+
 if ($route('GET', '/providers')) {
-    out(providers_status());
+    out(providers_status(SECRETS_DIR, $scope));
 }
 
 if ($route('PUT', '/providers/([a-z]+)')) {
@@ -93,20 +96,20 @@ if ($route('PUT', '/providers/([a-z]+)')) {
     if (!is_string($b['value'] ?? null) || strlen($b['value']) > 400) {
         fail(422, 'invalid key');
     }
-    store_provider_credential($p, $b['value'], 'verify_provider_live');
-    logline("provider $p connected from the page");
-    out(providers_status());
+    store_provider_credential($p, $b['value'], 'verify_provider_live', SECRETS_DIR, $scope);
+    logline("provider $p connected from the page" . ($scope !== '' ? " (account $scope)" : ''));
+    out(providers_status(SECRETS_DIR, $scope));
 }
 
 if ($route('DELETE', '/providers/([a-z]+)')) {
     $p = provider_id($m[1]);
-    delete_provider_credential($p);
-    logline("provider $p disconnected from the page");
-    out(providers_status());
+    delete_provider_credential($p, SECRETS_DIR, $scope);
+    logline("provider $p disconnected from the page" . ($scope !== '' ? " (account $scope)" : ''));
+    out(providers_status(SECRETS_DIR, $scope));
 }
 
 if ($route('GET', '/agentfather/provider')) {
-    out(af_provider_status());
+    out(af_provider_status(SECRETS_DIR, $scope));
 }
 
 if ($route('PUT', '/agentfather/provider')) {
@@ -116,36 +119,36 @@ if ($route('PUT', '/agentfather/provider')) {
     if (!is_string($b['value'] ?? null) || strlen($b['value']) > 400) {
         fail(422, 'invalid key');
     }
-    store_af_provider_credential($p, $model, $b['value'], 'verify_provider_live');
+    store_af_provider_credential($p, $model, $b['value'], 'verify_provider_live', SECRETS_DIR, $scope);
     try {
-        remove_agentfather_container();
+        remove_agentfather_container(af_container_name($scope));
     } catch (Throwable) {
         // Container will be recreated on next ensure call.
     }
     logline("agentfather provider $p connected from the page");
-    out(af_provider_status());
+    out(af_provider_status(SECRETS_DIR, $scope));
 }
 
 if ($route('DELETE', '/agentfather/provider')) {
-    delete_af_provider_credential();
+    delete_af_provider_credential(SECRETS_DIR, $scope);
     try {
-        remove_agentfather_container();
+        remove_agentfather_container(af_container_name($scope));
     } catch (Throwable) {
         // Best-effort stop.
     }
     logline('agentfather provider disconnected from the page');
-    out(af_provider_status());
+    out(af_provider_status(SECRETS_DIR, $scope));
 }
 
 if ($route('GET', '/agentfather/runtime/status')) {
-    out(agentfather_runtime_status());
+    out(agentfather_runtime_status(SECRETS_DIR, null, $scope));
 }
 
 if ($route('POST', '/agentfather/runtime/ensure')) {
     $b = body();
     $mcpUrl = is_string($b['mcp_url'] ?? null) ? $b['mcp_url'] : '';
     $mcpToken = is_string($b['mcp_token'] ?? null) ? $b['mcp_token'] : '';
-    out(ensure_agentfather_runtime($mcpUrl, $mcpToken));
+    out(ensure_agentfather_runtime($mcpUrl, $mcpToken, SECRETS_DIR, null, $scope));
 }
 
 if ($route('DELETE', '/secrets/(sec_[a-f0-9]{32})')) {
@@ -319,7 +322,7 @@ if ($route('GET', '/agents/([0-9a-f-]+)/activity')) {
 // Agent Father's own activity (its Hermes transcript, read-only). Events carry their conversation id;
 // the API keeps only those of the caller's conversations.
 if ($route('GET', '/agentfather/activity')) {
-    $cname = af_container_name();
+    $cname = af_container_name($scope);
     $c = container($cname);
     if (!$c || !$c['State']['Running']) {
         fail(409, 'Agent Father is not running');
