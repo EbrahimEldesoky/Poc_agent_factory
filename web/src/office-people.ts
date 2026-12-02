@@ -33,6 +33,32 @@ const CLIP: Record<Pose, string[]> = {
 /** Seated poses whose clip is a standing one would make the person float: use a seated clip instead. */
 const SEATED_FALLBACK: Partial<Record<Pose, string>> = {cheer: 'sit_table_idle_neutral_01', wave: 'sit_table_breathe_01'};
 
+/** Distance the captured walk covers per second (1.5 m per 1.1 s cycle). */
+const WALK_CLIP_SPEED = 1.36;
+const inPlaceDone = new WeakSet<THREE.AnimationClip>();
+
+/**
+ * Removes the travel baked into a clip's root (the capture walks 1.5 m forward per loop): without
+ * this the person would slide forward and jump back every cycle, on top of the office moving them.
+ * The drift from first to last frame is removed linearly, so the natural bob and sway stay.
+ */
+function inPlace(clip: THREE.AnimationClip): THREE.AnimationClip {
+  if (inPlaceDone.has(clip)) return clip; // clips are shared by every person of the same gender
+  for (const t of clip.tracks) {
+    if (!/^Bip0\d\.position$/.test(t.name)) continue;
+    const n = t.times.length;
+    if (n < 2) continue;
+    const span = t.times[n - 1] - t.times[0] || 1;
+    for (let i = 0; i < 3; i++) {
+      const drift = t.values[(n - 1) * 3 + i] - t.values[i];
+      if (Math.abs(drift) < 5) continue; // under 5 cm: a natural shift, keep it
+      for (let k = 0; k < n; k++) t.values[k * 3 + i] -= drift * ((t.times[k] - t.times[0]) / span);
+    }
+  }
+  inPlaceDone.add(clip);
+  return clip;
+}
+
 const loader = new GLTFLoader();
 const cache = new Map<string, Promise<GLTF>>();
 const load = (name: string) => {
@@ -71,7 +97,12 @@ export class Person {
     }
     this.head = this.bones.Bip01_Head ?? null;
     this.mixer = new THREE.AnimationMixer(body);
-    for (const c of anims.animations) this.clips.set(c.name, c);
+    for (const c of anims.animations) this.clips.set(c.name, inPlace(c));
+  }
+
+  /** Walking: the legs follow the real ground speed (the office moves the person, not the clip). */
+  setWalkSpeed(metersPerSecond: number): void {
+    if (this.currentName === 'walk_neutral' && this.current) this.current.timeScale = metersPerSecond / WALK_CLIP_SPEED;
   }
 
   /** Same contract as the simple Character: called every frame with the pose the agent's state asks for. */

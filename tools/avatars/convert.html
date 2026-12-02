@@ -159,6 +159,7 @@ function lighten(clip) {
     const Track = prop === 'quaternion' ? THREE.QuaternionKeyframeTrack : THREE.VectorKeyframeTrack;
     tracks.push(new Track(tr.name, times, values));
   }
+  // Root travel (the walk moves 1.5 m per loop) is removed at runtime by office-people.ts (inPlace).
   return new THREE.AnimationClip(clip.name, end, tracks);
 }
 

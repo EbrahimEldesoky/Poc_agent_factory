@@ -10,7 +10,7 @@ import {environment, upgradeMaterials, dressOffice, makeComposer} from './office
 import type {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 
 /** A simple character (instant) or a realistic person (once its files are loaded): same interface. */
-type Body = Pick<Character, 'root' | 'meshes' | 'animate' | 'headWorld'>;
+type Body = Pick<Character, 'root' | 'meshes' | 'animate' | 'headWorld'> & {setWalkSpeed?: (v: number) => void};
 
 // ---------------------------------------------------------------- API types
 type Status = 'working' | 'thinking' | 'searching' | 'waiting' | 'completed' | 'failed' | 'paused' | 'starting' | 'stopping' | 'unavailable';
@@ -339,7 +339,9 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   }
   const p = s.ch.root.position;
   if (s.path.length) {
-    let step = (busy ? 2.2 : 1.25) * dt;
+    const speed = busy ? 2.2 : 1.25;
+    s.ch.setWalkSpeed?.(speed);
+    let step = speed * dt;
     while (step > 0 && s.path.length) {
       const target = s.path[0];
       const d = p.distanceTo(target);
