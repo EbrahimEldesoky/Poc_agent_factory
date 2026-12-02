@@ -13,6 +13,7 @@
     <div class="brand"><span class="logo">AF</span> Agent Factory</div>
     <nav>
       <a class="active" href="/" id="nav-agents"><span class="nav-ico">◉</span> Agents</a>
+      <a href="#company" id="nav-company"><span class="nav-ico">▣</span> Company</a>
       <a href="#providers" id="nav-providers"><span class="nav-ico">✦</span> Model providers</a>
       <a href="#agent-father" id="nav-agentfather"><span class="nav-ico">⚡</span> Agent Father</a>
       <a href="/office" id="nav-office"><span class="nav-ico">▦</span> 3D Office</a>
@@ -38,10 +39,27 @@
       </div>
       </div>
 
+      <div id="view-company" hidden>
+        <header class="page-head">
+          <div><h1>Company</h1>
+            <p class="page-sub">Who your agents work for. Every agent you create, by hand or with Agent Father, is told your company, its field of activity and what it does, and answers as a member of your team.</p></div>
+        </header>
+        <p class="prov-notice" id="company-notice" hidden></p>
+        <form class="panel company-form" id="company-form">
+          <label>Company name<input name="name" maxlength="80" required placeholder="e.g. Trip Composer"></label>
+          <label>Field of activity<input name="domain" maxlength="80" required list="company-domains" placeholder="e.g. Travel agency"></label>
+          <label>What the company does <small class="muted">(optional, helps the agents)</small>
+            <textarea name="description" maxlength="600" rows="4" placeholder="e.g. Tailor-made trips in Europe for families and small groups, booked online or by phone."></textarea></label>
+          <label class="tog"><input type="checkbox" name="apply_to_agents" checked> Update my running agents now <small class="muted">(they restart for a few seconds; their conversations and memory are kept)</small></label>
+          <p class="error" id="company-err" hidden></p>
+          <div class="row-btns"><button class="btn primary" type="submit" id="company-save">Save</button><span class="muted small" id="company-ok" hidden></span></div>
+        </form>
+      </div>
+
       <div id="view-providers" hidden>
         <header class="page-head">
           <div><h1>Model providers</h1>
-            <p class="page-sub">Add the AI providers your agents can use. Only their models are offered when you create an agent.</p></div>
+            <p class="page-sub">Add the AI providers your agents can use, with your own keys. They belong to your account only: other accounts never see or use them.</p></div>
           <button class="btn primary" id="prov-create" hidden>Create agent</button>
         </header>
         <p class="prov-notice" id="prov-notice" hidden></p>
@@ -55,7 +73,7 @@
           </div>
           <div id="af-prov-box"></div>
         </section>
-        <section class="af-prov-section">
+        <section class="af-prov-section" id="af-chan-section">
           <div class="af-prov-head">
             <div>
               <h2>Agent Father channels</h2>
@@ -117,6 +135,12 @@
       </form>
     </aside>
   </main>
+<datalist id="company-domains">
+  <option value="Travel agency"><option value="E-commerce"><option value="Restaurant"><option value="Real estate">
+  <option value="Health clinic"><option value="Law firm"><option value="Accounting"><option value="Software / SaaS">
+  <option value="Education / Training"><option value="Hotel"><option value="Retail store"><option value="Marketing agency">
+  <option value="Insurance"><option value="Car dealership"><option value="Beauty salon"><option value="Consulting">
+</datalist>
 </div>
 
 <dialog id="confirm-del">

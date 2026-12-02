@@ -6,18 +6,23 @@ import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type {Pose} from './office-scene.js';
 
 const BASE = '/assets/people/';
-/** Alternating women and men, so a small team already looks varied. */
+/**
+ * Alternating women and men, so a small team already looks varied. Everyday office clothes (jeans,
+ * t-shirts, sweaters, an open shirt, a denim jacket): nobody wears a suit in a 2026 tech office.
+ */
 export const AVATARS = [
-  'business_female_01', 'business_male_01', 'business_female_02', 'business_male_02',
-  'business_female_03', 'business_male_03', 'business_female_04', 'business_male_04',
+  'casual_female_01', 'casual_male_01', 'casual_female_02', 'casual_male_02',
+  'casual_female_03', 'casual_male_03', 'casual_female_04', 'casual_male_04',
 ];
+/** Agent Father: the senior one, smart casual (a grey sweater and chinos). */
+export const FATHER_AVATAR = 'casual_senior_01';
 
 /** Which captured clip plays for each pose (the same names exist for both genders). */
 const CLIP: Record<Pose, string[]> = {
   type: ['sit_table_idle_neutral_01'],
   think: ['sit_table_gestic_thoughtful'],
   idle: ['sit_table_breathe_01', 'sit_table_idle_look_around'],
-  lean: ['sit_chair_idle_relaxed_01'],
+  lean: ['sit_chair_idle_relaxed_01', 'sit_chair_breathe_01'],
   cheer: ['cheer_01'],
   slump: ['sit_table_gestic_shrug_01'],
   paused: ['sit_chair_idle_waiting_01'],
@@ -29,6 +34,11 @@ const CLIP: Record<Pose, string[]> = {
   wave: ['wave_01'],
   dance: ['dancing_neutral'],
   listen: ['sit_table_breathe_01', 'sit_table_idle_look_around'],
+  phone: ['cell_phone_talk_01', 'cell_phone_textmessage'],
+  present: ['gestic_presentation_left_01'],
+  talk: ['gestic_talk_neutral_01'],
+  hear: ['gestic_listen_neutral_01'],
+  foos: ['work_table'], // leaning over the table, hands on it: the base for playing foosball
 };
 /** Seated poses whose clip is a standing one would make the person float: use a seated clip instead. */
 const SEATED_FALLBACK: Partial<Record<Pose, string>> = {cheer: 'sit_table_idle_neutral_01', wave: 'sit_table_breathe_01'};
@@ -107,9 +117,11 @@ export class Person {
 
   /** Same contract as the simple Character: called every frame with the pose the agent's state asks for. */
   animate(pose: Pose, t: number, dt: number, phase: number, seated: boolean): void {
-    let name = CLIP[pose][0];
+    // Only the clips this gender has (e.g. women text rather than phone in Rocketbox).
+    const variants = CLIP[pose].filter((n) => this.clips.has(n));
+    if (!variants.length) variants.push(CLIP.stand[0]);
+    let name = variants[0];
     if (seated && SEATED_FALLBACK[pose]) name = SEATED_FALLBACK[pose] as string;
-    const variants = CLIP[pose];
     if (!seated || !SEATED_FALLBACK[pose]) {
       if (variants.length > 1) {
         if (t > this.variantUntil || !variants.includes(this.currentName)) {
@@ -145,6 +157,13 @@ export class Person {
       this.bones.Bip01_R_Hand?.rotateZ(b);
       this.bones.Bip01_L_Forearm?.rotateZ(a * 0.5);
       this.bones.Bip01_R_Forearm?.rotateZ(b * 0.5);
+    } else if (pose === 'foos') {
+      // Foosball: quick twists of the wrists on the rod handles, a little body sway.
+      const a = Math.sin(t * 9 + phase) * 0.35;
+      this.bones.Bip01_L_Hand?.rotateX(a);
+      this.bones.Bip01_R_Hand?.rotateX(-a);
+      this.bones.Bip01_L_Forearm?.rotateZ(Math.sin(t * 4 + phase) * 0.08);
+      this.bones.Bip01_R_Forearm?.rotateZ(Math.cos(t * 4 + phase) * 0.08);
     } else if (pose === 'sleep') {
       // Napping: head dropped forward, slow breathing.
       this.bones.Bip01_Neck?.rotateZ(0.35);
@@ -159,8 +178,8 @@ export class Person {
 }
 
 /** Loads (once) the avatar and its gender's clips, then builds a person for an agent. */
-export async function makePerson(index: number, agentId: string): Promise<Person> {
-  const avatar = AVATARS[index % AVATARS.length];
+export async function makePerson(index: number, agentId: string, avatarName?: string): Promise<Person> {
+  const avatar = avatarName ?? AVATARS[index % AVATARS.length];
   const [a, c] = await Promise.all([load(avatar), load(avatar.includes('female') ? 'anims_female' : 'anims_male')]);
   return new Person(a, c, agentId);
 }

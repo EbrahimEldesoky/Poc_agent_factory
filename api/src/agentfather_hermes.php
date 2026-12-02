@@ -13,7 +13,8 @@ require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/agent_ops.php';
 
-const AF_TURN_LOCK = 7_406_221_102;
+/** Advisory lock class for Agent Father turns (the second key is the account). */
+const AF_TURN_LOCK_CLASS = 74_062_211;
 
 /** @internal Allows unit/contract tests to mock the isolated Hermes HTTP API server. */
 function set_hermes_handler(?callable $handler): void
@@ -30,15 +31,24 @@ function hermes_handler(?callable $override = null, bool $replace = false): ?cal
     return $handler;
 }
 
-function af_mcp_token(): string
+/**
+ * Each account's Agent Father gets its own MCP token, naming the account: "<tenant id>.<hmac>".
+ * Its tool calls can then only read or change that account's agents.
+ */
+function af_mcp_token(string $tenantId): string
 {
     $secret = (string)getenv('SESSION_SECRET');
-    return hash_hmac('sha256', 'agentfather-mcp-v1', $secret);
+    return $tenantId . '.' . hash_hmac('sha256', "agentfather-mcp-v2:$tenantId", $secret);
 }
 
-function af_mcp_authorize(?string $provided): bool
+/** The account a valid MCP token belongs to, or null. */
+function af_mcp_authorize(?string $provided): ?string
 {
-    return verify_csrf_token(af_mcp_token(), $provided);
+    $tenant = explode('.', (string)$provided, 2)[0];
+    if (!is_uuid($tenant)) {
+        return null;
+    }
+    return verify_csrf_token(af_mcp_token($tenant), $provided) ? $tenant : null;
 }
 
 function hermes_api_call(array $runtime, string $method, string $path, ?array $json = null, int $timeout = 150): array
@@ -294,16 +304,18 @@ function af_chat_send_message(string $chatId, array $u, string $rawText): array
     );
 
     try {
+        // This account's own Agent Father (its own container, model key and token).
         $runtime = broker('POST', '/agentfather/runtime/ensure', [
             'mcp_url' => 'http://api:8000/internal/mcp',
-            'mcp_token' => af_mcp_token(),
-        ], [], 90);
+            'mcp_token' => af_mcp_token($u['tenant_id']),
+        ], ['scope' => key_scope_for($u['tenant_id'])], 90);
     } catch (StepError $e) {
         $code = $e->getCode();
         api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
     }
 
-    pdo()->exec('SELECT pg_advisory_lock(' . AF_TURN_LOCK . ')');
+    // One turn at a time per account (the tool calls of a turn find it by account), accounts in parallel.
+    q('SELECT pg_advisory_lock(' . AF_TURN_LOCK_CLASS . ', hashtext(?))', $u['tenant_id']);
     $turnId = uuid4();
     try {
         q(
@@ -320,7 +332,7 @@ function af_chat_send_message(string $chatId, array $u, string $rawText): array
             $chat['id'],
             $turnId
         );
-        pdo()->exec('SELECT pg_advisory_unlock(' . AF_TURN_LOCK . ')');
+        q('SELECT pg_advisory_unlock(' . AF_TURN_LOCK_CLASS . ', hashtext(?))', $u['tenant_id']);
     }
 
     $fresh = af_chat_row($chat['id'], $u);
@@ -451,6 +463,11 @@ function af_reject_proposal(string $proposalId, array $u): array
 function af_mcp_tools(): array
 {
     return [
+        [
+            'name' => 'get_company_profile',
+            'description' => "The user's company: name, field of activity and what it does. Read it before designing or editing agents, so they fit this business. Every deployed agent already receives it.",
+            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
+        ],
         [
             'name' => 'list_agents',
             'description' => 'List all non-deleted AI agents in Agent Factory with their state, runtime, model, skills, features, and channel.',
@@ -722,10 +739,16 @@ function validate_pending_questions(mixed $raw): array
     return ['id' => uuid4(), 'questions' => $clean];
 }
 
-function mcp_active_context(): array
+/** The turn in progress of the account whose Agent Father is calling (from its MCP token). */
+function mcp_active_context(?string $tenantId = null): array
 {
+    $tenantId ??= $GLOBALS['af_mcp_tenant'] ?? null;
+    if (!is_string($tenantId) || !is_uuid($tenantId)) {
+        api_fail(401, 'Unknown Agent Father account.');
+    }
     $row = q1(
-        'SELECT id AS chat_id, tenant_id, user_id FROM agentfather_chats WHERE active_turn_id IS NOT NULL AND active_turn_expires_at > now() ORDER BY updated_at DESC LIMIT 1'
+        'SELECT id AS chat_id, tenant_id, user_id FROM agentfather_chats WHERE tenant_id=? AND active_turn_id IS NOT NULL AND active_turn_expires_at > now() ORDER BY updated_at DESC LIMIT 1',
+        $tenantId
     );
     if (!$row) {
         api_fail(409, 'No active Agent Father turn context.');
@@ -759,6 +782,10 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
                 $u['tenant_id']
             );
             return ['agent_id' => $a['id'], 'name' => $a['name'], 'state' => $a['state'], 'events' => $events];
+
+        case 'get_company_profile':
+            return ['company' => company_profile($u['tenant_id'])
+                ?? 'Not set yet: ask the user to fill in their company profile (Company in the dashboard).'];
 
         case 'list_connected_providers':
             $models = [];

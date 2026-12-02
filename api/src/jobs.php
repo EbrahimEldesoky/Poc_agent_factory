@@ -3,6 +3,7 @@ declare(strict_types=1);
 /* Postgres-backed job queue + reconciler. Hands create/enable/disable/delete jobs to the broker. */
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/company.php';
 
 final class StepError extends RuntimeException {}
 
@@ -93,7 +94,8 @@ function enqueue(array $agent, string $type): ?string
     return $id;
 }
 
-function manifest(array $a): array
+/** What the broker deploys; `company` is the account's company profile, given to the agent. */
+function manifest(array $a, ?array $company = null, string $keyScope = ''): array
 {
     $m = [
         'agent_id' => $a['id'],
@@ -118,6 +120,12 @@ function manifest(array $a): array
         if (is_array($features) && $features !== []) {
             $m['features'] = $features;
         }
+    }
+    if ($company !== null) {
+        $m['company'] = $company;
+    }
+    if ($keyScope !== '') {
+        $m['key_scope'] = $keyScope; // the account's own model key (never another account's)
     }
     return $m;
 }
@@ -254,7 +262,7 @@ function run_job(array $job): void
                     fn() => broker('POST', "/images/{$a['runtime']}/pull", null, [], BROKER_PULL_TIMEOUT),
                     BROKER_PULL_TIMEOUT
                 );
-                $res = $step('create_container', fn() => broker('POST', "/agents/$aid/create", manifest($a), $dataQuery));
+                $res = $step('create_container', fn() => broker('POST', "/agents/$aid/create", manifest($a, company_profile($a['tenant_id']), key_scope_for($a['tenant_id'])), $dataQuery));
                 set_agent($aid, ['container_id' => $res['container_id']]);
                 $step('start_and_health_check', fn() => broker('POST', "/agents/$aid/start"));
                 set_agent($aid, ['state' => 'active', 'state_reason' => null]);

@@ -24,3 +24,7 @@ SOFTWARE.
 These avatars and animations come from Microsoft Rocketbox (https://github.com/microsoft/Microsoft-Rocketbox),
 converted to glTF for Agent Factory with tools/avatars/convert.html (textures downscaled to 1024 px,
 animations reduced to the body bones, 20 fps, at most 12 s per clip).
+
+Avatars used (Rocketbox Assets/Avatars/Adults): casual_female_01 = Female_Adult_08, casual_female_02 = Female_Adult_13,
+casual_female_03 = Female_Adult_17, casual_female_04 = Female_Adult_09, casual_male_01 = Male_Adult_08,
+casual_male_02 = Male_Adult_09, casual_male_03 = Male_Adult_12, casual_male_04 = Male_Adult_06, casual_senior_01 = Male_Adult_14.

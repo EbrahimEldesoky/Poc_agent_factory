@@ -49,6 +49,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .lbl b { font-weight: 650; }
 .lbl.sel { outline: 2px solid var(--accent); }
 .lbl .st { color: var(--muted); }
+.lbl.af { background: #20232c; color: #f3e3b2; }
+.lbl.af .st { color: #c9b98a; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--grey); flex: none; }
 .s-working .dot, .pill.s-working { background: var(--blue); }
 .s-thinking .dot, .pill.s-thinking { background: var(--violet); }
@@ -96,6 +98,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .tab-body { overflow: auto; padding: 10px 14px 14px; min-height: 120px; flex: 1; }
 .feed { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .feed li { display: grid; grid-template-columns: 62px 18px 1fr; gap: 6px; font-size: 12.5px; align-items: start; }
+.feed li.note { display: block; }
 .feed time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .feed .ic { text-align: center; }
 .feed .tx { overflow-wrap: anywhere; }
@@ -151,3 +154,17 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
   .agent-list { top: 112px; }
   .settings { top: 112px; left: 12px; right: 12px; width: auto; }
 }
+
+/* ---------- coffee break popup */
+.coffee-pop { position: absolute; left: 0; top: 0; width: 280px; max-height: 220px; overflow: auto; pointer-events: auto;
+  background: rgba(255, 252, 245, 0.97); border-radius: 14px; padding: 8px 12px 10px; font-size: 12.5px; line-height: 1.4;
+  box-shadow: 0 10px 28px rgba(40, 25, 10, 0.25); border: 1px solid #f0e2c8; will-change: transform; transition: opacity .2s; }
+.coffee-pop header { display: flex; align-items: center; justify-content: space-between; font-weight: 700; color: #6b4b2a; margin-bottom: 4px; }
+.coffee-pop header button { border: 0; background: none; cursor: pointer; color: #a08a6c; }
+.coffee-pop p { margin: 4px 0; overflow-wrap: anywhere; }
+.coffee-pop .think { display: inline-flex; }
+
+/* ---------- cinematic finish: soft vignette over the 3D view, lighting picker */
+#stage::after { content: ""; position: fixed; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 75% 70% at 50% 48%, transparent 58%, rgba(6, 8, 18, 0.26) 100%); }
+.settings select { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; background: #fff; color: var(--ink); }

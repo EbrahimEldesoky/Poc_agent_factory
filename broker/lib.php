@@ -261,7 +261,7 @@ function validate_manifest(array $m, string $id): array
         'agent_id', 'name', 'job', 'instructions', 'prohibited_tasks', 'channel_type', 'secret_ref',
         'runtime', 'model', 'allowed_users',
     ];
-    $optional = ['skills', 'features'];
+    $optional = ['skills', 'features', 'company', 'key_scope'];
     if (array_diff(array_keys($m), [...$required, ...$optional]) || array_diff($required, array_keys($m))) {
         fail(422, 'manifest: wrong fields');
     }
@@ -298,6 +298,16 @@ function validate_manifest(array $m, string $id): array
     foreach ($m['allowed_users'] as $u) {
         if (!is_string($u) || !preg_match('/^\d{3,15}$/', $u)) {
             fail(422, 'manifest: invalid Telegram user id');
+        }
+    }
+    if (array_key_exists('key_scope', $m)) {
+        $m['key_scope'] = key_scope($m['key_scope']);
+    }
+    if (array_key_exists('company', $m)) {
+        $c = $m['company'];
+        if (!is_array($c) || array_diff(array_keys($c), ['name', 'domain', 'description']) || !$len($c['name'] ?? null, 2, 80)
+            || !$len($c['domain'] ?? null, 2, 80) || !is_string($c['description'] ?? null) || mb_strlen($c['description']) > 600) {
+            fail(422, 'manifest: invalid company');
         }
     }
     $skills = $m['skills'] ?? [];
@@ -566,11 +576,30 @@ function agents_md(array $m): string
 {
     $features = $m['features'] ?? [];
     $enabledSkills = array_values(array_filter($m['skills'] ?? [], fn($s) => ($s['enabled'] ?? true) === true));
+    $company = $m['company'] ?? null;
     $lines = [
         "# {$m['name']}", '',
-        "You are **{$m['name']}**, an AI agent for this company. Your job: {$m['job']}", '',
-        '## Instructions', '', $m['instructions'], '',
+        $company
+            ? "You are **{$m['name']}**, an AI agent working for **{$company['name']}**. Your job: {$m['job']}"
+            : "You are **{$m['name']}**, an AI agent for this company. Your job: {$m['job']}",
+        '',
     ];
+    if ($company) {
+        // The company the agent represents: it speaks for it and stays within its field.
+        $flat = fn(string $v) => trim(preg_replace('/\s+/u', ' ', $v) ?? '');
+        array_push($lines, '## Company', '', '- Name: ' . $flat($company['name']), '- Field of activity: ' . $flat($company['domain']));
+        if (trim($company['description']) !== '') {
+            $lines[] = '- What the company does: ' . $flat($company['description']);
+        }
+        array_push(
+            $lines,
+            '',
+            "You represent {$flat($company['name'])}: answer as a member of its team, use the vocabulary of its field, and keep "
+            . 'your help relevant to its activity. When asked who you work for, name the company.',
+            ''
+        );
+    }
+    array_push($lines, '## Instructions', '', $m['instructions'], '');
     $featureLines = [];
     if (!empty($features['welcome_message'])) {
         $featureLines[] = '- First-message greeting to adapt to the user language: ' . $features['welcome_message'];
@@ -744,6 +773,28 @@ const AF_DEFAULT_MODELS = [
     'openai' => 'gpt-4.1',
 ];
 
+/**
+ * Whose model keys and Agent Father: '' is the platform owner's account (the original files and the
+ * .env keys), otherwise an account (tenant) id. Accounts never see or use each other's keys.
+ */
+function key_scope(mixed $s): string
+{
+    $s = is_string($s) ? strtolower(trim($s)) : '';
+    if ($s === '') {
+        return '';
+    }
+    if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $s)) {
+        fail(422, 'invalid key scope');
+    }
+    return $s;
+}
+
+/** File-name part of a scope ('' for the owner's account). */
+function scope_tag(string $scope): string
+{
+    return $scope === '' ? '' : str_replace('-', '', $scope) . '_';
+}
+
 function provider_id(string $p): string
 {
     if (!in_array($p, PROVIDERS, true)) {
@@ -801,29 +852,32 @@ function verify_provider_live(string $provider, string $kind, string $value): bo
     return $code === 200;
 }
 
-function provider_file(string $provider, string $secretsDir = SECRETS_DIR): string
+function provider_file(string $provider, string $secretsDir = SECRETS_DIR, string $scope = ''): string
 {
-    return "$secretsDir/provider_$provider.json";
+    return "$secretsDir/provider_" . scope_tag($scope) . "$provider.json";
 }
 
 /** Marker written when the owner removes a provider, so a .env fallback key is ignored too. */
-function provider_off_file(string $provider, string $secretsDir = SECRETS_DIR): string
+function provider_off_file(string $provider, string $secretsDir = SECRETS_DIR, string $scope = ''): string
 {
-    return "$secretsDir/provider_$provider.off";
+    return "$secretsDir/provider_" . scope_tag($scope) . "$provider.off";
 }
 
 /** @return array{kind: string, value: string, source: string}|null */
-function provider_credential(string $provider, string $secretsDir = SECRETS_DIR): ?array
+function provider_credential(string $provider, string $secretsDir = SECRETS_DIR, string $scope = ''): ?array
 {
-    if (is_file(provider_off_file($provider, $secretsDir))) {
+    if (is_file(provider_off_file($provider, $secretsDir, $scope))) {
         return null;
     }
-    $raw = @file_get_contents(provider_file($provider, $secretsDir));
+    $raw = @file_get_contents(provider_file($provider, $secretsDir, $scope));
     if ($raw !== false) {
         $d = json_decode($raw, true);
         if (is_array($d) && is_string($d['value'] ?? null) && is_string($d['kind'] ?? null)) {
             return ['kind' => $d['kind'], 'value' => $d['value'], 'source' => 'page'];
         }
+    }
+    if ($scope !== '') {
+        return null; // the .env keys belong to the platform owner's account only
     }
     $env = fn(string $k) => (string)(getenv($k) ?: '');
     return match ($provider) {
@@ -836,18 +890,18 @@ function provider_credential(string $provider, string $secretsDir = SECRETS_DIR)
 }
 
 /** Status only: never returns a credential value. */
-function providers_status(string $secretsDir = SECRETS_DIR): array
+function providers_status(string $secretsDir = SECRETS_DIR, string $scope = ''): array
 {
     $out = [];
     foreach (PROVIDERS as $p) {
-        $c = provider_credential($p, $secretsDir);
+        $c = provider_credential($p, $secretsDir, $scope);
         $out[] = ['id' => $p, 'configured' => $c !== null, 'source' => $c['source'] ?? null, 'kind' => $c['kind'] ?? null];
     }
     return $out;
 }
 
 /** @param callable(string, string, string): bool $verify */
-function store_provider_credential(string $provider, string $raw, callable $verify, string $secretsDir = SECRETS_DIR): void
+function store_provider_credential(string $provider, string $raw, callable $verify, string $secretsDir = SECRETS_DIR, string $scope = ''): void
 {
     $value = trim($raw);
     $kind = provider_key_kind($provider, $value);
@@ -860,26 +914,26 @@ function store_provider_credential(string $provider, string $raw, callable $veri
         @unlink($tmp);
         throw new RuntimeException('Failed to write provider credential');
     }
-    if (!chmod($tmp, 0600) || !rename($tmp, provider_file($provider, $secretsDir))) {
+    if (!chmod($tmp, 0600) || !rename($tmp, provider_file($provider, $secretsDir, $scope))) {
         @unlink($tmp);
         throw new RuntimeException('Failed to finalize provider credential');
     }
-    @unlink(provider_off_file($provider, $secretsDir));
+    @unlink(provider_off_file($provider, $secretsDir, $scope));
 }
 
 /** Removes the page key and disables any .env fallback for this provider. */
-function delete_provider_credential(string $provider, string $secretsDir = SECRETS_DIR): void
+function delete_provider_credential(string $provider, string $secretsDir = SECRETS_DIR, string $scope = ''): void
 {
-    @unlink(provider_file($provider, $secretsDir));
-    if (file_put_contents(provider_off_file($provider, $secretsDir), '') === false) {
+    @unlink(provider_file($provider, $secretsDir, $scope));
+    if (file_put_contents(provider_off_file($provider, $secretsDir, $scope), '') === false) {
         throw new RuntimeException('Failed to disable provider');
     }
 }
 
 /** The env var each runtime reads for this provider and credential type. */
-function model_env(array $model, string $runtime, string $secretsDir = SECRETS_DIR): string
+function model_env(array $model, string $runtime, string $secretsDir = SECRETS_DIR, string $scope = ''): string
 {
-    $c = provider_credential($model['provider'], $secretsDir);
+    $c = provider_credential($model['provider'], $secretsDir, $scope);
     if ($c === null) {
         fail(500, 'The selected model provider is not connected. Open Model providers and connect it.');
     }
@@ -1059,7 +1113,7 @@ function ensure_image(string $image, ?callable $transport = null): bool
 function runtime_spec(array $m, string $vname): array
 {
     $model = model_spec($m['model']);
-    $modelEnv = model_env($model, $m['runtime']);
+    $modelEnv = model_env($model, $m['runtime'], SECRETS_DIR, $m['key_scope'] ?? ''); // the account's own key
     $enabledSkills = array_values(array_filter($m['skills'] ?? [], fn($s) => ($s['enabled'] ?? true) === true));
     $features = $m['features'] ?? [];
     if ($m['runtime'] === 'hermes') {
@@ -1135,14 +1189,14 @@ function tar(array $files, int $uid): string
 
 // ---------------------------------------------------------------- Agent Father (isolated Hermes runtime + provider)
 
-function af_provider_file(string $secretsDir = SECRETS_DIR): string
+function af_provider_file(string $secretsDir = SECRETS_DIR, string $scope = ''): string
 {
-    return "$secretsDir/agentfather_provider.json";
+    return "$secretsDir/agentfather_provider" . ($scope === '' ? '' : '_' . rtrim(scope_tag($scope), '_')) . '.json';
 }
 
-function af_provider_off_file(string $secretsDir = SECRETS_DIR): string
+function af_provider_off_file(string $secretsDir = SECRETS_DIR, string $scope = ''): string
 {
-    return "$secretsDir/agentfather_provider.off";
+    return "$secretsDir/agentfather_provider" . ($scope === '' ? '' : '_' . rtrim(scope_tag($scope), '_')) . '.off';
 }
 
 function af_provider_model_valid(string $model): bool
@@ -1151,12 +1205,12 @@ function af_provider_model_valid(string $model): bool
 }
 
 /** @return array{provider: string, model: string, kind: string, value: string, source: string}|null */
-function af_provider_credential(string $secretsDir = SECRETS_DIR): ?array
+function af_provider_credential(string $secretsDir = SECRETS_DIR, string $scope = ''): ?array
 {
-    if (is_file(af_provider_off_file($secretsDir))) {
+    if (is_file(af_provider_off_file($secretsDir, $scope))) {
         return null;
     }
-    $raw = @file_get_contents(af_provider_file($secretsDir));
+    $raw = @file_get_contents(af_provider_file($secretsDir, $scope));
     if ($raw !== false) {
         $d = json_decode($raw, true);
         if (is_array($d) && in_array($d['provider'] ?? '', AF_PROVIDERS, true)
@@ -1173,7 +1227,7 @@ function af_provider_credential(string $secretsDir = SECRETS_DIR): ?array
         }
     }
     $envProvider = strtolower(trim((string)(getenv('AGENT_FATHER_PROVIDER') ?: '')));
-    if (!in_array($envProvider, AF_PROVIDERS, true)) {
+    if ($scope !== '' || !in_array($envProvider, AF_PROVIDERS, true)) {
         return null;
     }
     $envKey = trim((string)(getenv('AGENT_FATHER_API_KEY') ?: ''));
@@ -1201,9 +1255,9 @@ function af_provider_credential(string $secretsDir = SECRETS_DIR): ?array
 }
 
 /** Public status only: never returns credential value. */
-function af_provider_status(string $secretsDir = SECRETS_DIR): array
+function af_provider_status(string $secretsDir = SECRETS_DIR, string $scope = ''): array
 {
-    $c = af_provider_credential($secretsDir);
+    $c = af_provider_credential($secretsDir, $scope);
     return [
         'configured' => $c !== null,
         'provider' => $c['provider'] ?? null,
@@ -1216,7 +1270,7 @@ function af_provider_status(string $secretsDir = SECRETS_DIR): array
 }
 
 /** @param callable(string, string, string): bool $verify */
-function store_af_provider_credential(string $provider, ?string $model, string $raw, callable $verify, string $secretsDir = SECRETS_DIR): void
+function store_af_provider_credential(string $provider, ?string $model, string $raw, callable $verify, string $secretsDir = SECRETS_DIR, string $scope = ''): void
 {
     $p = af_provider_id($provider);
     $m = trim((string)($model ?? ''));
@@ -1240,27 +1294,28 @@ function store_af_provider_credential(string $provider, ?string $model, string $
         @unlink($tmp);
         throw new RuntimeException('Failed to write Agent Father provider credential');
     }
-    if (!chmod($tmp, 0600) || !rename($tmp, af_provider_file($secretsDir))) {
+    if (!chmod($tmp, 0600) || !rename($tmp, af_provider_file($secretsDir, $scope))) {
         @unlink($tmp);
         throw new RuntimeException('Failed to finalize Agent Father provider credential');
     }
-    @unlink(af_provider_off_file($secretsDir));
+    @unlink(af_provider_off_file($secretsDir, $scope));
 }
 
-function delete_af_provider_credential(string $secretsDir = SECRETS_DIR): void
+function delete_af_provider_credential(string $secretsDir = SECRETS_DIR, string $scope = ''): void
 {
-    @unlink(af_provider_file($secretsDir));
+    @unlink(af_provider_file($secretsDir, $scope));
     if (!is_dir($secretsDir) && !@mkdir($secretsDir, 0700, true)) {
         throw new RuntimeException('Secrets directory unavailable');
     }
-    if (file_put_contents(af_provider_off_file($secretsDir), '') === false) {
+    if (file_put_contents(af_provider_off_file($secretsDir, $scope), '') === false) {
         throw new RuntimeException('Failed to disable Agent Father provider');
     }
 }
 
-function af_gateway_key(string $secretsDir = SECRETS_DIR): string
+function af_gateway_key(string $secretsDir = SECRETS_DIR, string $scope = ''): string
 {
-    $path = "$secretsDir/agentfather_gateway_key";
+    // One gateway key per Agent Father: one account's Agent Father cannot call another's.
+    $path = "$secretsDir/agentfather_gateway_key" . ($scope === '' ? '' : '_' . rtrim(scope_tag($scope), '_'));
     $existing = @file_get_contents($path);
     if (is_string($existing) && preg_match('/^[a-f0-9]{64}$/', trim($existing))) {
         return trim($existing);
@@ -1469,7 +1524,7 @@ The owner may talk to you from the **Web UI**, **Telegram**, or **WhatsApp** —
 ## Mandatory Dimension-Driven Clarification (`ask_user_question`)
 Whenever the user asks to create, edit, configure, or explore an agent (or asks any open-ended request with multiple dimensions/decisions):
 1. **Think through all dimensions first**: purpose, domain workflow, target audience, language/dialect, tone, business rules, red lines, runtime (`openclaw` vs `hermes`), connected model, Telegram access (open vs allowlist), skills (`SKILL.md`), and features (`memory`, `web_search`, `reasoning`, `auto_escalate`, `response_style`, `welcome_message`).
-2. **Gather live state if needed**: call `list_connected_providers`, `list_agents`, or `list_skill_catalog`.
+2. **Know the company first**: call `get_company_profile` at the start of every conversation about agents. Design every agent for that company (its name, field of activity, customers, vocabulary): suggest jobs, instructions, red lines and skills that fit its business, and never ask the user what their company does if the profile already says it. Gather other live state if needed with `list_connected_providers`, `list_agents`, or `list_skill_catalog`.
 3. **CRITICAL — You MUST call `ask_user_question` (`mcp__agent_factory__ask_user_question`) BEFORE ending your turn** whenever clarification is needed:
    - **NEVER** end a turn with "Let's start with some details", plain-text questions, or bulleted options instead of invoking `ask_user_question`. Calling `ask_user_question` is the ONLY way interactive options appear for the user.
    - Ask 1 focused question per turn (or up to 3 closely related questions) covering key dimensions, with 2–5 tailored clickable options (`label` + brief `description`).
@@ -1481,7 +1536,7 @@ Whenever the user asks to create, edit, configure, or explore an agent (or asks 
    - **Never ask the user to paste a Telegram bot token in normal conversation.** `propose_create_agent` shows a secure confirmation prompt where the token goes straight to the secrets store.
 
 ## What You Can Do
-1. **Inspect & Audit**: `list_agents`, `get_agent`, `get_agent_logs`, `list_connected_providers`, `list_skill_catalog`.
+1. **Inspect & Audit**: `get_company_profile`, `list_agents`, `get_agent`, `get_agent_logs`, `list_connected_providers`, `list_skill_catalog`.
 2. **Create New Agents**: `propose_create_agent`.
 3. **Edit Existing Agents**: `propose_edit_agent` (name, job, instructions, prohibited tasks, model, runtime, allowed Telegram users).
 4. **Manage Skills**: `propose_manage_skills` (attach catalog skills or write custom `SKILL.md` skills, toggle, remove).
@@ -1496,9 +1551,10 @@ Whenever the user asks to create, edit, configure, or explore an agent (or asks 
 MD;
 }
 
-function af_container_name(): string
+/** Each account has its own Agent Father container (the owner's keeps its original name). */
+function af_container_name(string $scope = ''): string
 {
-    return getenv('AGENT_FATHER_CONTAINER') ?: 'af-agentfather';
+    return $scope === '' ? (getenv('AGENT_FATHER_CONTAINER') ?: 'af-agentfather') : 'af-father-' . rtrim(scope_tag($scope), '_');
 }
 
 function af_volume_name(string $cname): string
@@ -1536,10 +1592,10 @@ function remove_agentfather_container(?string $cname = null, ?callable $transpor
     throw new RuntimeException("Docker cleanup DELETE /containers/$name failed: $msg");
 }
 
-function agentfather_runtime_status(string $secretsDir = SECRETS_DIR, ?callable $transport = null): array
+function agentfather_runtime_status(string $secretsDir = SECRETS_DIR, ?callable $transport = null, string $scope = ''): array
 {
-    $prov = af_provider_status($secretsDir);
-    $cname = af_container_name();
+    $prov = af_provider_status($secretsDir, $scope);
+    $cname = af_container_name($scope);
     $c = container($cname, $transport);
     return [
         'configured' => $prov['configured'],
@@ -1556,9 +1612,10 @@ function ensure_agentfather_runtime(
     string $mcpUrl,
     string $mcpToken,
     string $secretsDir = SECRETS_DIR,
-    ?callable $transport = null
+    ?callable $transport = null,
+    string $scope = ''
 ): array {
-    $cred = af_provider_credential($secretsDir);
+    $cred = af_provider_credential($secretsDir, $scope);
     if ($cred === null) {
         fail(409, 'Connect an Agent Father provider on the Model providers page first.');
     }
@@ -1568,7 +1625,7 @@ function ensure_agentfather_runtime(
     if (strlen($mcpToken) < 16 || strlen($mcpToken) > 256) {
         fail(422, 'invalid mcp_token');
     }
-    $gwKey = af_gateway_key($secretsDir);
+    $gwKey = af_gateway_key($secretsDir, $scope);
     $image = runtime_image('hermes');
     $hermesConfig = af_hermes_config($cred['provider'], $cred['model'], $mcpUrl);
     $soulMd = af_soul_md();
@@ -1578,7 +1635,7 @@ function ensure_agentfather_runtime(
         hash('sha256', $hermesConfig), hash('sha256', $soulMd),
     ]));
 
-    $cname = af_container_name();
+    $cname = af_container_name($scope);
     $existing = container($cname, $transport);
     if ($existing && ($existing['State']['Running'] ?? false)
         && ($existing['State']['Health']['Status'] ?? '') === 'healthy'
@@ -1600,6 +1657,7 @@ function ensure_agentfather_runtime(
     $labels = [
         'af.managed' => 'true',
         'af.role' => 'agentfather',
+        'af.scope' => $scope,
         'af.config_hash' => $configHash,
     ];
 

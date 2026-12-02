@@ -3,7 +3,9 @@
 type AgentState = 'starting' | 'active' | 'unhealthy' | 'stopping' | 'inactive' | 'failed' | 'delete_failed';
 type JobType = 'create' | 'enable' | 'disable' | 'delete' | 'reconfigure';
 type Runtime = 'openclaw' | 'hermes';
-type ViewName = 'agents' | 'providers' | 'agentfather';
+type ViewName = 'agents' | 'company' | 'providers' | 'agentfather';
+
+interface Company { name: string; domain: string; description: string }
 
 const RUNTIME_LABEL: Record<Runtime, string> = {openclaw: 'OpenClaw', hermes: 'Hermes Agent'};
 const MODEL_LABEL: Record<string, string> = {
@@ -358,10 +360,15 @@ const afApplyingProposal = new Set<string>();
 let catalogCache: CatalogResponse | null = null;
 let currentView: ViewName = 'agents';
 
-/** Three tabs: Agents, Model providers, and Agent Father. */
+/** The account's company profile (every agent of the account is told about it). */
+let company: Company | null = null;
+
+/** Tabs: Agents, Company, Model providers, and Agent Father. */
 function showView(view: ViewName): void {
   currentView = view;
   $('#view-agents').hidden = view !== 'agents';
+  $('#view-company').hidden = view !== 'company';
+  $('#nav-company').classList.toggle('active', view === 'company');
   $('#view-providers').hidden = view !== 'providers';
   $('#view-agentfather').hidden = view !== 'agentfather';
   $('#nav-agents').classList.toggle('active', view === 'agents');
@@ -370,7 +377,7 @@ function showView(view: ViewName): void {
   if (view !== 'agents' && side) closeSide();
   if (view !== 'providers') stopWaPoll();
   else syncWaPoll();
-  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : '';
+  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : '';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
@@ -1817,12 +1824,65 @@ async function saveEditModal(e: SubmitEvent): Promise<void> {
   saveBtn.disabled = false;
 }
 
+// ---------------------------------------------------------------- company profile
+function openCompany(notice: string | null = null): void {
+  showView('company');
+  const f = $<HTMLFormElement>('#company-form');
+  (f.elements.namedItem('name') as HTMLInputElement).value = company?.name ?? '';
+  (f.elements.namedItem('domain') as HTMLInputElement).value = company?.domain ?? '';
+  (f.elements.namedItem('description') as HTMLTextAreaElement).value = company?.description ?? '';
+  $('#company-notice').textContent = notice ?? '';
+  $('#company-notice').hidden = !notice;
+  $('#company-err').hidden = true;
+  $('#company-ok').hidden = true;
+}
+
+async function saveCompany(): Promise<void> {
+  const f = $<HTMLFormElement>('#company-form');
+  const data = new FormData(f);
+  const first = company === null;
+  const btn = $<HTMLButtonElement>('#company-save');
+  btn.disabled = true;
+  $('#company-err').hidden = true;
+  try {
+    const res = await api<{company: Company; agents_updating: number}>('/company', {method: 'PUT', body: {
+      name: data.get('name'), domain: data.get('domain'), description: data.get('description'),
+      apply_to_agents: data.get('apply_to_agents') === 'on',
+    }});
+    company = res.company;
+    $('#me').textContent = `${$('#me').textContent?.split(' · ')[0] ?? ''} · ${company.name}`;
+    $('#company-ok').textContent = res.agents_updating
+      ? `Saved. ${res.agents_updating} running agent${res.agents_updating > 1 ? 's are' : ' is'} being updated.`
+      : 'Saved. New agents will know your company.';
+    $('#company-ok').hidden = false;
+    $('#company-notice').hidden = true;
+    if (first) {
+      // Next onboarding step: the model providers (or the agents list when the platform already has them).
+      const list = await loadProviders().catch(() => [] as ProviderStatus[]);
+      if (!list.some((p) => p.configured)) void openProviders('Now add your AI model keys: Claude, Gemini or Groq. They are yours only: other accounts never see or use them.');
+      else showView('agents');
+    }
+  } catch (err) {
+    $('#company-err').textContent = (err as Error).message;
+    $('#company-err').hidden = false;
+  }
+  btn.disabled = false;
+}
+
 // ---------------------------------------------------------------- events
 $('#create').addEventListener('click', () => void startChat());
 $('#open-af').addEventListener('click', () => void openAgentFather());
 $('#nav-providers').addEventListener('click', (e) => {
   e.preventDefault();
   void openProviders();
+});
+$('#nav-company').addEventListener('click', (e) => {
+  e.preventDefault();
+  openCompany();
+});
+$('#company-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  void saveCompany();
 });
 $('#nav-agents').addEventListener('click', (e) => {
   e.preventDefault();
@@ -2143,11 +2203,22 @@ $('#rows').addEventListener('click', async (e) => {
 });
 
 void (async () => {
-  const me = await api<{email: string; csrf_token?: string}>('/me');
+  const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean}>('/me');
+  // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
+  const channelsOn = me.af_channels !== false;
+  $('#af-chan-section').hidden = !channelsOn;
+  $('#af-chan-launchers').hidden = !channelsOn;
   csrfToken = me.csrf_token ?? '';
-  $('#me').textContent = me.email;
+  company = me.company ?? null;
+  $('#me').textContent = company ? `${me.email} · ${company.name}` : me.email;
   renderAfChannelButtons();
   await refresh();
+  // First visit of an account without a company profile: describe the company before anything else.
+  if (!company) {
+    openCompany('Welcome! Tell us about your company first: every agent you create will know who it works for.');
+    return void setInterval(() => void refresh(), 2000);
+  }
+  if (location.hash === '#company') openCompany();
   try {
     const [list] = await Promise.all([loadProviders(), loadAfProvider(), loadAfChannels().catch(() => null)]);
     if (!list.some((p) => p.configured)) {

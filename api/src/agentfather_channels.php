@@ -24,9 +24,14 @@ function af_channels_authorize(?string $provided): bool
     return verify_csrf_token($expected, $provided);
 }
 
+/**
+ * The Telegram bot and the WhatsApp session of Agent Father are the platform's own (one gateway for the
+ * server): they act for the platform owner's account (OWNER_EMAIL), never for another account.
+ */
 function af_channel_owner_user(): array
 {
-    $u = q1("SELECT id, tenant_id, email, role FROM users ORDER BY CASE WHEN role='owner' THEN 0 ELSE 1 END, id ASC LIMIT 1");
+    $email = strtolower(trim((string)(getenv('OWNER_EMAIL') ?: 'owner@acme.test')));
+    $u = q1('SELECT id, tenant_id, email, role FROM users WHERE email=?', $email);
     if (!$u) {
         api_fail(409, 'Platform owner account is not initialized yet.');
     }

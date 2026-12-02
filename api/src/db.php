@@ -96,6 +96,11 @@ CREATE TABLE IF NOT EXISTS agent_activity (
   meta jsonb NOT NULL DEFAULT '{}', UNIQUE (agent_id, source_key));
 CREATE INDEX IF NOT EXISTS agent_activity_tenant ON agent_activity (tenant_id, id);
 CREATE INDEX IF NOT EXISTS agent_activity_agent_ts ON agent_activity (agent_id, ts DESC, id DESC);
+CREATE TABLE IF NOT EXISTS agentfather_activity (
+  id bigserial PRIMARY KEY, tenant_id uuid NOT NULL, chat_id uuid NOT NULL,
+  source_key text NOT NULL UNIQUE, ts timestamptz NOT NULL, kind text NOT NULL, text text,
+  meta jsonb NOT NULL DEFAULT '{}');
+CREATE INDEX IF NOT EXISTS agentfather_activity_tenant ON agentfather_activity (tenant_id, id);
 CREATE TABLE IF NOT EXISTS agent_activity_cursor (
   agent_id uuid PRIMARY KEY, cursor text NOT NULL DEFAULT '0', live boolean NOT NULL DEFAULT false,
   checked_at timestamptz, error text);
@@ -117,6 +122,14 @@ DO $$ BEGIN
       CHECK (type IN ('create','enable','disable','delete','reconfigure'));
   END IF;
 END $$;
+-- Company profile per account (tenant): every agent of the company is told who it works for.
+CREATE TABLE IF NOT EXISTS tenants (
+  id uuid PRIMARY KEY, company_name text NOT NULL, company_domain text NOT NULL,
+  company_description text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+-- Sign-ups per IP (abuse limit), kept for a day.
+CREATE TABLE IF NOT EXISTS signup_attempts (ip text NOT NULL, at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS signup_attempts_ip ON signup_attempts (ip, at);
 -- At most one in-flight job per agent: the DB enforces it, not the UI.
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_agent ON jobs(agent_id)
   WHERE state IN ('queued','running','rolling_back');
