@@ -4,8 +4,9 @@
 // moment a real event arrives.
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
-import {Materials, computeLayout, buildRoom, addDesk, Character, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
+import {Materials, computeLayout, buildRoom, addDesk, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
 import {makePerson} from './office-people.js';
+import {NavGrid} from './office-nav.js';
 import {environment, upgradeMaterials, dressOffice, makeComposer} from './office-env.js';
 import type {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 
@@ -140,7 +141,7 @@ function defaultView(L: Layout): {pos: THREE.Vector3; target: THREE.Vector3} {
 }
 
 // ---------------------------------------------------------------- per-agent visual state
-type Place = 'desk' | 'coffee' | 'meeting' | 'sofa' | 'father' | 'booth' | 'board' | 'bar';
+type Place = 'desk' | 'coffee' | 'meeting' | 'sofa' | 'father' | 'booth' | 'board' | 'bar' | 'foos';
 type Gesture = 'wave' | 'dance' | 'stretch' | 'cheer';
 interface Seat {
   agent: OfficeAgent;
@@ -168,6 +169,7 @@ interface Seat {
   inMeeting: boolean;        // taking part in a discussion between agents (stays at the table to think)
 }
 const seats = new Map<string, Seat>();
+let nav = new NavGrid(20, 12);
 let agents: OfficeAgent[] = [];
 let cursor = 0;
 let selected: string | null = null;
@@ -202,6 +204,8 @@ function rebuild(list: OfficeAgent[]): void {
     }
   }
   layout = L;
+  nav = new NavGrid(L.width, L.depth);
+  for (const r of obstacles(L)) nav.block(r);
   const now = performance.now() / 1000;
   list.forEach((a, i) => {
     const slot = L.desks[i];
@@ -226,7 +230,7 @@ function rebuild(list: OfficeAgent[]): void {
     const seat: Seat = {
       agent: a, index: i, color, desk, ch, label, bubble, ring, screenSig: '',
       place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
-      nextAmbient: now + 15 + Math.random() * 45, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
+      nextAmbient: now + 4 + Math.random() * 10, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
       inMeeting: false,
     };
     seats.set(a.id, seat);
@@ -252,41 +256,9 @@ function deskSpot(s: Seat): Spot {
 const isSeated = (s: Seat) => s.place === 'desk' || s.place === 'sofa' || ((s.place === 'meeting' || s.place === 'father') && !!s.spot?.seated);
 
 /** Simple office routing: step out of the chair, follow the aisle in front of the desks, then go in. */
-const insideFather = (v: THREE.Vector3) => {
-  const f = layout.father;
-  return v.x < f.x1 && v.x > f.x0 && v.z > f.z0 && v.z < f.z1;
-};
-
-/** Paths in and out of Agent Father's office go through its door. */
+/** Walk around the furniture (navigation grid + A*), through doors, never across tables. */
 function route(s: Seat, to: THREE.Vector3): THREE.Vector3[] {
-  const f = layout.father;
-  const from = s.ch.root.position;
-  const head = insideFather(from) ? [f.doorIn.clone(), f.doorOut.clone()] : [];
-  if (insideFather(to)) {
-    const outside = routeOutside(s, head.length ? f.doorOut : from, f.doorOut);
-    return [...head, ...outside, f.doorIn.clone(), to.clone()];
-  }
-  return [...head, ...routeOutside(s, head.length ? f.doorOut : from, to)];
-}
-
-function routeOutside(s: Seat, p: THREE.Vector3, to: THREE.Vector3): THREE.Vector3[] {
-  const aisle = layout.desks[s.index].aisleZ;
-  const chair = layout.desks[s.index].chair;
-  const pts: THREE.Vector3[] = [];
-  if (p.distanceTo(chair) < 0.6) pts.push(new THREE.Vector3(chair.x, 0, chair.z + 0.35));
-  // Never walk through Agent Father's glass office: go around its corner when needed.
-  const f = layout.father;
-  const crosses = (z: number) => z > f.z0 - 0.4;
-  if (to.x < f.x1 + 0.4 && crosses(aisle)) {
-    const cx = f.x1 + 0.45;
-    const cz = f.z0 - 0.5;
-    pts.push(new THREE.Vector3(p.x, 0, aisle), new THREE.Vector3(cx, 0, aisle), new THREE.Vector3(cx, 0, cz), new THREE.Vector3(to.x, 0, cz));
-  } else {
-    pts.push(new THREE.Vector3(p.x, 0, aisle), new THREE.Vector3(to.x, 0, aisle));
-  }
-  if (to.distanceTo(chair) < 0.6) pts.push(new THREE.Vector3(chair.x, 0, chair.z + 0.35));
-  pts.push(to.clone());
-  return pts;
+  return nav.findPath(s.ch.root.position, to);
 }
 
 function freeSpot(spots: Spot[], place: Place, me: Seat): Spot {
@@ -304,7 +276,7 @@ function sendTo(s: Seat, place: Place, ordered: boolean, stay = 0): void {
     s.path = route(s, deskSpot(s).pos);
   } else {
     const spots = {meeting: layout.meetingSpots, sofa: layout.sofaSpots, father: layout.father.visitors,
-      booth: layout.boothSpots, board: layout.boardSpots, bar: layout.barSpots, coffee: coffeeSpots(), desk: []}[place];
+      booth: layout.boothSpots, board: layout.boardSpots, bar: layout.barSpots, foos: layout.foosSpots, coffee: coffeeSpots(), desk: []}[place];
     const spot = freeSpot(spots, place, s);
     s.spot = spot;
     s.path = route(s, spot.pos);
@@ -323,6 +295,7 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
   if (s.asleep) return {pose: 'sleep', seated: isSeated(s)};
   if (s.place === 'coffee') return {pose: 'drink', seated: false};
   if (s.place === 'booth') return {pose: 'phone', seated: false};
+  if (s.place === 'foos') return {pose: 'foos', seated: false};
   if (s.place === 'board') return {pose: 'present', seated: false};
   // At the high table people take turns: one talks while the other listens.
   if (s.place === 'bar') return {pose: Math.floor(now / 6 + s.index * 0.5) % 2 === 0 ? 'talk' : 'hear', seated: false};
@@ -373,24 +346,29 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   if (!s.ordered && s.place !== 'desk' && s.stayUntil && now > s.stayUntil && !s.path.length) sendTo(s, 'desk', false);
   // Ambient life while really idle (never during real work): coffee, lounge, a call in a booth,
   // the whiteboard, a chat at the high table with another idle colleague, a stretch.
-  if (s.place === 'desk' && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 25 && now > s.nextAmbient) {
+  if (s.place === 'desk' && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 8 && now > s.nextAmbient) {
     const r = Math.random();
-    const partner = r < 0.3 ? idlePartner(s, now) : null;
+    const partner = r < 0.55 ? idlePartner(s, now) : null;
     const stay = (a: number, b: number) => now + a + Math.random() * (b - a);
+    // Back at the desk for a while between two activities.
+    const pause = () => 10 + Math.random() * 20;
+    let until = now + 4;
     if (partner) {
-      const until = stay(20, 35);
-      sendTo(s, 'bar', false, until);
-      sendTo(partner, 'bar', false, until);
-      partner.nextAmbient = until + 40 + Math.random() * 60;
-    } else if (r < 0.48) sendTo(s, 'coffee', false, stay(10, 16));
-    else if (r < 0.64) sendTo(s, 'sofa', false, stay(20, 35));
-    else if (r < 0.79) sendTo(s, 'booth', false, stay(15, 25));
-    else if (r < 0.9) sendTo(s, 'board', false, stay(12, 20));
+      // Two idle colleagues: a foosball game or a chat at the high table.
+      const game = Math.random() < 0.6 && !foosBusy();
+      until = game ? stay(35, 60) : stay(20, 35);
+      sendTo(s, game ? 'foos' : 'bar', false, until);
+      sendTo(partner, game ? 'foos' : 'bar', false, until);
+      partner.nextAmbient = until + pause();
+    } else if (r < 0.66) sendTo(s, 'coffee', false, (until = stay(12, 20)));
+    else if (r < 0.76) sendTo(s, 'sofa', false, (until = stay(20, 35)));
+    else if (r < 0.86) sendTo(s, 'booth', false, (until = stay(15, 25)));
+    else if (r < 0.94) sendTo(s, 'board', false, (until = stay(12, 20)));
     else {
       s.gesture = 'stretch';
       s.gestureUntil = now + 4;
     }
-    s.nextAmbient = now + 50 + Math.random() * 90;
+    s.nextAmbient = until + pause();
   }
   const p = s.ch.root.position;
   if (s.path.length) {
@@ -420,10 +398,12 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   }
 }
 
-/** Another agent really idle at its desk, free for a chat. */
+const foosBusy = () => [...seats.values()].some((x) => x.place === 'foos');
+
+/** Another agent really idle at its desk, free for a chat or a game. */
 function idlePartner(me: Seat, now: number): Seat | null {
   const free = [...seats.values()].filter((x) => x !== me && x.place === 'desk' && !x.path.length && !x.asleep && !x.ordered
-    && x.agent.status === 'waiting' && x.agent.live && now - x.idleSince > 15);
+    && x.agent.status === 'waiting' && x.agent.live && now - x.idleSince > 5);
   return free.length ? free[Math.floor(Math.random() * free.length)] : null;
 }
 
@@ -1147,6 +1127,20 @@ function renderSay(el: HTMLDivElement, say: {text: string; kind: string} | null)
   el.title = say.text;
 }
 
+/** The rods spin and the ball runs only while people are really playing (both at the table). */
+function animateFoosball(t: number): void {
+  const fb = roomGroup?.userData.foosball as {rods: THREE.Group[]; ball: THREE.Mesh} | undefined;
+  if (!fb) return;
+  const players = [...seats.values()].filter((x) => x.place === 'foos' && !x.path.length).length;
+  if (players < 2) return;
+  fb.rods.forEach((rod, i) => {
+    rod.rotation.z = Math.sin(t * 7 + i * 1.3) * 0.9;
+    rod.position.z = Math.sin(t * 2.1 + i) * 0.06;
+  });
+  fb.ball.position.x = Math.sin(t * 1.7) * 0.5;
+  fb.ball.position.z = Math.sin(t * 2.9) * 0.25;
+}
+
 // ---------------------------------------------------------------- live dashboard on the brick wall
 let dashEvents: {who: string; kind: string; ts: string}[] = [];
 function drawDashboard(st: Snapshot['stats']): void {
@@ -1244,6 +1238,7 @@ function frame(): void {
     if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
   updateFather(t, dt, now);
+  animateFoosball(t);
   placePanel();
   if (composer) composer.render();
   else renderer.render(scene, camera);
@@ -1366,6 +1361,7 @@ function parseOrder(text: string): Order | null {
   if (RX.wave.test(t)) return {kind: 'gesture', gesture: 'wave'};
   if (RX.stretch.test(t)) return {kind: 'gesture', gesture: 'stretch'};
   if (RX.toWork.test(t)) return {kind: 'move', place: 'desk'};
+  if (/\b(baby ?foot|babyfoot|foosball|table soccer)\b/.test(t)) return {kind: 'move', place: 'foos'};
   if (/\b(telephone|telephoner|appelle|passe un appel|make a call|take a call)\b/.test(t)) return {kind: 'move', place: 'booth'};
   if (RX.move.test(t) || /\b(voir|see|visit|rendre visite)\b/.test(t)) {
     if (RX.father.test(t)) return {kind: 'move', place: 'father'};
@@ -1418,7 +1414,7 @@ const rich = (t: string) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const plain = (t: string) => t.replace(/\*\*(.+?)\*\*/g, '$1');
 
 const PLACE_LABEL: Record<Place, string> = {desk: 'their desk', coffee: 'the coffee bar', meeting: 'the meeting table', sofa: 'the lounge',
-  father: "Agent Father's office", booth: 'a phone booth', board: 'the whiteboard', bar: 'the high table'};
+  father: "Agent Father's office", booth: 'a phone booth', board: 'the whiteboard', bar: 'the high table', foos: 'the foosball table'};
 function logLine(html: string, cls = ''): void {
   const ol = $('#chatlog');
   const li = document.createElement('li');
@@ -1654,7 +1650,13 @@ $('#labels').addEventListener('click', (e) => {
 });
 
 // Dev aid: /office?debug exposes the camera for inspection (never used by the page itself).
-if (new URLSearchParams(location.search).has('debug')) Object.assign(window, {__office: {camera, controls, get layout() { return layout; }}});
+if (new URLSearchParams(location.search).has('debug')) {
+  Object.assign(window, {__office: {camera, controls, get layout() { return layout; },
+    positions: () => [...seats.values()].map((x) => ({name: x.agent.name, x: x.ch.root.position.x, z: x.ch.root.position.z, place: x.place, walking: x.path.length > 0})),
+    obstacles: () => obstacles(layout),
+    path: (fx: number, fz: number, tx: number, tz: number) => nav.findPath(new THREE.Vector3(fx, 0, fz), new THREE.Vector3(tx, 0, tz)).map((v) => [+v.x.toFixed(2), +v.z.toFixed(2)]),
+    targets: () => Object.fromEntries([...seats.values()].filter((x) => x.path.length).map((x) => [x.agent.name, x.path[x.path.length - 1]]))}});
+}
 
 // ---------------------------------------------------------------- start
 (async () => {

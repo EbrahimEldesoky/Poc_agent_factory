@@ -33,6 +33,7 @@ const CLIP: Record<Pose, string[]> = {
   present: ['gestic_presentation_left_01'],
   talk: ['gestic_talk_neutral_01'],
   hear: ['gestic_listen_neutral_01'],
+  foos: ['work_table'], // leaning over the table, hands on it: the base for playing foosball
 };
 /** Seated poses whose clip is a standing one would make the person float: use a seated clip instead. */
 const SEATED_FALLBACK: Partial<Record<Pose, string>> = {cheer: 'sit_table_idle_neutral_01', wave: 'sit_table_breathe_01'};
@@ -151,6 +152,13 @@ export class Person {
       this.bones.Bip01_R_Hand?.rotateZ(b);
       this.bones.Bip01_L_Forearm?.rotateZ(a * 0.5);
       this.bones.Bip01_R_Forearm?.rotateZ(b * 0.5);
+    } else if (pose === 'foos') {
+      // Foosball: quick twists of the wrists on the rod handles, a little body sway.
+      const a = Math.sin(t * 9 + phase) * 0.35;
+      this.bones.Bip01_L_Hand?.rotateX(a);
+      this.bones.Bip01_R_Hand?.rotateX(-a);
+      this.bones.Bip01_L_Forearm?.rotateZ(Math.sin(t * 4 + phase) * 0.08);
+      this.bones.Bip01_R_Forearm?.rotateZ(Math.cos(t * 4 + phase) * 0.08);
     } else if (pose === 'sleep') {
       // Napping: head dropped forward, slow breathing.
       this.bones.Bip01_Neck?.rotateZ(0.35);

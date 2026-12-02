@@ -96,7 +96,7 @@ export function dressOffice(room: THREE.Group, L: Layout): void {
   add('sofa_02', (o) => place(room, o, L.sofa.x, 0, L.sofa.z + 0.1, 0, 1.0), 'sofa');
   add('ArmChair_01', (o) => place(room, o, L.sofaSpots[2].pos.x, 0, L.sofaSpots[2].pos.z + 0.05, Math.PI));
   add('ArmChair_01', (o) => place(room, o, L.sofaSpots[3].pos.x, 0, L.sofaSpots[3].pos.z + 0.05, Math.PI));
-  add('modern_coffee_table_01', (o) => place(room, o, L.sofa.x, 0, L.sofa.z + 1.1, Math.PI / 2));
+  add('modern_coffee_table_01', (o) => place(room, o, L.sofa.x, 0, L.sofa.z + 1.3, Math.PI / 2));
   // Coffee bar: high wooden table with stools, a coffee cart along the right.
   add('round_wooden_table_01', (o) => place(room, o, L.barTable.x, 0, L.barTable.z, 0, 0.8), 'hightable');
   for (const [dx, dz] of [[-0.62, -0.45], [0.62, 0.45], [0.55, -0.55]]) {
@@ -111,13 +111,7 @@ export function dressOffice(room: THREE.Group, L: Layout): void {
   }
   const fp = room.userData.fatherPlant as [number, number] | undefined;
   if (fp) add('potted_plant_02', (o) => place(room, o, fp[0], 0, fp[1], 0.3, 1.4));
-  const xs = L.desks.map((d) => d.x);
-  if (xs.length) {
-    const z = Math.min(...L.desks.map((d) => d.z)) - 1.35;
-    for (let x = Math.min(...xs) - 0.6; x <= Math.max(...xs) + 0.7; x += 1.25) {
-      add('planter_box_01', (o) => place(room, o, x, 0, z, 0, 1.2));
-    }
-  }
+  for (const [x, z] of L.planters) add('planter_box_01', (o) => place(room, o, x, 0, z, 0, 1.2));
   // On the walls: a clock on the brick, framed pictures on the plaster wall, shelving by the booths.
   add('wall_clock', (o) => place(room, o, bx + W * 0.5, 3.15, bz + 0.03, 0, 1.3));
   add('hanging_picture_frame_01', (o) => place(room, o, bx + 0.03, 1.75, bz + D * 0.62, -Math.PI / 2));

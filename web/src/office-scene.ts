@@ -1,6 +1,7 @@
 // 3D office: room, furniture (after the reference picture), desks and procedural characters.
 // Everything is built from primitives and canvas textures: no external asset, nothing to license.
 import * as THREE from 'three';
+import type {Rect} from './office-nav.js';
 
 // ---------------------------------------------------------------- materials and textures
 function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, repeat?: [number, number]): THREE.CanvasTexture {
@@ -177,6 +178,11 @@ export interface Layout {
   lamps: [number, number][];
   board: {x: number; z: number};
   barTable: {x: number; z: number};
+  /** Foosball table (game corner) and the two players' places. */
+  foos: {x: number; z: number};
+  foosSpots: Spot[];
+  plants: [number, number][];
+  planters: [number, number][];
 }
 
 /** Local (x, z) in a group at (gx, gz) rotated by `rot` around Y, to world. */
@@ -214,8 +220,8 @@ export function computeLayout(n: number): Layout {
   const sofaSpots: Spot[] = [
     {pos: new THREE.Vector3(sofa.x - 0.4, 0, sofa.z + 0.12), facing: 0, seated: true},
     {pos: new THREE.Vector3(sofa.x + 0.4, 0, sofa.z + 0.12), facing: 0, seated: true},
-    {pos: new THREE.Vector3(sofa.x - 0.85, 0, sofa.z + 2.05), facing: Math.PI, seated: true},
-    {pos: new THREE.Vector3(sofa.x + 0.85, 0, sofa.z + 2.05), facing: Math.PI, seated: true},
+    {pos: new THREE.Vector3(sofa.x - 1.05, 0, sofa.z + 2.45), facing: Math.PI, seated: true},
+    {pos: new THREE.Vector3(sofa.x + 1.05, 0, sofa.z + 2.45), facing: Math.PI, seated: true},
   ];
   // Two phone booths along the back wall, next to the lounge.
   const boothSpots: Spot[] = [bx + 5.6, bx + 6.85].map((x) => ({pos: new THREE.Vector3(x, 0, bz + 0.62), facing: 0, seated: false}));
@@ -227,9 +233,18 @@ export function computeLayout(n: number): Layout {
     {pos: new THREE.Vector3(barTable.x, 0, barTable.z + 0.72), facing: Math.PI, seated: false},
     {pos: new THREE.Vector3(barTable.x, 0, barTable.z - 0.72), facing: 0, seated: false},
   ];
+  // Game corner in the open space, between Agent Father's office and the meeting table.
+  const foos = {x: bx + width * 0.45, z: depth / 2 - 2.3};
+  // Planter boxes along the back of the work tables.
+  const planters: [number, number][] = [];
+  if (desks.length) {
+    const xs = desks.map((d) => d.x);
+    const pz = Math.min(...desks.map((d) => d.z)) - 1.35;
+    for (let x = Math.min(...xs) - 0.6; x <= Math.max(...xs) + 0.7; x += 1.25) planters.push([x, pz]);
+  }
   // Lamps over each desk and over the lounge and the bar.
   const lamps: [number, number][] = desks.map((d) => [d.x, d.z - 0.1] as [number, number]);
-  lamps.push([sofa.x, sofa.z + 1.1], [barTable.x, barTable.z]);
+  lamps.push([sofa.x, sofa.z + 1.1], [barTable.x, barTable.z], [bx + width * 0.45, depth / 2 - 2.3]);
   const fx0 = bx;
   const fx1 = bx + 4.8;
   const fz1 = depth / 2;
@@ -253,6 +268,12 @@ export function computeLayout(n: number): Layout {
     coffeeFacing: Math.PI,
     center: new THREE.Vector3(0, 0, 0),
     meeting, meetingSpots, sofa, sofaSpots, boothSpots, barSpots, barTable, lamps,
+    foos, foosSpots: [
+      {pos: new THREE.Vector3(foos.x, 0, foos.z - 0.62), facing: 0, seated: false},
+      {pos: new THREE.Vector3(foos.x, 0, foos.z + 0.62), facing: Math.PI, seated: false},
+    ],
+    plants: [[bx + 0.55, bz + 4.1], [bx + 4.6, bz + 0.5], [width / 2 - 0.5, bz + 1.6], [meeting.x - 2.2, meeting.z + 1.4]],
+    planters,
     board: {x: meeting.x + 2.55, z: meeting.z - 0.15},
     boardSpots: [{pos: new THREE.Vector3(meeting.x + 2.3, 0, meeting.z + 0.75), facing: -Math.PI / 2, seated: false}],
     wallScreen: new THREE.Vector3(bx + width * 0.5, 1.85, bz + 0.06),
@@ -296,7 +317,7 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   sofa.userData.replaceable = 'sofa';
   box(sofa, M.leather, 1.8, 0.42, 0.8, 0, 0.21, 0);
   box(sofa, M.leather, 1.8, 0.5, 0.18, 0, 0.6, -0.31);
-  rug(room, L.sofa.x, L.sofa.z + 1.15, 3.2, 2.6, 0x3b4a5a);
+  rug(room, L.sofa.x, L.sofa.z + 1.35, 3.4, 3.0, 0x3b4a5a);
 
   // Phone booths: dark frame, glass front, warm light inside.
   for (const sp of L.boothSpots) phoneBooth(room, M, sp.pos.x, sp.pos.z);
@@ -382,8 +403,85 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
     room.add(light);
   }
   room.userData.lamps = L.lamps;
-  room.userData.plants = [[bx + 0.55, bz + 4.1], [bx + 4.6, bz + 0.5], [W / 2 - 0.5, bz + 1.6], [L.meeting.x - 2.2, L.meeting.z + 1.4]];
+  room.userData.plants = L.plants;
+  buildFoosball(room, M, L);
   return room;
+}
+
+/** A foosball table: green field, eight rods with red and blue players, a ball. */
+function buildFoosball(room: THREE.Object3D, M: Materials, L: Layout): void {
+  const g = group(room, L.foos.x, 0, L.foos.z);
+  const body = new THREE.MeshStandardMaterial({color: 0x2b2f36, roughness: 0.5});
+  box(g, body, 1.25, 0.22, 0.72, 0, 0.69, 0);
+  const field = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 0.62), new THREE.MeshStandardMaterial({color: 0x2f8f46, roughness: 0.8}));
+  field.rotation.x = -Math.PI / 2;
+  field.position.set(0, 0.75, 0);
+  g.add(field);
+  box(g, M.white, 0.01, 0.002, 0.62, 0, 0.752, 0, false);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(g, body, 0.07, 0.6, 0.07, sx * 0.55, 0.3, sz * 0.3);
+  const red = new THREE.MeshStandardMaterial({color: 0xc0392b, roughness: 0.5});
+  const blue = new THREE.MeshStandardMaterial({color: 0x2c5aa0, roughness: 0.5});
+  const rods: THREE.Group[] = [];
+  const counts = [1, 2, 5, 3, 3, 5, 2, 1];
+  counts.forEach((n, i) => {
+    const rod = new THREE.Group();
+    rod.position.set(-0.5 + (i * 1.0) / 7, 0.82, 0);
+    g.add(rod);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.0, 8), M.metal);
+    bar.rotation.x = Math.PI / 2;
+    rod.add(bar);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.12, 10), M.black);
+    handle.rotation.x = Math.PI / 2;
+    handle.position.z = i % 2 ? 0.52 : -0.52;
+    rod.add(handle);
+    for (let k = 0; k < n; k++) {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.09, 0.035), i % 2 ? blue : red);
+      p.position.set(0, -0.04, -0.26 + ((k + 0.5) * 0.52) / n);
+      p.castShadow = true;
+      rod.add(p);
+    }
+    rods.push(rod);
+  });
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 10), M.white);
+  ball.position.set(0, 0.77, 0);
+  g.add(ball);
+  room.userData.foosball = {rods, ball};
+}
+
+/** Floor footprints of everything people must walk around (mirrors buildRoom and the real furniture). */
+export function obstacles(L: Layout): Rect[] {
+  const W = L.width;
+  const D = L.depth;
+  const bz = -D / 2;
+  const bx = -W / 2;
+  const f = L.father;
+  const door0 = f.doorIn.z - 0.5;
+  const door1 = door0 + 1.0;
+  const out: Rect[] = [];
+  for (const d of L.desks) out.push({x: d.x, z: d.z, w: 2.3, d: 0.8});
+  out.push({x: f.desk.x, z: f.desk.z, w: 1.8, d: 0.85, rot: -Math.PI / 2});
+  out.push({x: (f.x0 + f.x1) / 2, z: f.z0, w: f.x1 - f.x0, d: 0.06});
+  out.push({x: f.x1, z: (f.z0 + door0) / 2, w: 0.06, d: door0 - f.z0});
+  out.push({x: f.x1, z: (door1 + f.z1) / 2, w: 0.06, d: f.z1 - door1});
+  out.push({x: L.sofa.x, z: L.sofa.z + 0.1, w: 1.81, d: 0.82});
+  for (const sp of L.sofaSpots.slice(2)) out.push({x: sp.pos.x, z: sp.pos.z + 0.05, w: 0.85, d: 0.77});
+  out.push({x: L.sofa.x, z: L.sofa.z + 1.3, w: 1.2, d: 0.6});
+  for (const sp of L.boothSpots) {
+    out.push({x: sp.pos.x - 0.52, z: sp.pos.z, w: 0.08, d: 1.0});
+    out.push({x: sp.pos.x + 0.52, z: sp.pos.z, w: 0.08, d: 1.0});
+  }
+  out.push({x: bx + 7.9, z: bz + 0.3, w: 0.6, d: 0.5});
+  out.push({x: W / 2 - 2.9, z: bz + 0.36, w: 5.1, d: 0.72});
+  out.push({x: L.barTable.x, z: L.barTable.z, w: 1.2, d: 1.2});
+  out.push({x: W / 2 - 0.65, z: bz + 3.9, w: 1.95, d: 0.97, rot: -Math.PI / 2});
+  out.push({x: L.meeting.x, z: L.meeting.z, w: 3.2, d: 1.3, rot: L.meeting.rot});
+  for (const sp of L.meetingSpots.slice(0, 4)) out.push({x: sp.pos.x, z: sp.pos.z, w: 0.5, d: 0.5, rot: L.meeting.rot});
+  out.push({x: L.board.x, z: L.board.z, w: 1.05, d: 0.6, rot: -Math.PI / 2});
+  out.push({x: L.foos.x, z: L.foos.z, w: 1.3, d: 0.75});
+  for (const [x, z] of L.plants) out.push({x, z, w: 0.9, d: 0.9});
+  out.push({x: f.x0 + 0.5, z: f.z1 - 0.5, w: 0.9, d: 0.9});
+  for (const [x, z] of L.planters) out.push({x, z, w: 1.1, d: 0.5});
+  return out;
 }
 
 /** Black steel factory window: 3 x 4 panes from knee height almost to the ceiling. */
@@ -512,7 +610,7 @@ export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, ag
 
 // ---------------------------------------------------------------- characters
 export type Pose = 'type' | 'think' | 'idle' | 'lean' | 'cheer' | 'slump' | 'paused' | 'walk' | 'drink' | 'stand' | 'stretch'
-  | 'sleep' | 'wave' | 'dance' | 'listen' | 'phone' | 'present' | 'talk' | 'hear';
+  | 'sleep' | 'wave' | 'dance' | 'listen' | 'phone' | 'present' | 'talk' | 'hear' | 'foos';
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
