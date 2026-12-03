@@ -16,7 +16,7 @@ require_once __DIR__ . '/../src/agentfather_channels.php';
 require_once __DIR__ . '/../src/company.php';
 
 const COOKIE = 'af_session';
-const PROVIDER_IDS = ['anthropic', 'gemini', 'groq'];
+const PROVIDER_IDS = ['anthropic', 'gemini', 'groq', 'tavily']; // tavily: web search key (Hermes agents)
 
 function providers_list(): array
 {
@@ -394,9 +394,47 @@ if ($route('POST', '/api/agents/([0-9a-f-]+)/redeploy')) {
     json_out(redeploy_agent($m[1], $u));
 }
 
+// ---------------------------------------------------------------- skills library (per account)
+$library = fn() => account_skill_library($u['tenant_id'], enabled_providers());
+
+if ($route('GET', '/api/skills')) {
+    json_out($library());
+}
+
+// Turn a tool ("tools/web-search") or a skill (catalog or custom id) on or off for this account.
+if ($route('PUT', '/api/skills/(tools/)?([a-z0-9][a-z0-9-]{1,49})')) {
+    $b = body();
+    if (!is_bool($b['active'] ?? null)) {
+        fail(422, 'Send {"active": true|false}.');
+    }
+    $id = ($m[1] ? 'tool:' : '') . $m[2];
+    set_account_skill($u['tenant_id'], $id, $b['active']);
+    event($u['tenant_id'], null, $b['active'] ? 'skill_activated' : 'skill_deactivated', 'completed', $id);
+    json_out($library());
+}
+
+// Custom skills: the account's own instructions, offered to its agents like the catalog.
+if ($route('POST', '/api/skills/custom')) {
+    $sk = save_custom_skill($u['tenant_id'], body());
+    event($u['tenant_id'], null, 'custom_skill_created', 'completed', $sk['id']);
+    json_out($library(), 201);
+}
+
+if ($route('PUT', '/api/skills/custom/(my-[a-z0-9-]{1,47})')) {
+    save_custom_skill($u['tenant_id'], body(), $m[1]);
+    event($u['tenant_id'], null, 'custom_skill_updated', 'completed', $m[1]);
+    json_out($library());
+}
+
+if ($route('DELETE', '/api/skills/custom/(my-[a-z0-9-]{1,47})')) {
+    delete_custom_skill($u['tenant_id'], $m[1]);
+    event($u['tenant_id'], null, 'custom_skill_deleted', 'completed', $m[1]);
+    json_out($library());
+}
+
 if ($route('GET', '/api/skills/catalog')) {
     json_out([
-        'skills' => skill_catalog(),
+        'skills' => active_skill_catalog($u['tenant_id']),
         'features' => feature_catalog(),
         'models' => AF_MODELS,
         'model_providers' => AF_MODEL_PROVIDER,

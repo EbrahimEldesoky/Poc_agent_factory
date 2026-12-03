@@ -295,10 +295,17 @@ if ($route('POST', '/agents/([0-9a-f-]+)/create')) {
     remove_all($id, keepVolume: true);
 
     try {
-        docker_ok('POST', '/networks/create', ['Name' => $nname, 'Driver' => 'bridge', 'Internal' => true, 'Labels' => $labels + ['af.egress' => $egress]]);
+        // Agents with open-internet tools (web pages, browser) go through the open proxy, which still
+        // blocks private and internal addresses; the others only reach the allowlisted APIs.
+        $internet = needs_open_internet($man);
+        docker_ok('POST', '/networks/create', ['Name' => $nname, 'Driver' => 'bridge', 'Internal' => true,
+            'Labels' => $labels + ['af.egress' => $egress, 'af.internet' => $internet ? 'true' : 'false']]);
         docker_ok('POST', "/networks/$nname/connect", ['Container' => $egress]);
+        if ($internet) {
+            docker_ok('POST', "/networks/$nname/connect", ['Container' => open_egress_container()]);
+        }
         docker_ok('POST', '/volumes/create', ['Name' => $vname, 'Labels' => $labels]);
-        $proxy = "http://$egress:8888";
+        $proxy = 'http://' . ($internet ? open_egress_container() : $egress) . ':8888';
         $env = [
             ...$spec['env'],
             "TELEGRAM_BOT_TOKEN=$token",

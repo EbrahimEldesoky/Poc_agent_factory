@@ -3,7 +3,11 @@
 type AgentState = 'starting' | 'active' | 'unhealthy' | 'stopping' | 'inactive' | 'failed' | 'delete_failed';
 type JobType = 'create' | 'enable' | 'disable' | 'delete' | 'reconfigure';
 type Runtime = 'openclaw' | 'hermes';
-type ViewName = 'agents' | 'company' | 'providers' | 'agentfather';
+type ViewName = 'agents' | 'company' | 'skills' | 'providers' | 'agentfather';
+
+interface LibrarySkill { id: string; name: string; description: string; instructions: string; source: string; custom: boolean; active: boolean; used_by: number }
+interface LibraryTool { id: string; feature: string; name: string; description: string; how: string; risk: string | null; keys: Record<string, string>; support: Record<string, boolean>; ready: Record<string, boolean>; default_on: boolean; active: boolean; used_by: number }
+interface Library { tools: LibraryTool[]; skills: LibrarySkill[]; unavailable: {name: string; reason: string}[] }
 
 interface Company { name: string; domain: string; description: string }
 
@@ -116,8 +120,8 @@ type Side =
   | {mode: 'deploy' | 'log' | 'qr'; agentId: string};
 
 // ---------------------------------------------------------------- model providers
-type ProviderId = 'anthropic' | 'gemini' | 'groq';
-type AfProviderId = ProviderId | 'openai';
+type ProviderId = 'anthropic' | 'gemini' | 'groq' | 'tavily';
+type AfProviderId = Exclude<ProviderId, 'tavily'> | 'openai'; // Tavily is a search key, not a model
 
 interface ProviderStatus {
   id: ProviderId;
@@ -288,6 +292,12 @@ const PROVIDERS: Record<ProviderId, {name: string; by: string; icon: string; mod
     placeholder: 'gsk_…',
     help: 'Free API key from <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com</a>.',
   },
+  tavily: {
+    name: 'Web search', by: 'Tavily', icon: '<span class="prov-glyph">⌕</span>',
+    models: 'Web search for Hermes agents (OpenClaw agents search with your Gemini key)',
+    placeholder: 'tvly-…',
+    help: 'Free API key (1,000 searches a month) from <a href="https://app.tavily.com" target="_blank" rel="noopener">app.tavily.com</a>. Checking it uses one search.',
+  },
 };
 
 const AF_PROVIDER_META: Record<AfProviderId, {label: string; icon: string; placeholder: string; help: string; models: string[]}> = {
@@ -369,6 +379,8 @@ function showView(view: ViewName): void {
   $('#view-agents').hidden = view !== 'agents';
   $('#view-company').hidden = view !== 'company';
   $('#nav-company').classList.toggle('active', view === 'company');
+  $('#view-skills').hidden = view !== 'skills';
+  $('#nav-skills').classList.toggle('active', view === 'skills');
   $('#view-providers').hidden = view !== 'providers';
   $('#view-agentfather').hidden = view !== 'agentfather';
   $('#nav-agents').classList.toggle('active', view === 'agents');
@@ -377,7 +389,7 @@ function showView(view: ViewName): void {
   if (view !== 'agents' && side) closeSide();
   if (view !== 'providers') stopWaPoll();
   else syncWaPoll();
-  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : '';
+  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : '';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
@@ -508,7 +520,7 @@ function renderProviders(): void {
   $('#prov-notice').textContent = st.notice ?? '';
   $('#prov-notice').hidden = !st.notice;
   $('#prov-grid').innerHTML = cards;
-  $('#prov-create').hidden = !providers.some((p) => p.configured);
+  $('#prov-create').hidden = !providers.some((p) => p.configured && p.id !== 'tavily');
   renderAfProvider();
   renderAfChannelCards();
 }
@@ -1082,7 +1094,7 @@ async function startChat(): Promise<void> {
   } catch {
     /* the session call below reports the error */
   }
-  if (providers.length && !providers.some((p) => p.configured)) {
+  if (providers.length && !providers.some((p) => p.configured && p.id !== 'tavily')) {
     void openProviders('Connect a model provider first: your agent needs an AI model to answer.');
     return;
   }
@@ -1824,6 +1836,122 @@ async function saveEditModal(e: SubmitEvent): Promise<void> {
   saveBtn.disabled = false;
 }
 
+// ---------------------------------------------------------------- skills library
+let library: Library = {tools: [], skills: [], unavailable: []};
+let editingSkill: string | null = null; // id of the custom skill being edited, or null for a new one
+
+const usedBy = (n: number) => (n ? `Used by ${n} agent${n > 1 ? 's' : ''}` : 'Not used yet');
+const switchBtn = (attr: string, id: string, on: boolean, label: string) =>
+  `<button class="switch" type="button" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attr}="${esc(id)}"></button>`;
+
+function renderSkills(): void {
+  const runtimeLabel: Record<string, string> = {openclaw: 'OpenClaw', hermes: 'Hermes'};
+  const keyName: Record<string, string> = {gemini: 'Gemini', tavily: 'Tavily'};
+  $('#tool-grid').innerHTML = library.tools.map((t) => {
+    const runtimes = (['openclaw', 'hermes'] as const).map((rt) => {
+      const state = !t.support[rt] ? 'not supported' : t.ready[rt] ? 'ready' : `needs your ${esc(keyName[t.keys[rt]] ?? t.keys[rt])} key`;
+      return `<span class="badge ${t.ready[rt] ? 'active' : 'inactive'}">${runtimeLabel[rt]}: ${state}</span>`;
+    }).join(' ');
+    const missingKey = (['openclaw', 'hermes'] as const).some((rt) => t.support[rt] && !t.ready[rt]);
+    return `<div class="prov-card skill-card ${t.active ? 'on' : ''}">
+      <div class="prov-head"><div class="prov-title"><b>${esc(t.name)}</b><span class="muted">${t.default_on ? '' : 'Off by default · '}${usedBy(t.used_by)}</span></div>${switchBtn('data-tool', t.id, t.active, t.name)}</div>
+      <p class="skill-desc">${esc(t.description)}</p>
+      <div class="skill-badges">${runtimes}</div>
+      <p class="muted small">${esc(t.how)}${missingKey ? ' Add keys in <a href="#providers" data-goto="providers">Model providers</a>.' : ''}</p>
+      ${t.risk ? `<p class="tool-risk">⚠ ${esc(t.risk)}</p>` : ''}
+    </div>`;
+  }).join('');
+  const active = library.skills.filter((s) => s.active).length;
+  $('#skill-grid').innerHTML = `<p class="muted small skill-count">${active} of ${library.skills.length} skills active</p>` + library.skills.map((s) => `
+    <div class="prov-card skill-card ${s.active ? 'on' : ''}">
+      <div class="prov-head">
+        <div class="prov-title"><b>${esc(s.name)}</b><span class="muted">${esc(s.source)} · ${usedBy(s.used_by)}</span></div>
+        ${switchBtn('data-skill', s.id, s.active, s.name)}
+      </div>
+      <p class="skill-desc">${esc(s.description || 'No description.')}</p>
+      <details><summary class="muted small">What the agent is told</summary><pre class="skill-ins">${esc(s.instructions)}</pre></details>
+      ${s.custom ? `<div class="row-btns skill-actions"><button class="btn small" type="button" data-edit-skill="${esc(s.id)}">Edit</button><button class="btn small danger-outline" type="button" data-del-skill="${esc(s.id)}">Delete</button></div>` : ''}
+    </div>`).join('');
+  $('#unavail-list').innerHTML = library.unavailable.map((u) => `<div class="unavail-row"><b>${esc(u.name)}</b><span class="muted small">${esc(u.reason)}</span></div>`).join('');
+  $('#unavail-h').hidden = library.unavailable.length === 0;
+}
+
+function skillsError(err: unknown): void {
+  $('#skills-err').textContent = (err as Error).message;
+  $('#skills-err').hidden = false;
+}
+
+async function openSkills(): Promise<void> {
+  showView('skills');
+  $('#skills-err').hidden = true;
+  try {
+    library = await api<Library>('/skills');
+    renderSkills();
+  } catch (err) {
+    skillsError(err);
+  }
+}
+
+/** Turns a tool or a skill on/off for the account (instant feedback, rolled back on error). */
+async function toggleLibrary(kind: 'tools' | 'skills', id: string, active: boolean): Promise<void> {
+  const tool = kind === 'tools' ? library.tools.find((t) => t.id === id) : null;
+  // Risky tools: the owner decides, knowingly.
+  if (active && tool?.risk && !confirm(`Turn on "${tool.name}"?\n\n${tool.risk}`)) return;
+  const prev = library;
+  library = {...library, [kind]: (library[kind] as {id: string; active: boolean}[]).map((x) => (x.id === id ? {...x, active} : x))} as Library;
+  renderSkills();
+  try {
+    library = await api<Library>(`/skills/${kind === 'tools' ? 'tools/' : ''}${encodeURIComponent(id)}`, {method: 'PUT', body: {active}});
+    catalogCache = null; // the agent editor offers only active skills
+  } catch (err) {
+    library = prev;
+    skillsError(err);
+  }
+  renderSkills();
+}
+
+function openSkillForm(id: string | null): void {
+  editingSkill = id;
+  const s = id ? library.skills.find((x) => x.id === id) : null;
+  const f = $<HTMLFormElement>('#skill-form');
+  (f.elements.namedItem('name') as HTMLInputElement).value = s?.name ?? '';
+  (f.elements.namedItem('description') as HTMLInputElement).value = s?.description ?? '';
+  (f.elements.namedItem('instructions') as HTMLTextAreaElement).value = s?.instructions ?? '';
+  $('#skill-form-title').textContent = s ? `Edit "${s.name}"` : 'New skill';
+  $('#skill-form-err').hidden = true;
+  f.hidden = false;
+  (f.elements.namedItem('name') as HTMLInputElement).focus();
+}
+
+async function saveSkillForm(): Promise<void> {
+  const f = $<HTMLFormElement>('#skill-form');
+  const data = new FormData(f);
+  const body = {name: data.get('name'), description: data.get('description'), instructions: data.get('instructions')};
+  $<HTMLButtonElement>('#skill-save').disabled = true;
+  try {
+    library = await api<Library>(editingSkill ? `/skills/custom/${encodeURIComponent(editingSkill)}` : '/skills/custom', {method: editingSkill ? 'PUT' : 'POST', body});
+    catalogCache = null;
+    f.hidden = true;
+    renderSkills();
+  } catch (err) {
+    $('#skill-form-err').textContent = (err as Error).message;
+    $('#skill-form-err').hidden = false;
+  }
+  $<HTMLButtonElement>('#skill-save').disabled = false;
+}
+
+async function deleteCustomSkill(id: string): Promise<void> {
+  const s = library.skills.find((x) => x.id === id);
+  if (!confirm(`Delete the skill "${s?.name ?? id}"? Agents that already have it keep their copy.`)) return;
+  try {
+    library = await api<Library>(`/skills/custom/${encodeURIComponent(id)}`, {method: 'DELETE'});
+    catalogCache = null;
+    renderSkills();
+  } catch (err) {
+    skillsError(err);
+  }
+}
+
 // ---------------------------------------------------------------- company profile
 function openCompany(notice: string | null = null): void {
   showView('company');
@@ -1859,7 +1987,7 @@ async function saveCompany(): Promise<void> {
     if (first) {
       // Next onboarding step: the model providers (or the agents list when the platform already has them).
       const list = await loadProviders().catch(() => [] as ProviderStatus[]);
-      if (!list.some((p) => p.configured)) void openProviders('Now add your AI model keys: Claude, Gemini or Groq. They are yours only: other accounts never see or use them.');
+      if (!list.some((p) => p.configured && p.id !== 'tavily')) void openProviders('Now add your AI model keys: Claude, Gemini or Groq. They are yours only: other accounts never see or use them.');
       else showView('agents');
     }
   } catch (err) {
@@ -1875,6 +2003,33 @@ $('#open-af').addEventListener('click', () => void openAgentFather());
 $('#nav-providers').addEventListener('click', (e) => {
   e.preventDefault();
   void openProviders();
+});
+$('#nav-skills').addEventListener('click', (e) => {
+  e.preventDefault();
+  void openSkills();
+});
+$('#view-skills').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const sw = el.closest<HTMLButtonElement>('[data-skill],[data-tool]');
+  if (sw) {
+    const isTool = sw.dataset.tool !== undefined;
+    void toggleLibrary(isTool ? 'tools' : 'skills', (isTool ? sw.dataset.tool : sw.dataset.skill) as string, sw.getAttribute('aria-checked') !== 'true');
+    return;
+  }
+  const edit = el.closest<HTMLElement>('[data-edit-skill]')?.dataset.editSkill;
+  if (edit) return openSkillForm(edit);
+  const del = el.closest<HTMLElement>('[data-del-skill]')?.dataset.delSkill;
+  if (del) return void deleteCustomSkill(del);
+  if (el.closest('[data-goto="providers"]')) {
+    e.preventDefault();
+    void openProviders();
+  }
+});
+$('#skill-new').addEventListener('click', () => openSkillForm(null));
+$('#skill-cancel').addEventListener('click', () => { $('#skill-form').hidden = true; });
+$('#skill-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  void saveSkillForm();
 });
 $('#nav-company').addEventListener('click', (e) => {
   e.preventDefault();
@@ -2219,9 +2374,10 @@ void (async () => {
     return void setInterval(() => void refresh(), 2000);
   }
   if (location.hash === '#company') openCompany();
+  if (location.hash === '#skills') void openSkills();
   try {
     const [list] = await Promise.all([loadProviders(), loadAfProvider(), loadAfChannels().catch(() => null)]);
-    if (!list.some((p) => p.configured)) {
+    if (!list.some((p) => p.configured && p.id !== 'tavily')) {
       void openProviders('Welcome! Start by choosing the AI providers your agents can use: Claude, Gemini or Groq.');
     } else if (location.hash === '#providers') {
       void openProviders();

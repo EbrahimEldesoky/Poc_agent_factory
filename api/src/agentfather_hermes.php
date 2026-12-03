@@ -501,7 +501,7 @@ function af_mcp_tools(): array
         ],
         [
             'name' => 'list_skill_catalog',
-            'description' => 'List curated built-in skill templates and supported platform features that can be added to any agent.',
+            'description' => "List what this account's Skills library offers: the skills turned on (catalog and the user's custom skills: the only ones you may attach, by catalog_id) and the built-in tools turned on (web search, memory: set them with features), with whether each runtime has the key it needs.",
             'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
         ],
         [
@@ -800,7 +800,22 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             ];
 
         case 'list_skill_catalog':
-            return ['skills' => skill_catalog(), 'features' => feature_catalog()];
+            $lib = account_skill_library($u['tenant_id'], $enabledProviders);
+            return [
+                'skills' => array_map(
+                    fn($sk) => array_intersect_key($sk, ['id' => 1, 'name' => 1, 'description' => 1, 'source' => 1]),
+                    active_skill_catalog($u['tenant_id'])
+                ),
+                'tools' => array_values(array_map(fn($t) => [
+                    'feature' => $t['feature'], 'name' => $t['name'], 'description' => $t['description'],
+                    'ready_for' => array_keys(array_filter($t['ready'])),
+                    'needs' => $t['how'],
+                    'risk' => $t['risk'],
+                ], array_filter($lib['tools'], fn($t) => $t['active']))),
+                'note' => 'Offer only these skills and tools: the user turned the others off in the Skills tab. A tool not ready for the '
+                    . "agent's runtime needs its key in Model providers first (say so).",
+                'features' => feature_catalog(),
+            ];
 
         case 'ask_user_question':
             $payload = validate_pending_questions($args['questions'] ?? null);
@@ -838,13 +853,14 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             $skills = [];
             foreach ((array)($args['skills'] ?? []) as $skItem) {
                 if (is_array($skItem)) {
-                    $skills = apply_skill_operation($skills, 'add', $skItem);
+                    $skills = apply_skill_operation($skills, 'add', $skItem, $u['tenant_id']);
                 }
             }
             [$cleanFeatures, $ftErr] = validate_features($args['features'] ?? []);
             if ($cleanFeatures === null) {
                 api_fail(422, $ftErr ?? 'Invalid features');
             }
+            assert_tools_allowed($u['tenant_id'], $cleanFeatures);
             $summary = "Create {$validCfg['name']} ({$validCfg['runtime']} · {$validCfg['model']}) on Telegram"
                 . ($skills ? ' with ' . count($skills) . ' skill(s)' : '') . '.';
             return mcp_create_proposal($ctx, null, 'create', "Create agent: {$validCfg['name']}", $summary, [
@@ -891,7 +907,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
         case 'propose_manage_skills':
             $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
             $op = (string)($args['operation'] ?? '');
-            $nextSkills = apply_skill_operation(decode_agent_skills($a), $op, $args);
+            $nextSkills = apply_skill_operation(decode_agent_skills($a), $op, $args, $u['tenant_id']);
             $names = array_map(fn($s) => $s['name'] . (($s['enabled'] ?? true) ? '' : ' (off)'), $nextSkills);
             $summary = "Apply skill change ($op) on {$a['name']}. Active skills: " . ($names ? implode(', ', $names) : 'none') . '.';
             return mcp_create_proposal($ctx, $a['id'], 'skills', "Update skills: {$a['name']}", $summary, [
@@ -914,6 +930,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             if ($cleanFeatures === null) {
                 api_fail(422, $ftErr ?? 'Invalid features');
             }
+            assert_tools_allowed($u['tenant_id'], $cleanFeatures, decode_agent_features($a));
             $summary = "Update features (" . implode(', ', array_keys($incoming)) . ") on {$a['name']}.";
             return mcp_create_proposal($ctx, $a['id'], 'features', "Update features: {$a['name']}", $summary, [
                 'agent_name' => $a['name'],

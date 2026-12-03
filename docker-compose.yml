@@ -34,6 +34,7 @@ services:
       OPENCLAW_IMAGE: ghcr.io/openclaw/openclaw:2026.11.2@sha256:55294524dac01370288fb4beb16714b60f75cec0e96e07e662054cf29900965a
       HERMES_IMAGE: nousresearch/hermes-agent:v0.23.0@sha256:adb7890916de63245523492be8f68f9d2095fecbec4e2a6dab7960381f0fc002
       EGRESS_CONTAINER: ${EGRESS_NAME:-af-egress}
+      EGRESS_OPEN_CONTAINER: ${EGRESS_OPEN_NAME:-af-egress-open}
       AGENT_FATHER_CONTAINER: ${AGENT_FATHER_NAME:-af-agentfather}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -136,6 +137,22 @@ services:
       timeout: 3s
       retries: 10
     networks: [egress, agentfather]
+    restart: unless-stopped
+
+  # Open-internet proxy for agents whose owner turned on a web tool (open web pages, browser).
+  # Squid blocks private/local/internal destinations after resolving names, and non-web ports.
+  # Never on the platform network, so it cannot reach the database or the broker.
+  egress-open:
+    build:
+      context: ./egress
+      dockerfile: Dockerfile.open
+    container_name: ${EGRESS_OPEN_NAME:-af-egress-open}
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8888 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [egress]
     restart: unless-stopped
 
 networks:

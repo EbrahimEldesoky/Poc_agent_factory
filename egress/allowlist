@@ -3,3 +3,4 @@
 ^api\.groq\.com$
 ^api\.openai\.com$
 ^api\.telegram\.org$
+^api\.tavily\.com$

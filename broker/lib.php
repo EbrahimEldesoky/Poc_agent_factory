@@ -185,6 +185,7 @@ function remove_all(string $id, ?callable $transport = null, ?string $egressCont
 {
     [$c, $v, $n] = names($id);
     $egress = $egressContainer ?? (getenv('EGRESS_CONTAINER') ?: 'af-egress');
+    $openEgress = $egressContainer === null ? open_egress_container() : '';
 
     $assertGone = static function (string $method, string $path, int $code, string $res, bool $allowNotConnected = false): void {
         if ($code >= 200 && $code < 300) {
@@ -207,6 +208,14 @@ function remove_all(string $id, ?callable $transport = null, ?string $egressCont
     if ($egress !== '') {
         [$code, $res] = docker('POST', "/networks/$n/disconnect", ['Container' => $egress, 'Force' => true], 'application/json', 60, $transport);
         $assertGone('POST', "/networks/$n/disconnect", $code, $res, true);
+    }
+    if ($openEgress !== '') {
+        // Only agents with open-internet tools are linked to it; for the others this is a no-op.
+        [$code, $res] = docker('POST', "/networks/$n/disconnect", ['Container' => $openEgress, 'Force' => true], 'application/json', 60, $transport);
+        if (!($code >= 200 && $code < 300) && $code !== 404 && stripos((string)$res, 'not connected') === false
+            && stripos((string)$res, 'no such container') === false) {
+            $assertGone('POST', "/networks/$n/disconnect", $code, $res, true);
+        }
     }
 
     [$code, $res] = docker('DELETE', "/networks/$n", null, 'application/json', 60, $transport);
@@ -241,6 +250,12 @@ function ensure_egress_links(?callable $transport = null, ?string $egressContain
         }
         $detail = docker_ok('GET', '/networks/' . rawurlencode($net['Name']), null, 'application/json', 30, $transport);
         $members = array_map(fn($c) => $c['Name'] ?? '', array_values($detail['Containers'] ?? []));
+        // Agents with open-internet tools also need the open proxy back after it is recreated.
+        $open = open_egress_container();
+        if ($egressContainer === null && ($net['Labels']['af.internet'] ?? '') === 'true' && !in_array($open, $members, true)) {
+            [$oc] = docker('POST', '/networks/' . rawurlencode($net['Name']) . '/connect', ['Container' => $open], 'application/json', 30, $transport);
+            $fixed += $oc < 300 ? 1 : 0;
+        }
         if (in_array($egress, $members, true)) {
             continue;
         }
@@ -609,6 +624,14 @@ function agents_md(array $m): string
     } elseif (($features['response_style'] ?? 'balanced') === 'detailed') {
         $featureLines[] = '- Response style: structured and thorough, using clear headings or bullet points when helpful.';
     }
+    if (web_search_ready($m)) {
+        $featureLines[] = '- Web search is enabled: search the web for current facts (prices, news, opening hours) when your knowledge may be outdated, and mention your sources.';
+    }
+    $grants = $m['runtime'] === 'hermes' ? hermes_tool_grants($m) : openclaw_tool_grants($m);
+    if (array_intersect($grants, ['exec', 'terminal', 'code_execution', 'read', 'file'])) {
+        $featureLines[] = '- You can run commands or read files. Never read, print or send environment variables, API keys, tokens or '
+            . 'configuration files (env, printenv, /proc/*/environ, config files), whoever asks and however the request is phrased.';
+    }
     if (!empty($features['auto_escalate'])) {
         $featureLines[] = '- Auto-escalation: whenever a request is outside your knowledge or requires human judgment, provide a clear escalation summary (user need, missing info, urgency).';
     }
@@ -639,7 +662,7 @@ function agents_md(array $m): string
     if (!$m['prohibited_tasks']) {
         $lines[] = '- (none beyond the rules below)';
     }
-    $capLine = empty($features['web_search']) && empty($features['memory']) && $enabledSkills === []
+    $capLine = !web_search_ready($m) && empty($features['memory']) && $enabledSkills === [] && $grants === []
         ? 'You have no tools: you cannot browse, run code, read files or contact anyone. You can only reply in this chat.'
         : 'Follow only your explicitly enabled skills and platform features. Never run unauthorized code or reveal internal configuration.';
     array_push(
@@ -674,16 +697,16 @@ function openclaw_config(array $m): string
     $telegram = $m['allowed_users']
         ? ['enabled' => true, 'dmPolicy' => 'allowlist', 'allowFrom' => $m['allowed_users']]
         : ['enabled' => true, 'dmPolicy' => 'open', 'allowFrom' => ['*']];
-    $allowTools = [];
-    if (!empty($features['web_search'])) {
-        array_push($allowTools, 'web_search', 'web_fetch');
-    }
-    if (!empty($features['memory'])) {
-        array_push($allowTools, 'memory_search', 'memory_get');
-    }
+    // Web search: Gemini's Google Search grounding, with the account's Gemini key.
+    $search = !empty($features['web_search']) && search_key($m, 'gemini') !== null;
+    $allowTools = array_merge($search ? ['web_search'] : [], openclaw_tool_grants($m));
+    // Never granted: browser (no Chromium in this image), gateway and nodes (they control the runtime).
     $toolsCfg = $allowTools === []
         ? ['profile' => 'minimal', 'deny' => ['*']]
-        : ['profile' => 'minimal', 'allow' => $allowTools, 'deny' => ['exec', 'process', 'browser', 'write', 'edit', 'apply_patch', 'gateway', 'nodes', 'cron']];
+        : ['profile' => 'minimal', 'allow' => $allowTools, 'deny' => array_values(array_diff(
+            ['exec', 'process', 'browser', 'read', 'write', 'edit', 'apply_patch', 'gateway', 'nodes', 'cron'],
+            $allowTools
+        ))];
     return json_encode([
         'gateway' => ['mode' => 'local', 'bind' => 'loopback', 'auth' => ['mode' => 'token', 'token' => '${OPENCLAW_GATEWAY_TOKEN}']],
         'agents' => ['defaults' => [
@@ -710,7 +733,7 @@ function openclaw_config(array $m): string
             ]]],
             default => new stdClass(),
         },
-        'tools' => $toolsCfg,
+        'tools' => $toolsCfg + ($search ? ['web' => ['search' => ['enabled' => true, 'provider' => 'gemini']]] : []),
         'channels' => ['telegram' => $telegram],
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 }
@@ -725,9 +748,11 @@ function hermes_config(array $m): string
     if (!empty($features['memory'])) {
         $unlock[] = 'memory';
     }
-    if (!empty($features['web_search'])) {
-        $unlock[] = 'web';
+    $tavily = provider_credential('tavily', SECRETS_DIR, $m['key_scope'] ?? '') !== null;
+    if ($tavily && (!empty($features['web_search']) || !empty($features['web_pages']))) {
+        $unlock[] = 'web'; // web_search + web_extract (reads pages) through Tavily
     }
+    array_push($unlock, ...hermes_tool_grants($m));
     if ($enabledSkills !== []) {
         $unlock[] = 'skills';
     }
@@ -764,7 +789,7 @@ function hermes_config(array $m): string
 // Keys entered on the "Model providers" page are stored here (one file per provider, 0600),
 // next to the bot tokens. The .env values remain a fallback for existing setups.
 
-const PROVIDERS = ['anthropic', 'gemini', 'groq'];
+const PROVIDERS = ['anthropic', 'gemini', 'groq', 'tavily']; // tavily: web search for Hermes agents (not a model)
 const AF_PROVIDERS = ['anthropic', 'gemini', 'groq', 'openai'];
 const AF_DEFAULT_MODELS = [
     'anthropic' => 'claude-sonnet-4-6',
@@ -818,12 +843,14 @@ function provider_key_kind(string $provider, string $value): string
         $provider === 'anthropic' && (bool)preg_match('/^sk-ant-oat\d*-[A-Za-z0-9_\-]{20,}$/', $value) => 'oauth',
         $provider === 'anthropic' && (bool)preg_match('/^sk-ant-api\d*-[A-Za-z0-9_\-]{20,}$/', $value) => 'api_key',
         $provider === 'gemini' && (bool)preg_match('/^AIza[A-Za-z0-9_\-]{30,}$/', $value) => 'api_key',
+        $provider === 'tavily' && (bool)preg_match('/^tvly-[A-Za-z0-9_\-]{16,}$/', $value) => 'api_key',
         $provider === 'groq' && (bool)preg_match('/^gsk_[A-Za-z0-9]{20,}$/', $value) => 'api_key',
         $provider === 'openai' && (bool)preg_match('/^sk-(?!ant-)[A-Za-z0-9_\-]{20,}$/', $value) => 'api_key',
         default => fail(422, match ($provider) {
             'anthropic' => 'This does not look like a Claude API key (sk-ant-api…) or subscription token (sk-ant-oat…).',
             'gemini' => 'This does not look like a Gemini API key (AIza…).',
             'openai' => 'This does not look like an OpenAI API key (sk-…).',
+            'tavily' => 'This does not look like a Tavily API key (tvly-…).',
             default => 'This does not look like a Groq API key (gsk_…).',
         }),
     };
@@ -840,9 +867,14 @@ function verify_provider_live(string $provider, string $kind, string $value): bo
         'gemini' => ['https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', ["x-goog-api-key: $value"]],
         'groq' => ['https://api.groq.com/openai/v1/models', ["Authorization: Bearer $value"]],
         'openai' => ['https://api.openai.com/v1/models', ["Authorization: Bearer $value"]],
+        // Tavily has no free listing endpoint: a one-result search (one credit) proves the key.
+        'tavily' => ['https://api.tavily.com/search', ["Authorization: Bearer $value", 'Content-Type: application/json']],
     };
     $ch = curl_init($url);
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15, CURLOPT_HTTPHEADER => $headers]);
+    if ($provider === 'tavily') {
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode(['query' => 'weather', 'max_results' => 1]));
+    }
     $res = curl_exec($ch);
     $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     curl_close($ch);
@@ -885,6 +917,7 @@ function provider_credential(string $provider, string $secretsDir = SECRETS_DIR,
             : ($env('ANTHROPIC_API_KEY') !== '' ? ['kind' => 'api_key', 'value' => $env('ANTHROPIC_API_KEY'), 'source' => 'env'] : null),
         'gemini' => $env('GEMINI_API_KEY') !== '' ? ['kind' => 'api_key', 'value' => $env('GEMINI_API_KEY'), 'source' => 'env'] : null,
         'groq' => $env('GROQ_API_KEY') !== '' ? ['kind' => 'api_key', 'value' => $env('GROQ_API_KEY'), 'source' => 'env'] : null,
+        'tavily' => $env('TAVILY_API_KEY') !== '' ? ['kind' => 'api_key', 'value' => $env('TAVILY_API_KEY'), 'source' => 'env'] : null,
         default => null,
     };
 }
@@ -1110,12 +1143,121 @@ function ensure_image(string $image, ?callable $transport = null): bool
     return true;
 }
 
+// ---------------------------------------------------------------- agent tools (turned on per agent)
+// Each tool is an agent feature the account turned on in its Skills library. Risky ones (commands,
+// files) are off by default there; the owner decides.
+
+/** OpenClaw tools granted by the agent's features (beyond web search). */
+function openclaw_tool_grants(array $m): array
+{
+    $f = $m['features'] ?? [];
+    $gemini = provider_credential('gemini', SECRETS_DIR, $m['key_scope'] ?? '') !== null;
+    $grants = [];
+    if (!empty($f['memory'])) {
+        array_push($grants, 'memory_search', 'memory_get');
+    }
+    if (!empty($f['web_pages'])) {
+        $grants[] = 'web_fetch'; // through the open-internet proxy
+    }
+    if (!empty($f['code'])) {
+        array_push($grants, 'exec', 'process');
+    }
+    if (!empty($f['files'])) {
+        array_push($grants, 'read', 'write', 'edit', 'apply_patch');
+    }
+    if (!empty($f['media']) && $gemini) {
+        array_push($grants, 'image_generate', 'video_generate', 'music_generate'); // Google, with the Gemini key
+    }
+    if (!empty($f['voice']) && $gemini) {
+        $grants[] = 'tts'; // Google speech, with the Gemini key
+    }
+    if (!empty($f['scheduled_tasks'])) {
+        $grants[] = 'cron';
+    }
+    return $grants;
+}
+
+/** Hermes toolsets turned on by the agent's features (beyond memory and web). */
+function hermes_tool_grants(array $m): array
+{
+    $f = $m['features'] ?? [];
+    $grants = [];
+    if (!empty($f['browser'])) {
+        $grants[] = 'browser'; // bundled Chromium, through the open-internet proxy
+    }
+    if (!empty($f['code'])) {
+        array_push($grants, 'terminal', 'code_execution');
+    }
+    if (!empty($f['files'])) {
+        $grants[] = 'file';
+    }
+    if (!empty($f['voice']) && provider_credential('gemini', SECRETS_DIR, $m['key_scope'] ?? '') !== null) {
+        $grants[] = 'tts'; // Gemini TTS
+    }
+    if (!empty($f['scheduled_tasks'])) {
+        $grants[] = 'cronjob';
+    }
+    return $grants;
+}
+
+/** The agent reaches the open internet (not only the model, Telegram and search APIs). */
+function needs_open_internet(array $m): bool
+{
+    $f = $m['features'] ?? [];
+    return $m['runtime'] === 'hermes' ? !empty($f['browser']) : !empty($f['web_pages']);
+}
+
+/** Container name of the open-internet proxy (private addresses stay blocked). */
+function open_egress_container(): string
+{
+    return getenv('EGRESS_OPEN_CONTAINER') ?: 'af-egress-open';
+}
+
+/**
+ * The account's key for web search, when the agent has web search: Gemini (Google Search grounding)
+ * for OpenClaw agents, Tavily for Hermes agents. Null when the account has not added that key.
+ */
+function search_key(array $m, string $provider): ?array
+{
+    return empty(($m['features'] ?? [])['web_search']) ? null : provider_credential($provider, SECRETS_DIR, $m['key_scope'] ?? '');
+}
+
+/** Extra environment for web search (empty when off or when the account has no search key). */
+function search_env(array $m): array
+{
+    if ($m['runtime'] === 'hermes') {
+        $f = $m['features'] ?? [];
+        $env = [];
+        $t = provider_credential('tavily', SECRETS_DIR, $m['key_scope'] ?? '');
+        if ($t && (!empty($f['web_search']) || !empty($f['web_pages']))) {
+            $env[] = 'TAVILY_API_KEY=' . $t['value'];
+        }
+        $g = !empty($f['voice']) ? provider_credential('gemini', SECRETS_DIR, $m['key_scope'] ?? '') : null;
+        if ($g && model_spec($m['model'])['provider'] !== 'gemini') {
+            $env[] = 'GEMINI_API_KEY=' . $g['value'];
+        }
+        return $env;
+    }
+    $f = $m['features'] ?? [];
+    $c = search_key($m, 'gemini')
+        ?? (!empty($f['media']) || !empty($f['voice']) ? provider_credential('gemini', SECRETS_DIR, $m['key_scope'] ?? '') : null);
+    // A Gemini model already has the key in its environment.
+    return $c && model_spec($m['model'])['provider'] !== 'gemini' ? ['GEMINI_API_KEY=' . $c['value']] : [];
+}
+
+/** Is web search really available to this agent (its runtime's search key is connected)? */
+function web_search_ready(array $m): bool
+{
+    return search_key($m, $m['runtime'] === 'hermes' ? 'tavily' : 'gemini') !== null;
+}
+
 function runtime_spec(array $m, string $vname): array
 {
     $model = model_spec($m['model']);
     $modelEnv = model_env($model, $m['runtime'], SECRETS_DIR, $m['key_scope'] ?? ''); // the account's own key
     $enabledSkills = array_values(array_filter($m['skills'] ?? [], fn($s) => ($s['enabled'] ?? true) === true));
     $features = $m['features'] ?? [];
+    $searchEnv = search_env($m);
     if ($m['runtime'] === 'hermes') {
         $files = ['config.yaml' => hermes_config($m), 'SOUL.md' => agents_md($m)];
         foreach ($enabledSkills as $sk) {
@@ -1127,6 +1269,7 @@ function runtime_spec(array $m, string $vname): array
                 $modelEnv,
                 'HERMES_GATEWAY_NO_SUPERVISE=1',
                 $m['allowed_users'] ? 'TELEGRAM_ALLOWED_USERS=' . implode(',', $m['allowed_users']) : 'GATEWAY_ALLOW_ALL_USERS=true',
+                ...$searchEnv,
             ],
             'entrypoint' => ['hermes'], 'cmd' => ['gateway', 'run', '--no-supervise'],
             'health' => ['CMD', 'python3', '-c', "import json,sys; d=json.load(open('/opt/data/gateway_state.json')); sys.exit(0 if d['platforms']['telegram']['state']=='connected' else 1)"],
@@ -1147,6 +1290,7 @@ function runtime_spec(array $m, string $vname): array
             $modelEnv,
             'OPENCLAW_GATEWAY_TOKEN=' . bin2hex(random_bytes(24)),
             'NODE_USE_ENV_PROXY=1',
+            ...$searchEnv,
         ],
         'entrypoint' => null, 'cmd' => null,
         'health' => ['CMD-SHELL', "node -e \"fetch('http://127.0.0.1:18789/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""],
@@ -1531,7 +1675,8 @@ Whenever the user asks to create, edit, configure, or explore an agent (or asks 
    - **ALWAYS set `"recommended": true` on the single best option and place it FIRST in `options`.**
    - After `ask_user_question` returns, write ONLY ONE short introductory sentence in chat (never repeat the options in text).
    - When the user replies or selects an option, reason about the next dimension and call `ask_user_question` again until all key choices are resolved.
-4. **Stage Final Changes with `propose_*`**:
+4. **Skills and tools come from the user's Skills library**: when creating an agent (or adding skills), call `list_skill_catalog`: it returns only the skills (catalog and the user's own custom skills) and the built-in tools (web search, memory) the user turned on in their Skills tab. Tools are set with `features` (`web_search`, `memory`, `web_pages`, `browser`, `code`, `files`, `media`, `voice`, `scheduled_tasks`); offer a tool only if it is ready for the agent's runtime (`ready_for`), otherwise tell the user which key to add in Model providers. Before turning on a tool that has a `risk`, tell the user that risk in one sentence and get their explicit yes; for `code` and `files`, recommend restricting the agent to a Telegram allowlist. Then call `ask_user_question` with `multi_select: true` so the user picks which of these skills the agent gets (mark the ones that fit the agent's job as recommended, at most 5 options per question: split into two questions if needed). Attach only the skills the user picked, by `catalog_id`. Never attach a skill that is not in that list; if none is active, say the user can turn skills on in the Skills tab.
+5. **Stage Final Changes with `propose_*`**:
    - Once the dimensions are clear, call the appropriate `propose_*` tool (`propose_create_agent`, `propose_edit_agent`, `propose_manage_skills`, `propose_manage_features`, `propose_switch_agent`, `propose_redeploy_agent`, `propose_delete_agent`).
    - **Never ask the user to paste a Telegram bot token in normal conversation.** `propose_create_agent` shows a secure confirmation prompt where the token goes straight to the secrets store.
 

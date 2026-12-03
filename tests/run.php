@@ -268,6 +268,134 @@ test('manifest building, broker validation, and secret atomic storage', function
     assert_true(!str_contains(broker_redact('err 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
 });
 
+test('skills library: tools, catalog and custom skills; turned-off ones are not offered to Agent Father', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $custom = [['id' => 'my-refund-policy', 'name' => 'Refund policy', 'description' => 'Refund rules', 'instructions' => 'Refunds up to 14 days.']];
+    $writes = [];
+    set_pdo(new MockPdo(function (string $sql, array $params) use ($custom, &$writes): array {
+        if (str_starts_with($sql, 'SELECT skill_id, enabled FROM account_skills')) {
+            return ['rows' => [['skill_id' => 'lead-qualification', 'enabled' => false], ['skill_id' => 'tool:web-search', 'enabled' => false]]];
+        }
+        if (str_starts_with($sql, 'SELECT skills, features FROM agents')) {
+            return ['rows' => [['skills' => json_encode([['id' => 'faq-knowledge-base', 'name' => 'FAQ', 'description' => '', 'instructions' => 'x', 'enabled' => true]]), 'features' => json_encode(['memory' => true])]]];
+        }
+        if (str_starts_with($sql, 'SELECT id, name, description, instructions FROM account_custom_skills')) {
+            return ['rows' => $custom];
+        }
+        if (str_starts_with($sql, 'INSERT INTO account_custom_skills') || str_starts_with($sql, 'INSERT INTO account_skills')) {
+            $writes[] = $params;
+        }
+        return ['rows' => []];
+    }));
+    $lib = account_skill_library($tid, ['anthropic', 'tavily']);
+    $skills = array_column($lib['skills'], null, 'id');
+    $tools = array_column($lib['tools'], null, 'id');
+    assert_eq(count(skill_catalog()) + 1, count($skills), 'catalog + custom skills');
+    assert_true(count(skill_catalog()) >= 10 && isset($skills['hermes-meeting-action-items']), 'Hermes skills are in the catalog');
+    assert_true(strlen($skills['hermes-meeting-action-items']['instructions']) > 500);
+    assert_eq('Custom', $skills['my-refund-policy']['source']);
+    assert_true($skills['my-refund-policy']['custom']);
+    assert_eq(false, $skills['lead-qualification']['active']);
+    assert_eq(1, $skills['faq-knowledge-base']['used_by']);
+    assert_eq(false, $tools['web-search']['active']);
+    assert_eq(['openclaw' => false, 'hermes' => true], $tools['web-search']['ready'], 'Hermes has its Tavily key, OpenClaw lacks Gemini');
+    assert_eq(1, $tools['memory']['used_by']);
+    assert_eq([], $lib['unavailable'], 'every tool is in the library: the owner turns it on or off');
+    foreach (['code', 'files', 'web-pages', 'browser', 'media', 'voice', 'scheduled-tasks'] as $risky) {
+        assert_eq(false, $tools[$risky]['active'], "$risky is off by default");
+    }
+    assert_true($tools['code']['risk'] !== null && $tools['files']['risk'] !== null, 'risky tools carry a warning');
+    assert_eq(['openclaw' => false, 'hermes' => true], $tools['browser']['ready'], 'browser: Hermes only');
+    assert_eq(['openclaw' => true, 'hermes' => true], $tools['code']['ready']);
+    assert_eq(['openclaw' => false, 'hermes' => false], $tools['media']['ready'], 'media needs Gemini; Hermes not supported');
+
+    $active = array_column(active_skill_catalog($tid), 'id');
+    assert_true(in_array('my-refund-policy', $active, true) && !in_array('lead-qualification', $active, true));
+    $tool = mcp_call_tool('list_skill_catalog', [], ['chat_id' => 'c', 'tenant_id' => $tid, 'user_id' => 'u']);
+    assert_true(!in_array('lead-qualification', array_column($tool['skills'], 'id'), true), 'Agent Father only sees active skills');
+    assert_eq(['memory'], array_column($tool['tools'], 'feature'), 'web search is turned off: not offered');
+
+    // Attaching: custom skills by id; turned-off skills and tools are refused.
+    assert_eq('Refunds up to 14 days.', apply_skill_operation([], 'add', ['catalog_id' => 'my-refund-policy'], $tid)[0]['instructions']);
+    assert_throws(HttpError::class, fn() => apply_skill_operation([], 'add', ['catalog_id' => 'lead-qualification'], $tid), 422);
+    assert_throws(HttpError::class, fn() => assert_tools_allowed($tid, ['web_search' => true]), 422);
+    assert_tools_allowed($tid, ['web_search' => true], ['web_search' => true]); // already on: editing other things is fine
+    assert_tools_allowed($tid, ['memory' => true]);
+    assert_throws(HttpError::class, fn() => assert_tools_allowed($tid, ['code' => true]), 422); // off by default
+
+    // Custom skills: "my-" ids, validated, no clash with the catalog.
+    $saved = save_custom_skill($tid, ['name' => 'Opening hours!', 'description' => 'Hours', 'instructions' => 'Open 9-18.']);
+    assert_eq('my-opening-hours', $saved['id']);
+    assert_throws(HttpError::class, fn() => save_custom_skill($tid, ['name' => 'Refund policy', 'instructions' => 'x']), 409);
+    assert_throws(HttpError::class, fn() => save_custom_skill($tid, ['name' => 'Empty', 'instructions' => '']), 422);
+    set_account_skill($tid, 'tool:web-search', true);
+    assert_throws(HttpError::class, fn() => set_account_skill($tid, 'tool:teleport', true), 404); // unknown tool
+    assert_throws(HttpError::class, fn() => set_account_skill($tid, 'not-a-skill', true), 404);
+});
+
+test('agent tools: each feature grants only its runtime tools; open internet only for web tools', function () {
+    [$f, $err] = validate_features(['code' => true, 'files' => true, 'browser' => false, 'scheduled_tasks' => true]);
+    assert_eq(null, $err);
+    assert_eq(null, validate_features(['code' => 'yes'])[0], 'tool features are booleans');
+    $base = [
+        'agent_id' => '11111111-1111-4111-8111-111111111111', 'name' => 'Nova', 'job' => 'Ops', 'instructions' => 'Help.',
+        'prohibited_tasks' => [], 'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'model' => 'claude-sonnet-4-6', 'allowed_users' => ['123456789'],
+    ];
+    $oc = $base + ['runtime' => 'openclaw', 'features' => ['code' => true, 'files' => true, 'scheduled_tasks' => true]];
+    $cfg = json_decode(openclaw_config($oc), true)['tools'];
+    foreach (['exec', 'process', 'read', 'write', 'edit', 'apply_patch', 'cron'] as $t) {
+        assert_true(in_array($t, $cfg['allow'], true), "$t granted");
+        assert_true(!in_array($t, $cfg['deny'], true), "$t not denied");
+    }
+    assert_true(in_array('gateway', $cfg['deny'], true) && in_array('browser', $cfg['deny'], true), 'runtime control and browser stay denied');
+    assert_true(!in_array('web_fetch', $cfg['allow'], true));
+    assert_true(!needs_open_internet($oc), 'commands do not need the open internet');
+    $md = agents_md($oc);
+    assert_true(str_contains($md, 'Never read, print or send environment variables'), 'the agent is told to protect its keys');
+    assert_true(!str_contains($md, 'You have no tools'));
+
+    $web = $base + ['runtime' => 'openclaw', 'features' => ['web_pages' => true]];
+    assert_true(in_array('web_fetch', json_decode(openclaw_config($web), true)['tools']['allow'], true));
+    assert_true(needs_open_internet($web), 'opening pages goes through the open-internet proxy');
+    assert_true(!str_contains(agents_md($web), 'Never read, print'), 'no command tools: no extra warning');
+
+    $he = $base + ['runtime' => 'hermes', 'features' => ['browser' => true, 'code' => true, 'files' => true, 'scheduled_tasks' => true]];
+    $disabled = explode(',', trim(explode(']', explode('disabled_toolsets: [', hermes_config($he))[1])[0]));
+    $disabled = array_map('trim', $disabled);
+    foreach (['browser', 'terminal', 'code_execution', 'file', 'cronjob'] as $t) {
+        assert_true(!in_array($t, $disabled, true), "Hermes $t enabled");
+    }
+    foreach (['computer_use', 'delegation', 'discord'] as $t) {
+        assert_true(in_array($t, $disabled, true), "Hermes $t stays off");
+    }
+    assert_true(needs_open_internet($he), 'the Hermes browser needs the open internet');
+    assert_true(!needs_open_internet($base + ['runtime' => 'hermes', 'features' => ['code' => true]]));
+    // Without a Gemini key, media and voice are not granted (nothing would work).
+    $media = $base + ['runtime' => 'openclaw', 'features' => ['media' => true, 'voice' => true]];
+    assert_eq([], openclaw_tool_grants($media));
+    putenv('GEMINI_API_KEY=AIza' . str_repeat('m', 35));
+    assert_eq(['image_generate', 'video_generate', 'music_generate', 'tts'], openclaw_tool_grants($media));
+    assert_eq(['GEMINI_API_KEY=AIza' . str_repeat('m', 35)], search_env($media));
+    putenv('GEMINI_API_KEY');
+});
+
+test('search keys: Tavily key format, and another account never uses the owner\'s .env search keys', function () {
+    assert_eq('api_key', provider_key_kind('tavily', 'tvly-' . str_repeat('k', 24)));
+    assert_throws(HttpError::class, fn() => provider_key_kind('tavily', 'sk-nope'), 422);
+    assert_true(in_array('tavily', PROVIDERS, true));
+    putenv('TAVILY_API_KEY=tvly-' . str_repeat('o', 24));
+    $m = [
+        'runtime' => 'hermes', 'model' => 'claude-sonnet-4-6', 'features' => ['web_search' => true],
+        'key_scope' => 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    ];
+    assert_eq([], search_env($m), 'the .env key belongs to the owner\'s account only');
+    assert_true(!web_search_ready($m));
+    unset($m['key_scope']);
+    assert_true(web_search_ready($m));
+    putenv('TAVILY_API_KEY');
+});
+
 test('company profile: validation, manifest, agent prompt, Agent Father tool', function () {
     [$ok, $err] = validate_company(['name' => '  Trip   Composer ', 'domain' => 'Travel agency', 'description' => 'Tailor-made trips.']);
     assert_eq(null, $err);
@@ -1016,11 +1144,24 @@ test('skills and features validate, preserve default-deny when off, and unlock c
     $hc = hermes_config($m);
     assert_true(str_contains($hc, 'memory_enabled: true'));
     assert_true(!str_contains(explode('disabled_toolsets:', $hc)[1], 'skills,'));
+    assert_true(str_contains(explode('disabled_toolsets:', $hc)[1], 'web'), 'no Tavily key: Hermes web tools stay off');
+    putenv('TAVILY_API_KEY=tvly-' . str_repeat('t', 24));
+    assert_true(!preg_match('/\bweb\b/', explode('disabled_toolsets:', hermes_config($m))[1]), 'Tavily key: web tools on');
+    assert_eq(['TAVILY_API_KEY=tvly-' . str_repeat('t', 24)], search_env($m));
+    assert_true(str_contains(agents_md($m), 'Web search is enabled'));
+    putenv('TAVILY_API_KEY');
 
     $m['runtime'] = 'openclaw';
     $oc = json_decode(openclaw_config($m), true);
-    assert_true(in_array('web_search', $oc['tools']['allow'], true));
+    assert_true(!in_array('web_search', $oc['tools']['allow'], true), 'no Gemini key: no web search');
     assert_true(in_array('exec', $oc['tools']['deny'], true));
+    putenv('GEMINI_API_KEY=AIza' . str_repeat('g', 35));
+    $oc = json_decode(openclaw_config($m), true);
+    assert_true(in_array('web_search', $oc['tools']['allow'], true), 'Gemini key: web search through Google');
+    assert_true(!in_array('web_fetch', $oc['tools']['allow'], true), 'pages are not fetched directly (firewall)');
+    assert_eq('gemini', $oc['tools']['web']['search']['provider']);
+    assert_eq(['GEMINI_API_KEY=AIza' . str_repeat('g', 35)], search_env($m));
+    putenv('GEMINI_API_KEY');
 
     // Nested directory entries in tar() include every ancestor directory.
     $archive = tar(['workspace/skills/faq-knowledge-base/SKILL.md' => skill_md($sk[0])], 1000);

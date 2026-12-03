@@ -127,6 +127,15 @@ CREATE TABLE IF NOT EXISTS tenants (
   id uuid PRIMARY KEY, company_name text NOT NULL, company_domain text NOT NULL,
   company_description text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+-- Skills library per account: which catalog skills the account offers to its agents (no row = active).
+CREATE TABLE IF NOT EXISTS account_skills (
+  tenant_id uuid NOT NULL, skill_id text NOT NULL, enabled boolean NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, skill_id));
+-- Skills written by the account itself (SKILL.md instructions), offered to its agents like the catalog.
+CREATE TABLE IF NOT EXISTS account_custom_skills (
+  tenant_id uuid NOT NULL, id text NOT NULL, name text NOT NULL, description text NOT NULL DEFAULT '',
+  instructions text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id));
 -- Sign-ups per IP (abuse limit), kept for a day.
 CREATE TABLE IF NOT EXISTS signup_attempts (ip text NOT NULL, at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS signup_attempts_ip ON signup_attempts (ip, at);

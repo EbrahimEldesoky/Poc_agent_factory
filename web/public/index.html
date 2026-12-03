@@ -14,6 +14,7 @@
     <nav>
       <a class="active" href="/" id="nav-agents"><span class="nav-ico">◉</span> Agents</a>
       <a href="#company" id="nav-company"><span class="nav-ico">▣</span> Company</a>
+      <a href="#skills" id="nav-skills"><span class="nav-ico">◆</span> Skills</a>
       <a href="#providers" id="nav-providers"><span class="nav-ico">✦</span> Model providers</a>
       <a href="#agent-father" id="nav-agentfather"><span class="nav-ico">⚡</span> Agent Father</a>
       <a href="/office" id="nav-office"><span class="nav-ico">▦</span> 3D Office</a>
@@ -37,6 +38,33 @@
         </table>
         <p class="empty" id="empty" hidden>No agents yet. Click Create agent or open Agent Father.</p>
       </div>
+      </div>
+
+      <div id="view-skills" hidden>
+        <header class="page-head">
+          <div><h1>Skills</h1>
+            <p class="page-sub">Your skills library. Turn on the skills your agents may use: when you create an agent with Agent Father, it lets you pick among the active ones only. Turning a skill off does not remove it from agents that already have it.</p></div>
+        </header>
+        <p class="error" id="skills-err" hidden></p>
+        <h2 class="lib-h">Tools</h2>
+        <p class="page-sub">Built-in tools of the OpenClaw and Hermes runtimes. Agent Father turns them on for an agent when you choose them.</p>
+        <div class="skill-grid" id="tool-grid"></div>
+        <div class="lib-head-row">
+          <div><h2 class="lib-h">Skills</h2>
+            <p class="page-sub">Instructions that teach an agent a way of working. Agent Factory's, some from Hermes Agent, and your own.</p></div>
+          <button class="btn primary" id="skill-new" type="button">+ New skill</button>
+        </div>
+        <form class="panel custom-skill-form" id="skill-form" hidden>
+          <h3 id="skill-form-title">New skill</h3>
+          <label>Name<input name="name" maxlength="80" required placeholder="e.g. Refund policy"></label>
+          <label>Short description <small class="muted">(what it is for, shown to you and Agent Father)</small><input name="description" maxlength="250" placeholder="e.g. Explains our refund rules and collects what we need to process a refund."></label>
+          <label>Instructions for the agent<textarea name="instructions" rows="8" maxlength="4000" required placeholder="e.g. When a customer asks for a refund:&#10;1. Ask for the booking reference and the reason.&#10;2. Refunds are possible up to 14 days before departure; after that, offer a credit.&#10;3. Never promise a refund: say a team member will confirm within 48 hours."></textarea></label>
+          <p class="error" id="skill-form-err" hidden></p>
+          <div class="row-btns"><button class="btn primary" type="submit" id="skill-save">Save skill</button><button class="btn" type="button" id="skill-cancel">Cancel</button></div>
+        </form>
+        <div class="skill-grid" id="skill-grid"></div>
+        <h2 class="lib-h" id="unavail-h">Not available here</h2>
+        <div class="unavail" id="unavail-list"></div>
       </div>
 
       <div id="view-company" hidden>

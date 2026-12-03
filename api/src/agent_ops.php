@@ -11,11 +11,13 @@ require_once __DIR__ . '/agentfather.php';
 
 const AGENT_SKILL_ID_RE = '/^[a-z0-9][a-z0-9\-]{1,49}$/';
 const AGENT_FEATURE_STYLES = ['balanced', 'concise', 'detailed'];
+/** Agent features that turn on a runtime tool (see tool_catalog()). */
+const AGENT_TOOL_FEATURES = ['web_pages', 'browser', 'code', 'files', 'media', 'voice', 'scheduled_tasks'];
 
 /** Curated reusable skill templates that can be attached to any OpenClaw or Hermes agent. */
 function skill_catalog(): array
 {
-    return [
+    return array_merge([
         [
             'id' => 'faq-knowledge-base',
             'name' => 'Structured FAQ Answering',
@@ -58,7 +60,7 @@ function skill_catalog(): array
             'description' => 'Turns long customer messages or multi-part questions into crisp bullet-point answers.',
             'instructions' => "When responding to multi-part messages:\n- Address each question with a labeled bullet point.\n- Put the direct takeaway first, followed by brief supporting details.",
         ],
-    ];
+    ], hermes_skills());
 }
 
 function feature_catalog(): array
@@ -70,7 +72,267 @@ function feature_catalog(): array
         ['key' => 'auto_escalate', 'label' => 'Auto-escalation summary', 'type' => 'boolean', 'description' => 'Automatically format a handoff summary when human help is needed.'],
         ['key' => 'response_style', 'label' => 'Response style', 'type' => 'select', 'options' => AGENT_FEATURE_STYLES, 'description' => 'Controls response verbosity (balanced, concise, detailed).'],
         ['key' => 'welcome_message', 'label' => 'Custom greeting', 'type' => 'text', 'description' => 'Optional opening greeting template adapted to the user.'],
+        ['key' => 'web_pages', 'label' => 'Open web pages', 'type' => 'boolean', 'description' => 'Open a link and read the page (open internet, private addresses blocked).'],
+        ['key' => 'browser', 'label' => 'Web browser', 'type' => 'boolean', 'description' => 'Drive a real browser (Hermes agents only).'],
+        ['key' => 'code', 'label' => 'Run commands & code', 'type' => 'boolean', 'description' => "Shell and Python in the agent's container. Risk: chat users could make it read its key."],
+        ['key' => 'files', 'label' => 'Read & write files', 'type' => 'boolean', 'description' => "Files in the agent's workspace. Risk: chat users could make it read its key."],
+        ['key' => 'media', 'label' => 'Image, video & music generation', 'type' => 'boolean', 'description' => 'OpenClaw agents, with your Gemini key.'],
+        ['key' => 'voice', 'label' => 'Voice messages', 'type' => 'boolean', 'description' => 'Text to speech with your Gemini key.'],
+        ['key' => 'scheduled_tasks', 'label' => 'Scheduled tasks & reminders', 'type' => 'boolean', 'description' => 'Reminders and recurring tasks (each run is a model call).'],
     ];
+}
+
+// ---------------------------------------------------------------- skills library (per account)
+// What an account offers its agents: built-in tools of the runtimes (web search, memory), the skill
+// catalog (Agent Factory's own and some from Hermes Agent), and the account's own custom skills. Each
+// can be turned on or off; Agent Father only offers what is on. No row in account_skills = on.
+
+/** Instruction skills shipped with Hermes Agent (MIT, see skills/hermes/LICENSE) that work in a chat. */
+function hermes_skills(): array
+{
+    static $skills = null;
+    if ($skills === null) {
+        $skills = [];
+        foreach ([
+            'document-to-action-items' => ['Document to Action Items', 'Extracts obligations, deadlines and tasks from a document the user sends, each with its source.'],
+            'meeting-action-items' => ['Meeting Action Items', 'Turns meeting notes into decisions, owners, deadlines and a follow-up message.'],
+            'weekly-review-planning' => ['Weekly Review & Planning', 'Weekly reset: open commitments, stalled work, and a realistic plan for next week.'],
+        ] as $id => [$name, $desc]) {
+            $text = @file_get_contents(__DIR__ . "/skills/hermes/$id.md");
+            if (is_string($text) && $text !== '') {
+                $skills[] = ['id' => "hermes-$id", 'name' => $name, 'description' => $desc, 'instructions' => $text, 'source' => 'Hermes Agent'];
+            }
+        }
+    }
+    return $skills;
+}
+
+/**
+ * Built-in tools of OpenClaw and Hermes. `feature` is the agent feature that turns the tool on,
+ * `keys` the account key each runtime needs (none = built in), `support` what each runtime can do,
+ * `default_on` its state in a new library, `risk` a warning shown before turning it on.
+ */
+function tool_catalog(): array
+{
+    $both = ['openclaw' => true, 'hermes' => true];
+    $leak = 'Anyone who can chat with the agent could ask it to read its own model key. Turn this on only for agents '
+        . 'limited to people you trust (Telegram allowlist).';
+    return [
+        ['id' => 'web-search', 'feature' => 'web_search', 'name' => 'Web search', 'default_on' => true, 'risk' => null,
+            'description' => 'Searches the web for current information (prices, news, opening hours) and mentions its sources.',
+            'keys' => ['openclaw' => 'gemini', 'hermes' => 'tavily'], 'support' => $both,
+            'how' => 'OpenClaw agents search with your Gemini key (Google Search). Hermes agents search with your Tavily key.'],
+        ['id' => 'memory', 'feature' => 'memory', 'name' => 'Long-term memory', 'default_on' => true, 'risk' => null,
+            'description' => 'Remembers useful facts and preferences about each person across conversations (never passwords or secrets).',
+            'keys' => [], 'support' => $both, 'how' => 'Built into both runtimes: nothing to connect.'],
+        ['id' => 'web-pages', 'feature' => 'web_pages', 'name' => 'Open web pages', 'default_on' => false,
+            'risk' => 'The agent reaches the open internet (private and internal addresses stay blocked).',
+            'description' => 'Opens a link and reads the page: an article, a product page, a menu.',
+            'keys' => ['hermes' => 'tavily'], 'support' => $both,
+            'how' => 'OpenClaw agents fetch pages directly. Hermes agents read pages through your Tavily key.'],
+        ['id' => 'browser', 'feature' => 'browser', 'name' => 'Web browser', 'default_on' => false,
+            'risk' => 'The agent reaches the open internet and can fill in forms on websites (private and internal addresses stay blocked).',
+            'description' => 'Drives a real browser: pages that need JavaScript, clicking, filling in forms.',
+            'keys' => [], 'support' => ['openclaw' => false, 'hermes' => true],
+            'how' => 'Hermes agents only (built-in Chromium). OpenClaw agents have no browser in this version.'],
+        ['id' => 'code', 'feature' => 'code', 'name' => 'Run commands & code', 'default_on' => false, 'risk' => $leak,
+            'description' => "Runs shell commands and Python inside the agent's own isolated container: calculations, data conversions, scripts.",
+            'keys' => [], 'support' => $both, 'how' => "Built into both runtimes. Commands run in the agent's container only."],
+        ['id' => 'files', 'feature' => 'files', 'name' => 'Read & write files', 'default_on' => false, 'risk' => $leak,
+            'description' => "Reads, creates and edits files in the agent's workspace (notes, documents, generated files).",
+            'keys' => [], 'support' => $both, 'how' => "Built into both runtimes. Files stay in the agent's own storage."],
+        ['id' => 'media', 'feature' => 'media', 'name' => 'Image, video & music generation', 'default_on' => false,
+            'risk' => 'Each generation is billed on your Gemini key (video and music may need a paid Google plan).',
+            'description' => 'Creates images, short videos and music on request and sends them in the chat.',
+            'keys' => ['openclaw' => 'gemini'], 'support' => ['openclaw' => true, 'hermes' => false],
+            'how' => 'OpenClaw agents, with your Gemini key (Google Imagen, Veo, Lyria). Not available for Hermes agents.'],
+        ['id' => 'voice', 'feature' => 'voice', 'name' => 'Voice messages (text to speech)', 'default_on' => false, 'risk' => null,
+            'description' => 'Answers with a voice message when asked.',
+            'keys' => ['openclaw' => 'gemini', 'hermes' => 'gemini'], 'support' => $both,
+            'how' => 'Both runtimes, with your Gemini key (Google speech).'],
+        ['id' => 'scheduled-tasks', 'feature' => 'scheduled_tasks', 'name' => 'Scheduled tasks & reminders', 'default_on' => false,
+            'risk' => 'Each scheduled run is a model call billed on your key, even when nobody is chatting.',
+            'description' => 'Sets reminders and recurring tasks ("every Monday at 9, send the weekly summary").',
+            'keys' => [], 'support' => $both, 'how' => 'Built into both runtimes.'],
+    ];
+}
+
+/** Nothing is hidden any more: every tool is in the library, on or off by the owner's choice. */
+function unavailable_tools(): array
+{
+    return [];
+}
+
+/** Custom skills written by the account. */
+function account_custom_skills(string $tenantId): array
+{
+    return array_map(fn($r) => [
+        'id' => $r['id'], 'name' => $r['name'], 'description' => $r['description'], 'instructions' => $r['instructions'], 'source' => 'Custom',
+    ], q('SELECT id, name, description, instructions FROM account_custom_skills WHERE tenant_id=? ORDER BY created_at', $tenantId));
+}
+
+/**
+ * Library ids turned off for the account: those it switched off, plus tools that are off by default
+ * (commands, files, open internet…) until it switches them on.
+ */
+function account_off_ids(string $tenantId): array
+{
+    $set = [];
+    foreach (q('SELECT skill_id, enabled FROM account_skills WHERE tenant_id=?', $tenantId) as $r) {
+        $set[$r['skill_id']] = (bool)$r['enabled'];
+    }
+    $off = array_fill_keys(array_keys(array_filter($set, fn($on) => !$on)), true);
+    foreach (tool_catalog() as $t) {
+        if (!$t['default_on'] && !($set["tool:{$t['id']}"] ?? false)) {
+            $off["tool:{$t['id']}"] = true;
+        }
+    }
+    return $off;
+}
+
+/**
+ * The account's whole library, for the Skills tab: tools (with whether each runtime has its key in
+ * `$connected`), skills (catalog + custom, with how many agents use each), and what is not offered.
+ */
+function account_skill_library(string $tenantId, array $connected = []): array
+{
+    $off = account_off_ids($tenantId);
+    $used = [];
+    $usedFeature = [];
+    foreach (q("SELECT skills, features FROM agents WHERE tenant_id=? AND state <> 'deleted'", $tenantId) as $a) {
+        foreach (decode_agent_skills($a) as $sk) {
+            $used[$sk['id'] ?? ''] = ($used[$sk['id'] ?? ''] ?? 0) + 1;
+        }
+        foreach (decode_agent_features($a) as $k => $v) {
+            if ($v === true) {
+                $usedFeature[$k] = ($usedFeature[$k] ?? 0) + 1;
+            }
+        }
+    }
+    $tools = array_map(fn($t) => $t + [
+        'active' => !isset($off["tool:{$t['id']}"]),
+        'used_by' => $usedFeature[$t['feature']] ?? 0,
+        // Per runtime: supported, and its key connected (or none needed).
+        'ready' => array_map(
+            fn($rt) => $t['support'][$rt] && (!isset($t['keys'][$rt]) || in_array($t['keys'][$rt], $connected, true)),
+            ['openclaw' => 'openclaw', 'hermes' => 'hermes']
+        ),
+    ], tool_catalog());
+    $skills = array_map(fn($sk) => ($sk + ['source' => 'Agent Factory']) + [
+        'active' => !isset($off[$sk['id']]),
+        'used_by' => $used[$sk['id']] ?? 0,
+        'custom' => ($sk['source'] ?? '') === 'Custom',
+    ], [...skill_catalog(), ...account_custom_skills($tenantId)]);
+    return ['tools' => $tools, 'skills' => $skills, 'unavailable' => unavailable_tools()];
+}
+
+/** Skills the account has turned on (catalog and custom): what Agent Father and the editor may offer. */
+function active_skill_catalog(string $tenantId): array
+{
+    $off = account_off_ids($tenantId);
+    return array_values(array_map(
+        fn($sk) => array_intersect_key($sk, ['id' => 1, 'name' => 1, 'description' => 1, 'instructions' => 1, 'source' => 1]),
+        array_filter([...skill_catalog(), ...account_custom_skills($tenantId)], fn($sk) => !isset($off[$sk['id']]))
+    ));
+}
+
+/** Agent features the account has turned off in its library (e.g. web_search). */
+function inactive_tool_features(string $tenantId): array
+{
+    $off = account_off_ids($tenantId);
+    return array_values(array_map(fn($t) => $t['feature'], array_filter(tool_catalog(), fn($t) => isset($off["tool:{$t['id']}"]))));
+}
+
+/** Refuses turning on a tool the account has turned off in its Skills library. */
+function assert_tools_allowed(string $tenantId, array $features, array $before = []): void
+{
+    foreach (inactive_tool_features($tenantId) as $f) {
+        if (!empty($features[$f]) && empty($before[$f])) {
+            $name = array_values(array_filter(tool_catalog(), fn($t) => $t['feature'] === $f))[0]['name'];
+            api_fail(422, "'$name' is turned off in this account's Skills library. Turn it on in the Skills tab first.");
+        }
+    }
+}
+
+/** Turns a library entry on or off: a catalog or custom skill id, or "tool:<id>". */
+function set_account_skill(string $tenantId, string $skillId, bool $active): void
+{
+    $known = str_starts_with($skillId, 'tool:')
+        ? in_array(substr($skillId, 5), array_column(tool_catalog(), 'id'), true)
+        : find_library_skill($tenantId, $skillId) !== null;
+    if (!$known) {
+        api_fail(404, 'Unknown skill');
+    }
+    q(
+        'INSERT INTO account_skills(tenant_id, skill_id, enabled) VALUES (?,?,?)
+         ON CONFLICT (tenant_id, skill_id) DO UPDATE SET enabled=EXCLUDED.enabled, updated_at=now()',
+        $tenantId,
+        $skillId,
+        $active
+    );
+}
+
+/** A catalog skill or one of the account's custom skills. */
+function find_library_skill(string $tenantId, string $id): ?array
+{
+    if ($sk = find_catalog_skill($id)) {
+        return $sk;
+    }
+    foreach (account_custom_skills($tenantId) as $sk) {
+        if ($sk['id'] === $id) {
+            return $sk;
+        }
+    }
+    return null;
+}
+
+/**
+ * Creates or updates a custom skill. New ids are "my-<name>", so they never clash with the catalog.
+ * @return array the saved skill
+ */
+function save_custom_skill(string $tenantId, array $b, ?string $id = null): array
+{
+    $name = trim((string)($b['name'] ?? ''));
+    $slug = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower($name)) ?? '', '-');
+    $sid = $id ?? substr('my-' . ($slug !== '' ? $slug : 'skill'), 0, 50);
+    [$clean, $err] = validate_skills([[
+        'id' => $sid, 'name' => $name, 'description' => (string)($b['description'] ?? ''),
+        'instructions' => (string)($b['instructions'] ?? ''), 'enabled' => true,
+    ]]);
+    if ($clean === null) {
+        api_fail(422, $err ?? 'Invalid skill');
+    }
+    $sk = $clean[0];
+    if ($id === null) {
+        if (find_library_skill($tenantId, $sid) !== null) {
+            api_fail(409, 'You already have a skill with this name. Pick another name.');
+        }
+        if (count(account_custom_skills($tenantId)) >= 50) {
+            api_fail(409, 'At most 50 custom skills per account.');
+        }
+        q(
+            'INSERT INTO account_custom_skills(tenant_id, id, name, description, instructions) VALUES (?,?,?,?,?)',
+            $tenantId, $sid, $sk['name'], $sk['description'], $sk['instructions']
+        );
+    } else {
+        if (!q1('SELECT 1 FROM account_custom_skills WHERE tenant_id=? AND id=?', $tenantId, $id)) {
+            api_fail(404, 'Custom skill not found');
+        }
+        q(
+            'UPDATE account_custom_skills SET name=?, description=?, instructions=?, updated_at=now() WHERE tenant_id=? AND id=?',
+            $sk['name'], $sk['description'], $sk['instructions'], $tenantId, $id
+        );
+    }
+    return $sk + ['source' => 'Custom'];
+}
+
+/** Deletes a custom skill from the library (agents that have it keep their copy). */
+function delete_custom_skill(string $tenantId, string $id): void
+{
+    if (!q('DELETE FROM account_custom_skills WHERE tenant_id=? AND id=? RETURNING id', $tenantId, $id)) {
+        api_fail(404, 'Custom skill not found');
+    }
+    q('DELETE FROM account_skills WHERE tenant_id=? AND skill_id=?', $tenantId, $id);
 }
 
 function find_catalog_skill(string $id): ?array
@@ -139,12 +401,12 @@ function validate_features(mixed $raw): array
     if (!is_array($raw)) {
         return [null, 'features: must be an object'];
     }
-    $allowed = ['memory', 'web_search', 'reasoning', 'auto_escalate', 'response_style', 'welcome_message'];
+    $allowed = ['memory', 'web_search', 'reasoning', 'auto_escalate', 'response_style', 'welcome_message', ...AGENT_TOOL_FEATURES];
     if ($extra = array_diff(array_keys($raw), $allowed)) {
         return [null, 'features: unknown keys (' . implode(', ', $extra) . ')'];
     }
     $out = [];
-    foreach (['memory', 'web_search', 'reasoning', 'auto_escalate'] as $bk) {
+    foreach (['memory', 'web_search', 'reasoning', 'auto_escalate', ...AGENT_TOOL_FEATURES] as $bk) {
         if (array_key_exists($bk, $raw)) {
             if (!is_bool($raw[$bk])) {
                 return [null, "features.$bk: must be boolean"];
@@ -437,8 +699,11 @@ function edit_agent(string $agentId, array $u, array $patch): array
     return agent_detail_payload($final, $u);
 }
 
-/** Computes the next skills array for an add/update/remove/toggle/replace skill operation. */
-function apply_skill_operation(array $current, string $op, array $data): array
+/**
+ * Computes the next skills array for an add/update/remove/toggle/replace skill operation.
+ * With `$tenantId`, a catalog skill can only be added if the account has it active in its library.
+ */
+function apply_skill_operation(array $current, string $op, array $data, ?string $tenantId = null): array
 {
     $byId = [];
     foreach ($current as $sk) {
@@ -458,9 +723,12 @@ function apply_skill_operation(array $current, string $op, array $data): array
             $skill = $data['skill'] ?? $data;
             $catalogId = trim((string)($skill['catalog_id'] ?? $data['catalog_id'] ?? ''));
             if ($catalogId !== '') {
-                $tpl = find_catalog_skill($catalogId);
+                $tpl = $tenantId !== null ? find_library_skill($tenantId, $catalogId) : find_catalog_skill($catalogId);
                 if (!$tpl) {
                     api_fail(422, "Unknown catalog skill: $catalogId");
+                }
+                if ($tenantId !== null && !in_array($catalogId, array_column(active_skill_catalog($tenantId), 'id'), true)) {
+                    api_fail(422, "The skill '{$tpl['name']}' is turned off in this account's Skills library. Turn it on in the Skills tab first, or pick an active skill.");
                 }
                 $skill = [
                     'id' => $tpl['id'],
