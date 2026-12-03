@@ -278,15 +278,19 @@ if (str_starts_with((string)$path, '/internal/channels/')) {
     if (!af_channels_authorize($_SERVER['HTTP_X_CHANNELS_TOKEN'] ?? null)) {
         fail(401, 'Unauthorized channel gateway request');
     }
+    $initChannelOwnerScope = static function (): void {
+        $GLOBALS['af_key_scope'] = key_scope_for(af_channel_owner_user()['tenant_id']);
+        $GLOBALS['af_enabled_providers'] = enabled_providers();
+    };
     if ($route('GET', '/internal/channels/policy')) {
         json_out(af_channels_internal_policy());
     }
     if ($route('POST', '/internal/channels/turn')) {
-        $GLOBALS['af_enabled_providers'] = enabled_providers();
+        $initChannelOwnerScope();
         json_out(af_channels_handle_turn(body()));
     }
     if ($route('POST', '/internal/channels/proposals/([0-9a-f-]+)/(apply|reject)')) {
-        $GLOBALS['af_enabled_providers'] = enabled_providers();
+        $initChannelOwnerScope();
         json_out(af_channels_handle_proposal($m[1], $m[2], body()));
     }
     fail(404, 'Not found');
