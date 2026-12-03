@@ -12,23 +12,22 @@
   <aside class="sidebar">
     <div class="brand"><span class="logo">AF</span> Agent Factory</div>
     <nav>
-      <a class="active" href="/" id="nav-agents"><span class="nav-ico">◉</span> Agents</a>
+      <a href="#agents" id="nav-agents"><span class="nav-ico">◉</span> Agents</a>
       <a href="#company" id="nav-company"><span class="nav-ico">▣</span> Company</a>
       <a href="#skills" id="nav-skills"><span class="nav-ico">◆</span> Skills</a>
       <a href="#providers" id="nav-providers"><span class="nav-ico">✦</span> Model providers</a>
-      <a href="#agent-father" id="nav-agentfather"><span class="nav-ico">⚡</span> Agent Father</a>
+      <a class="active" href="#agent-father" id="nav-agentfather"><span class="nav-ico">⚡</span> Agent Father</a>
       <a href="/office" id="nav-office"><span class="nav-ico">▦</span> 3D Office</a>
     </nav>
     <div class="sidebar-foot"><span id="me"></span><button class="link" id="logout">Sign out</button></div>
   </aside>
   <main class="main" id="main">
     <section class="content">
-      <div id="view-agents">
+      <div id="view-agents" hidden>
       <header class="page-head">
         <h1>Agents</h1>
         <div class="row-btns af-head-actions">
-          <button class="btn" id="open-af">⚡ Agent Father</button>
-          <button class="btn primary" id="create">Create agent</button>
+          <button class="btn primary" id="open-af">⚡ Agent Father</button>
         </div>
       </header>
       <div class="panel">
@@ -36,7 +35,7 @@
           <thead><tr><th>Agent</th><th>Channel</th><th>State</th><th>Last message</th><th>On / off</th><th>Actions</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
-        <p class="empty" id="empty" hidden>No agents yet. Click Create agent or open Agent Father.</p>
+        <p class="empty" id="empty" hidden>No agents yet. Open <a href="#agent-father" id="empty-af">Agent Father</a> to create your first agent.</p>
       </div>
       </div>
 
@@ -88,7 +87,6 @@
         <header class="page-head">
           <div><h1>Model providers</h1>
             <p class="page-sub">Add the AI providers your agents can use, with your own keys. They belong to your account only: other accounts never see or use them.</p></div>
-          <button class="btn primary" id="prov-create" hidden>Create agent</button>
         </header>
         <p class="prov-notice" id="prov-notice" hidden></p>
         <div class="prov-grid" id="prov-grid"></div>
@@ -116,7 +114,7 @@
         <p class="muted small prov-foot">Keys go straight to the deployment broker's secrets store and are checked with the provider. They are never stored in the database or shown again.</p>
       </div>
 
-      <div id="view-agentfather" hidden>
+      <div id="view-agentfather">
         <header class="page-head af-page-head">
           <div class="af-title-row">
             <h1>Agent Father</h1>
@@ -144,6 +142,7 @@
             <button class="btn" id="af-new-chat" type="button">+ New chat</button>
           </div>
         </header>
+        <p class="prov-notice" id="af-setup-notice" hidden></p>
         <section class="panel af-chat-panel">
           <div class="af-chat-body" id="af-chat-body"></div>
           <div class="af-question-dock" id="af-question-dock" hidden></div>
@@ -157,10 +156,6 @@
     <aside class="side" id="side" hidden>
       <div class="side-head"><h2 id="side-title">AgentFather</h2><button class="icon" id="close" aria-label="Close">✕</button></div>
       <div class="side-body" id="side-body"></div>
-      <form class="composer" id="composer" hidden>
-        <input id="msg" autocomplete="off" placeholder="Type your answer…">
-        <button class="btn primary" type="submit">Send</button>
-      </form>
     </aside>
   </main>
 <datalist id="company-domains">
@@ -193,6 +188,9 @@
     </div>
   </form>
 </dialog>
+
+<div id="share-radial-layer" class="share-radial-layer" hidden></div>
+<div id="share-toast" class="share-toast" role="status" aria-live="polite" hidden></div>
 
 <script src="/qrcode.js"></script>
 <script src="/app.js"></script>

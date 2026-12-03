@@ -89,35 +89,7 @@ interface AgentConfig {
   allowed_users: string[];
 }
 
-interface Question {
-  id: string;
-  kind: 'single' | 'multi' | 'text';
-  options: string[];
-  other: boolean;
-  placeholder: string;
-  allow_empty?: boolean;
-}
-
-interface Session {
-  id: string;
-  messages: ChatMessage[];
-  status: 'open' | 'confirmed' | 'cancelled';
-  question: Question | null;
-  complete: boolean;
-  config: AgentConfig | null;
-  validation_error: string | null;
-  error: string | null;
-}
-
-interface Answer {
-  text?: string;
-  choices?: string[];
-  action?: 'change';
-}
-
-type Side =
-  | {mode: 'chat'; session: Session | null; busy: boolean; error: string | null; picked: Set<string>}
-  | {mode: 'deploy' | 'log' | 'qr'; agentId: string};
+type Side = {mode: 'log' | 'qr'; agentId: string};
 
 // ---------------------------------------------------------------- model providers
 type ProviderId = 'anthropic' | 'gemini' | 'groq' | 'tavily';
@@ -272,6 +244,14 @@ const ICON_TELEGRAM_SM = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx
 const ICON_WHATSAPP_SM = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#25D366"/>
   <path d="M12 6.2 A5.7 5.7 0 0 0 7 14.8 L6.3 17.7 L9.3 16.9 A5.7 5.7 0 1 0 12 6.2Z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
   <path d="M10 9.7 c.2-.3.4-.3.6-.3 h.4 c.2 0 .3.1.4.3 l.5 1.2 c.1.2 0 .3-.1.4 l-.4.4 c.3.7.9 1.2 1.6 1.5 l.4-.4 c.1-.1.3-.2.4-.1 l1.2.5 c.2.1.3.2.3.4 v.4 c0 .2 0 .4-.3.6 -.4.2-1 .3-1.9 0 -1.2-.5-2.6-1.9-3.1-3.1 -.3-.9-.2-1.5 0-1.8Z" fill="#fff"/></svg>`;
+const SHARE_ICON_WA = `<svg viewBox="0 0 24 24" aria-hidden="true">
+  <path d="M12 3.8 A8.2 8.2 0 0 0 4.9 16.1 L3.8 20.2 L8 19.1 A8.2 8.2 0 1 0 12 3.8Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M9.3 8.8 c.2-.4.5-.4.7-.4 h.6 c.2 0 .4.1.5.4 l.7 1.7 c.1.2 0 .4-.1.6 l-.6.6 c.4 1 1.2 1.7 2.2 2.2 l.6-.6 c.2-.2.4-.2.6-.1 l1.7.7 c.2.1.4.3.4.5 v.6 c0 .2 0 .5-.4.7 -.5.3-1.4.5-2.6 0 -1.7-.7-3.7-2.7-4.4-4.4 -.5-1.2-.3-2.1 0-2.5Z" fill="currentColor"/></svg>`;
+const SHARE_ICON_TG = `<svg viewBox="0 0 24 24" aria-hidden="true">
+  <path d="M19.8 5.2 L4.2 11.3 c-.9.4-.9 1.1-.1 1.4 l3.9 1.2 1.5 4.6 c.2.6.6.7 1.1.3 l2.2-2.1 4.1 3 c.7.5 1.3.2 1.5-.6 l2.4-12.7 c.2-1-.4-1.5-1.2-1.2Z" fill="currentColor"/></svg>`;
+const SHARE_ICON_EMAIL = `<svg viewBox="0 0 24 24" aria-hidden="true">
+  <rect x="3.2" y="5.5" width="17.6" height="13" rx="2.4" fill="none" stroke="currentColor" stroke-width="2"/>
+  <path d="M4.2 7 L12 13 L19.8 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 const PROVIDERS: Record<ProviderId, {name: string; by: string; icon: string; models: string; placeholder: string; help: string}> = {
   anthropic: {
@@ -368,7 +348,7 @@ let afQStep = 0;
 let afQPicked = new Map<number, Set<string>>();
 const afApplyingProposal = new Set<string>();
 let catalogCache: CatalogResponse | null = null;
-let currentView: ViewName = 'agents';
+let currentView: ViewName = 'agentfather';
 
 /** The account's company profile (every agent of the account is told about it). */
 let company: Company | null = null;
@@ -376,6 +356,7 @@ let company: Company | null = null;
 /** Tabs: Agents, Company, Model providers, and Agent Father. */
 function showView(view: ViewName): void {
   currentView = view;
+  closeShareMenu();
   $('#view-agents').hidden = view !== 'agents';
   $('#view-company').hidden = view !== 'company';
   $('#nav-company').classList.toggle('active', view === 'company');
@@ -389,7 +370,7 @@ function showView(view: ViewName): void {
   if (view !== 'agents' && side) closeSide();
   if (view !== 'providers') stopWaPoll();
   else syncWaPoll();
-  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : '';
+  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : '#agents';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
@@ -520,7 +501,6 @@ function renderProviders(): void {
   $('#prov-notice').textContent = st.notice ?? '';
   $('#prov-notice').hidden = !st.notice;
   $('#prov-grid').innerHTML = cards;
-  $('#prov-create').hidden = !providers.some((p) => p.configured && p.id !== 'tavily');
   renderAfProvider();
   renderAfChannelCards();
 }
@@ -999,17 +979,284 @@ async function api<T>(path: string, opts: {method?: string; body?: unknown} = {}
 const STATE_LABEL: Record<AgentState, string> = {
   starting: 'Starting', active: 'Active', unhealthy: 'Unhealthy', stopping: 'Stopping', inactive: 'Inactive', failed: 'Failed', delete_failed: 'Delete failed',
 };
-const STEP_LABEL: Record<string, string> = {
-  validate_config: 'Validate configuration',
-  pull_image: 'Download runtime (first time only)',
-  create_container: 'Create isolated container',
-  start_and_health_check: 'Start runtime and health check',
-  rollback: 'Clean up after failure',
-};
-const DEPLOY_STEPS = ['validate_config', 'pull_image', 'create_container', 'start_and_health_check'];
 
 let agents: Agent[] = [];
 let side: Side | null = null;
+
+// ---------------------------------------------------------------- agent sharing (radial menu + channel links)
+type ShareChannel = 'whatsapp' | 'telegram' | 'email';
+
+interface SharePayload {
+  url: string | null;
+  channelLabel: string;
+  whatsappUrl: string;
+  telegramUrl: string | null;
+  mailtoUrl: string;
+  gmailUrl: string;
+  plainText: string;
+}
+
+let shareMenu: {agentId: string; anchorEl: HTMLElement} | null = null;
+let shareToastTimer: number | null = null;
+let shareToastPayload: SharePayload | null = null;
+
+function agentShareUrl(a: Agent): string | null {
+  if (a.channel_type === 'telegram') return telegramLink(a.channel_account);
+  const digits = a.channel_account.replace(/\D+/g, '');
+  return /^\d{7,15}$/.test(digits) ? `https://wa.me/${digits}` : null;
+}
+
+function buildAgentSharePayload(a: Agent): SharePayload {
+  const url = agentShareUrl(a);
+  const channelLabel = a.channel_type === 'telegram' ? 'Telegram' : 'WhatsApp';
+  const companyName = company?.name?.trim() || '';
+  const header = companyName ? `${a.name} (${companyName})` : a.name;
+  const roleLine = a.job.trim();
+
+  const waLines = [`*${header}*`];
+  if (roleLine) waLines.push(roleLine);
+  if (url) waLines.push('', `Chat on ${channelLabel}:`, url);
+  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(waLines.join('\n'))}`;
+
+  const tgText = roleLine ? `${header} — ${roleLine}` : header;
+  const telegramUrl = url
+    ? `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(tgText)}`
+    : null;
+
+  const subject = `Chat with ${a.name}${companyName ? ` · ${companyName}` : ''}`;
+  const emailLines = [
+    'Hi,',
+    '',
+    `I'm sharing ${a.name}${companyName ? ` from ${companyName}` : ''} with you:`,
+  ];
+  if (roleLine) emailLines.push(roleLine);
+  if (url) {
+    emailLines.push('', `Start chatting on ${channelLabel}:`, url);
+    if (a.channel_type === 'telegram') {
+      emailLines.push('(Open the link in Telegram and tap Start to begin.)');
+    }
+  }
+  const mailtoUrl = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailLines.join('\r\n'))}`;
+  const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailLines.join('\n'))}`;
+  const plainText = `${subject}\n\n${emailLines.join('\n')}`;
+
+  return {url, channelLabel, whatsappUrl, telegramUrl, mailtoUrl, gmailUrl, plainText};
+}
+
+function copyTextSyncFallback(text: string): boolean {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus({preventScroll: true});
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (copyTextSyncFallback(text)) return true;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Clipboard blocked or unavailable.
+  }
+  return false;
+}
+
+function hideShareToast(): void {
+  if (shareToastTimer !== null) {
+    clearTimeout(shareToastTimer);
+    shareToastTimer = null;
+  }
+  shareToastPayload = null;
+  const toast = $('#share-toast');
+  toast.hidden = true;
+  toast.innerHTML = '';
+}
+
+function showShareToast(
+  title: string,
+  sub: string,
+  payload: SharePayload | null,
+  opts: {showGmail?: boolean} = {},
+): void {
+  if (shareToastTimer !== null) {
+    clearTimeout(shareToastTimer);
+    shareToastTimer = null;
+  }
+  shareToastPayload = payload;
+  const toast = $('#share-toast');
+  const actions: string[] = [];
+  if (payload && opts.showGmail) {
+    actions.push(`<a class="share-toast-btn primary" href="${esc(payload.gmailUrl)}" target="_blank" rel="noopener noreferrer">Open in Gmail ↗</a>`);
+  }
+  if (payload) {
+    actions.push('<button type="button" class="share-toast-btn" data-toast-copy="invite">Copy invite</button>');
+  }
+  if (payload?.url) {
+    actions.push('<button type="button" class="share-toast-btn" data-toast-copy="link">Copy link</button>');
+  }
+  toast.innerHTML = `
+    <div class="share-toast-head">
+      <div>
+        <div><b>${esc(title)}</b></div>
+        ${sub ? `<div class="share-toast-sub">${esc(sub)}</div>` : ''}
+      </div>
+      <button type="button" class="share-toast-close" data-toast-close aria-label="Dismiss">✕</button>
+    </div>
+    ${actions.length ? `<div class="share-toast-actions">${actions.join('')}</div>` : ''}
+  `;
+  toast.hidden = false;
+  shareToastTimer = window.setTimeout(hideShareToast, 8000);
+}
+
+function closeShareMenu(restoreFocus = false): void {
+  const prev = shareMenu;
+  shareMenu = null;
+  document.querySelectorAll<HTMLElement>('.is-sharing').forEach((el) => {
+    el.classList.remove('is-sharing');
+    el.setAttribute('aria-expanded', 'false');
+  });
+  const layer = $('#share-radial-layer');
+  layer.classList.remove('is-open');
+  layer.hidden = true;
+  layer.innerHTML = '';
+  if (restoreFocus && prev) {
+    const target = prev.anchorEl.isConnected
+      ? prev.anchorEl
+      : document.querySelector<HTMLElement>(`tr[data-id="${prev.agentId}"] button[data-act="share"]`);
+    target?.focus();
+  }
+}
+
+function openShareMenu(agentId: string, anchorEl: HTMLElement): void {
+  if (shareMenu?.agentId === agentId && shareMenu.anchorEl === anchorEl) {
+    closeShareMenu();
+    return;
+  }
+  const a = agents.find((x) => x.id === agentId);
+  if (!a) return;
+  closeShareMenu();
+
+  shareMenu = {agentId, anchorEl};
+  anchorEl.classList.add('is-sharing');
+  anchorEl.setAttribute('aria-expanded', 'true');
+
+  const rect = anchorEl.getBoundingClientRect();
+  const cx = Math.max(126, Math.min(window.innerWidth - 126, rect.left + rect.width / 2));
+  const cy = Math.max(122, Math.min(window.innerHeight - 154, rect.top + rect.height / 2));
+
+  const captionParts = [`Share ${a.name}`];
+  if (a.restricted) captionParts.push('🔒 Allowlist');
+  if (a.state !== 'active') captionParts.push(STATE_LABEL[a.state] ?? a.state);
+
+  const layer = $('#share-radial-layer');
+  layer.innerHTML = `
+    <div class="share-radial-backdrop" data-share-close></div>
+    <div class="share-radial-anchor" style="left:${cx}px;top:${cy}px">
+      <div class="share-radial-dial" role="menu" aria-label="Share ${esc(a.name)}">
+        <button type="button" class="share-radial-hub" data-share-close aria-label="Close share menu" title="Close">✕</button>
+        <button type="button" role="menuitem" class="share-radial-item is-wa" data-share-via="whatsapp" style="--tx:0px;--ty:-68px">
+          <span class="share-radial-btn">${SHARE_ICON_WA}</span>
+          <span class="share-radial-label">WhatsApp</span>
+        </button>
+        <button type="button" role="menuitem" class="share-radial-item is-tg" data-share-via="telegram" style="--tx:-60px;--ty:35px">
+          <span class="share-radial-btn">${SHARE_ICON_TG}</span>
+          <span class="share-radial-label">Telegram</span>
+        </button>
+        <button type="button" role="menuitem" class="share-radial-item is-email" data-share-via="email" style="--tx:60px;--ty:35px">
+          <span class="share-radial-btn">${SHARE_ICON_EMAIL}</span>
+          <span class="share-radial-label">Email</span>
+        </button>
+      </div>
+      <div class="share-radial-caption">${esc(captionParts.join(' · '))}</div>
+    </div>
+  `;
+  layer.hidden = false;
+  requestAnimationFrame(() => {
+    if (shareMenu?.agentId === agentId) {
+      layer.classList.add('is-open');
+    }
+  });
+}
+
+function shareAgentVia(channel: ShareChannel): void {
+  if (!shareMenu) return;
+  const targetId = shareMenu.agentId;
+  const a = agents.find((x) => x.id === targetId);
+  closeShareMenu();
+  if (!a) {
+    showShareToast('Agent unavailable', 'This agent is no longer in the list.', null);
+    return;
+  }
+  const payload = buildAgentSharePayload(a);
+  const restrictionHint = a.restricted
+    ? 'Allowlist active — only approved Telegram user IDs can message it.'
+    : (a.state !== 'active' ? `${a.name} is ${STATE_LABEL[a.state] ?? a.state} right now.` : '');
+
+  if (channel === 'whatsapp') {
+    window.open(payload.whatsappUrl, '_blank', 'noopener,noreferrer');
+    showShareToast(
+      `Sharing ${a.name} on WhatsApp`,
+      restrictionHint || (payload.url ? `Direct link included: ${payload.url}` : 'Agent details prepared for WhatsApp.'),
+      payload,
+    );
+    return;
+  }
+
+  if (channel === 'telegram') {
+    if (payload.telegramUrl) {
+      window.open(payload.telegramUrl, '_blank', 'noopener,noreferrer');
+      showShareToast(
+        `Sharing ${a.name} on Telegram`,
+        restrictionHint || `Choose a contact or group to forward ${a.channel_account}.`,
+        payload,
+      );
+    } else {
+      void copyTextSafe(payload.plainText);
+      showShareToast(
+        `No bot link yet for ${a.name}`,
+        'Copied the agent summary to your clipboard instead.',
+        payload,
+      );
+    }
+    return;
+  }
+
+  // Copy synchronously before mailto: in case the OS mail dialog takes window focus.
+  const copiedSync = copyTextSyncFallback(payload.plainText);
+
+  const mailLink = document.createElement('a');
+  mailLink.href = payload.mailtoUrl;
+  mailLink.style.display = 'none';
+  document.body.appendChild(mailLink);
+  mailLink.click();
+  mailLink.remove();
+
+  const handleEmailToast = (copied: boolean): void => {
+    const subParts = [
+      copied ? 'Invite copied to clipboard.' : 'No email app opened? Use Gmail or Copy invite below.',
+      restrictionHint,
+    ].filter(Boolean);
+    showShareToast(`Email invite ready for ${a.name}`, subParts.join(' '), payload, {showGmail: true});
+  };
+  if (copiedSync) {
+    handleEmailToast(true);
+  } else {
+    void copyTextSafe(payload.plainText).then(handleEmailToast);
+  }
+}
 
 function timeAgo(iso: string | null): string {
   if (!iso) return '<span class="muted">—</span>';
@@ -1033,9 +1280,11 @@ function featureTags(f?: AgentFeatures): string[] {
 function renderAgents(): void {
   $('#empty').hidden = agents.length > 0;
   $('#table thead').hidden = agents.length === 0;
-  const selected = side && side.mode !== 'chat' ? side.agentId : null;
+  const selected = side ? side.agentId : null;
+  const sharingId = shareMenu && currentView === 'agents' ? shareMenu.agentId : null;
   $('#rows').innerHTML = agents.map((a) => {
     const locked = a.busy || a.state === 'starting' || a.state === 'stopping' || a.state === 'delete_failed';
+    const isSharing = sharingId === a.id;
     const skCount = a.skills_count ?? 0;
     const fTags = featureTags(a.features);
     const extraMeta = [
@@ -1055,6 +1304,7 @@ function renderAgents(): void {
       <td><div class="actions">
         <button class="btn small" data-act="edit" ${locked ? 'disabled' : ''}>Edit</button>
         ${a.channel_type === 'telegram' && a.channel_account ? '<button class="btn small" data-act="qr">QR</button>' : ''}
+        <button class="btn small ${isSharing ? 'is-sharing' : ''}" data-act="share" aria-haspopup="menu" aria-expanded="${isSharing ? 'true' : 'false'}">Share</button>
         <button class="btn small" data-act="log">Log</button>
         <button class="btn small" data-act="delete" ${a.busy ? 'disabled' : ''}>Delete</button>
       </div></td>
@@ -1069,191 +1319,19 @@ async function refresh(): Promise<void> {
   } catch (e) {
     console.error(e);
   }
-  if (side && side.mode !== 'chat') void renderAgentSide();
+  if (side) void renderAgentSide();
 }
 
-// ---------------------------------------------------------------- side panel (guided create / deploy / log / qr)
+// ---------------------------------------------------------------- side panel (log / qr)
 function openSide(title: string): void {
   $('#side').hidden = false;
   $('#side-title').textContent = title;
 }
 
 function closeSide(): void {
-  if (side && side.mode === 'chat' && side.session?.status === 'open') {
-    api(`/agentfather/sessions/${side.session.id}/cancel`, {method: 'POST'}).catch(() => undefined);
-  }
   side = null;
   $('#side').hidden = true;
-  $('#composer').hidden = true;
   renderAgents();
-}
-
-async function startChat(): Promise<void> {
-  try {
-    await loadProviders();
-  } catch {
-    /* the session call below reports the error */
-  }
-  if (providers.length && !providers.some((p) => p.configured && p.id !== 'tavily')) {
-    void openProviders('Connect a model provider first: your agent needs an AI model to answer.');
-    return;
-  }
-  showView('agents');
-  const chat: Side = {mode: 'chat', session: null, busy: false, error: null, picked: new Set()};
-  side = chat;
-  openSide('AgentFather');
-  $('#side-body').innerHTML = '<div class="msg assistant typing">AgentFather is joining…</div>';
-  try {
-    chat.session = await api<Session>('/agentfather/sessions', {method: 'POST'});
-    renderChat();
-  } catch (e) {
-    $('#side-body').innerHTML = `<p class="error">${esc((e as Error).message)}</p>`;
-  }
-}
-
-function renderSummary(c: AgentConfig): string {
-  const tasks = c.prohibited_tasks.length
-    ? '<ul>' + c.prohibited_tasks.map((t) => `<li>${esc(t)}</li>`).join('') + '</ul>'
-    : '<span class="muted">None</span>';
-  const telegram = c.channel_type === 'telegram';
-  return `<div class="summary" id="summary">
-    <h3>Configuration summary</h3>
-    <dl>
-      <dt>Name</dt><dd>${esc(c.name)}</dd>
-      <dt>Job</dt><dd>${esc(c.job)}</dd>
-      <dt>Instructions</dt><dd>${esc(c.instructions)}</dd>
-      <dt>Prohibited</dt><dd>${tasks}</dd>
-      <dt>Runtime</dt><dd>${RUNTIME_LABEL[c.runtime]}</dd>
-      <dt>Model</dt><dd>${esc(MODEL_LABEL[c.model] ?? c.model)}</dd>
-      <dt>Channel</dt><dd>${telegram ? 'Telegram' : 'WhatsApp'}</dd>
-      <dt>Access</dt><dd>${c.allowed_users.length ? 'Only: ' + c.allowed_users.map(esc).join(', ') : 'Anyone with the QR code or link'}</dd>
-      <dt>Tools</dt><dd>None (default deny)</dd>
-    </dl>
-    ${telegram
-      ? `<label>Telegram bot token
-           <small>Create a bot with @BotFather and paste its token. It goes straight to the secrets store; AgentFather never sees it.</small>
-           <div class="helper">${qrSvg('https://t.me/BotFather')}<span>Scan to open <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>, send <b>/newbot</b>, pick a name and a username ending in “bot”, then copy the token here.</span></div>
-           <input id="tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA…"></label>`
-      : '<p class="error">WhatsApp is not available in this POC yet. Click Change and pick Telegram.</p>'}
-    <p class="error" id="confirm-err" hidden></p>
-    <div class="row-btns"><button class="btn" id="change">Change</button>
-      <button class="btn primary" id="confirm" ${telegram ? '' : 'disabled'}>Confirm</button></div>
-  </div>`;
-}
-
-function renderChat(): void {
-  if (!side || side.mode !== 'chat' || !side.session) return;
-  const s = side.session;
-  let html = s.messages.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join('');
-  const q = s.question;
-  if (q && s.status === 'open' && !side.busy && q.kind !== 'text') {
-    const picked = side.picked;
-    html += `<div class="choices ${q.kind}">` + q.options.map((o) =>
-      `<button class="chip ${picked.has(o) ? 'on' : ''}" data-choice="${esc(o)}">${q.kind === 'multi' ? (picked.has(o) ? '☑ ' : '☐ ') : ''}${esc(o)}</button>`,
-    ).join('') + (q.kind === 'multi'
-      ? `<button class="btn primary small" id="continue">${picked.size || !q.allow_empty ? 'Continue' : 'None of these'}</button>` : '') + '</div>';
-  }
-  if (side.busy) html += '<div class="msg assistant typing">AgentFather is typing…</div>';
-  if (side.error) html += `<p class="error">${esc(side.error)}</p>`;
-  if (s.complete && s.config) html += renderSummary(s.config);
-  else if (s.validation_error) html += `<p class="error">The platform rejected this configuration: ${esc(s.validation_error)}</p>`;
-  const noChoices = !!q && q.kind !== 'text' && !q.other && q.options.length === 0;
-  if (s.status === 'open' && !side.busy && (noChoices || (!s.complete && s.validation_error))) {
-    html += '<div class="recover">';
-    if (noChoices) {
-      html += '<p class="error">No model is available: every model provider is disconnected. '
-        + 'Connect one in <a href="/#providers" target="_blank" rel="noopener">Model providers</a> (opens a new tab), then click Refresh.</p>'
-        + '<button class="btn primary small" id="af-refresh">Refresh</button> ';
-    }
-    html += '<button class="btn small" id="change">Change an answer</button></div>';
-  }
-  const body = $('#side-body');
-  body.innerHTML = html;
-  const showInput = s.status === 'open' && !!q && (q.kind === 'text' || q.other);
-  $('#composer').hidden = !showInput;
-  if (q) $<HTMLInputElement>('#msg').placeholder = q.placeholder || 'Type your answer…';
-  body.scrollTop = body.scrollHeight;
-  if (showInput) $<HTMLInputElement>('#msg').focus();
-}
-
-async function sendAnswer(answer: Answer): Promise<void> {
-  if (!side || side.mode !== 'chat' || !side.session || side.busy) return;
-  const chat = side;
-  const session = chat.session as Session;
-  chat.busy = true;
-  chat.error = null;
-  renderChat();
-  try {
-    const next = await api<Session>(`/agentfather/sessions/${session.id}/messages`, {method: 'POST', body: answer});
-    chat.session = next;
-    chat.error = next.error;
-    if (!next.error) chat.picked = new Set();
-  } catch (e) {
-    chat.error = (e as Error).message;
-  }
-  chat.busy = false;
-  renderChat();
-}
-
-async function refreshChat(): Promise<void> {
-  if (!side || side.mode !== 'chat' || !side.session || side.busy) return;
-  const chat = side;
-  chat.busy = true;
-  chat.error = null;
-  renderChat();
-  try {
-    chat.session = await api<Session>(`/agentfather/sessions/${(chat.session as Session).id}`);
-  } catch (e) {
-    chat.error = (e as Error).message;
-  }
-  chat.busy = false;
-  renderChat();
-}
-
-async function confirmConfig(): Promise<void> {
-  if (!side || side.mode !== 'chat' || !side.session) return;
-  const btn = $<HTMLButtonElement>('#confirm');
-  const err = $('#confirm-err');
-  const tokenInput = document.querySelector<HTMLInputElement>('#tg-token');
-  btn.disabled = true;
-  err.hidden = true;
-  try {
-    const agent = await api<Agent>(`/agentfather/sessions/${side.session.id}/confirm`, {
-      method: 'POST', body: {telegram_token: tokenInput ? tokenInput.value : ''},
-    });
-    side = {mode: 'deploy', agentId: agent.id};
-    $('#composer').hidden = true;
-    openSide(`Deploying ${agent.name}`);
-    await refresh();
-  } catch (e) {
-    err.textContent = (e as Error).message;
-    err.hidden = false;
-    btn.disabled = false;
-  }
-}
-
-function renderDeploy(a: AgentDetail): string {
-  const queued = a.events.find((e) => e.type === 'job_create_queued' || e.type === 'job_reconfigure_queued');
-  const evs = queued ? a.events.filter((e) => e.job_id === queued.job_id).reverse() : [];
-  const byStep = new Map(evs.map((e) => [e.type, e]));
-  const running = a.pending_job && (a.pending_job.type === 'create' || a.pending_job.type === 'reconfigure')
-    ? a.pending_job.step : null;
-  let html = '<ol class="steps">' + DEPLOY_STEPS.map((st) => {
-    const e = byStep.get(st);
-    const cls = e?.state ?? (running === st ? 'running' : '');
-    const mark = cls === 'completed' ? '✓' : cls === 'failed' ? '!' : cls === 'running' ? '…' : '';
-    return `<li class="${cls}"><span class="dot">${mark}</span><div>${STEP_LABEL[st]}
-      ${e?.duration_ms != null ? `<div class="detail">${(e.duration_ms / 1000).toFixed(1)}s</div>` : ''}
-      ${e?.result ? `<div class="detail">${esc(e.result)}</div>` : ''}</div></li>`;
-  }).join('');
-  const rb = byStep.get('rollback');
-  if (rb) html += `<li class="${rb.state ?? ''}"><span class="dot">↺</span><div>${STEP_LABEL.rollback}</div></li>`;
-  html += '</ol>';
-  if (a.state === 'active') html += `<p>✅ <b>${esc(a.name)}</b> is Active.</p>` + renderQr(a);
-  if (a.state === 'failed') html += `<p class="error">Failed: ${esc(a.state_reason ?? 'unknown reason')}</p>`;
-  if (a.state === 'delete_failed') html += `<p class="error">${esc(a.state_reason ?? 'Delete failed')}. Click Delete to try again.</p>`;
-  if (a.state === 'unhealthy') html += `<p class="error">Unhealthy: ${esc(a.state_reason ?? 'health check failing')}. It recovers on its own when the check passes again; switch it off and on to restart it.</p>`;
-  return html;
 }
 
 function renderLog(a: AgentDetail): string {
@@ -1264,7 +1342,7 @@ function renderLog(a: AgentDetail): string {
 }
 
 async function renderAgentSide(): Promise<void> {
-  if (!side || side.mode === 'chat') return;
+  if (!side) return;
   const {agentId, mode} = side;
   let a: AgentDetail;
   try {
@@ -1274,7 +1352,7 @@ async function renderAgentSide(): Promise<void> {
     return;
   }
   if (!side || side.mode !== mode || side.agentId !== agentId) return;
-  const html = mode === 'deploy' ? renderDeploy(a) : mode === 'qr' ? renderQr(a) : renderLog(a);
+  const html = mode === 'qr' ? renderQr(a) : renderLog(a);
   const body = $('#side-body');
   if (body.innerHTML !== html) body.innerHTML = html;
 }
@@ -1330,12 +1408,20 @@ function renderProposalCard(p: AfProposal): string {
         <input type="password" data-prop-token="${p.id}" autocomplete="off" spellcheck="false" placeholder="123456789:AA…" ${applying ? 'disabled' : ''}>
       </div>`
     : '';
+  const createdAgent = p.status === 'applied' && p.action_type === 'create' && p.agent_id
+    ? agents.find((x) => x.id === p.agent_id)
+    : undefined;
+  const shareAction = createdAgent
+    ? `<div class="af-prop-applied-actions">
+        <button class="btn small" type="button" data-share-agent="${esc(createdAgent.id)}" aria-haspopup="menu" aria-expanded="false">Share ${esc(createdAgent.name)}</button>
+      </div>`
+    : '';
   const buttons = p.status === 'pending'
     ? `<div class="row-btns">
         <button class="btn small" type="button" data-prop-reject="${p.id}" ${applying ? 'disabled' : ''}>Dismiss</button>
         <button class="btn small ${p.action_type === 'delete' ? 'danger' : 'primary'}" type="button" data-prop-apply="${p.id}" ${applying ? 'disabled' : ''}>${applying ? 'Applying…' : 'Approve & Apply'}</button>
       </div>`
-    : (p.result_note ? `<p class="muted small">${esc(p.result_note)}</p>` : '');
+    : `${p.result_note ? `<p class="muted small">${esc(p.result_note)}</p>` : ''}${shareAction}`;
   return `<div class="af-proposal-card ${p.status}">
     <div class="af-prop-top">
       <span class="af-prop-type ${typeCls}">${esc(p.action_type)}</span>
@@ -1347,6 +1433,28 @@ function renderProposalCard(p: AfProposal): string {
     ${tokenField}
     ${buttons}
   </div>`;
+}
+
+function renderAfSetupNotice(): void {
+  const el = $('#af-setup-notice');
+  if (!company) {
+    el.innerHTML = 'First step: describe your company in <a href="#company">Company</a> so every agent knows who it works for.';
+    el.hidden = false;
+    return;
+  }
+  const afReady = afRuntime?.configured ?? afProvider?.configured ?? true;
+  if (!afReady) {
+    el.innerHTML = 'Connect an <b>Agent Father</b> AI provider key in <a href="#providers">Model providers</a> to start chatting.';
+    el.hidden = false;
+    return;
+  }
+  if (providers.length && !providers.some((p) => p.configured && p.id !== 'tavily')) {
+    el.innerHTML = 'Connect an agent model key (Claude, Gemini, or Groq) in <a href="#providers">Model providers</a> so Agent Father can deploy new agents.';
+    el.hidden = false;
+    return;
+  }
+  el.hidden = true;
+  el.textContent = '';
 }
 
 function renderAfRuntime(): void {
@@ -1511,6 +1619,7 @@ function renderAfChat(): void {
 async function openAgentFather(): Promise<void> {
   showView('agentfather');
   afChatError = null;
+  renderAfSetupNotice();
   renderAfChannelButtons();
   renderAfChat();
   if (afBusy && afChat) {
@@ -1520,6 +1629,7 @@ async function openAgentFather(): Promise<void> {
     ]);
     afRuntime = rt;
     renderAfRuntime();
+    renderAfSetupNotice();
     return;
   }
   try {
@@ -1545,6 +1655,7 @@ async function openAgentFather(): Promise<void> {
     afChatError = (e as Error).message;
   }
   renderAfRuntime();
+  renderAfSetupNotice();
   renderAfChannelButtons();
   renderAfChat();
 }
@@ -1985,10 +2096,10 @@ async function saveCompany(): Promise<void> {
     $('#company-ok').hidden = false;
     $('#company-notice').hidden = true;
     if (first) {
-      // Next onboarding step: the model providers (or the agents list when the platform already has them).
+      // Next onboarding step: the model providers (or Agent Father when the platform already has them).
       const list = await loadProviders().catch(() => [] as ProviderStatus[]);
       if (!list.some((p) => p.configured && p.id !== 'tavily')) void openProviders('Now add your AI model keys: Claude, Gemini or Groq. They are yours only: other accounts never see or use them.');
-      else showView('agents');
+      else void openAgentFather();
     }
   } catch (err) {
     $('#company-err').textContent = (err as Error).message;
@@ -1998,8 +2109,17 @@ async function saveCompany(): Promise<void> {
 }
 
 // ---------------------------------------------------------------- events
-$('#create').addEventListener('click', () => void startChat());
 $('#open-af').addEventListener('click', () => void openAgentFather());
+$('#empty-af').addEventListener('click', (e) => {
+  e.preventDefault();
+  void openAgentFather();
+});
+$('#af-setup-notice').addEventListener('click', (e) => {
+  const link = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]');
+  if (!link) return;
+  e.preventDefault();
+  syncRoute(link.getAttribute('href') ?? '');
+});
 $('#nav-providers').addEventListener('click', (e) => {
   e.preventDefault();
   void openProviders();
@@ -2047,7 +2167,6 @@ $('#nav-agentfather').addEventListener('click', (e) => {
   e.preventDefault();
   void openAgentFather();
 });
-$('#prov-create').addEventListener('click', () => void startChat());
 $('#prov-grid').addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('[data-disconnect]')?.dataset.disconnect as ProviderId | undefined;
   if (id) void disconnectProvider(id);
@@ -2210,6 +2329,10 @@ $('#af-chat-body').addEventListener('click', (e) => {
   if (applyId) void applyAfProposal(applyId);
   const rejectId = el.closest<HTMLElement>('[data-prop-reject]')?.dataset.propReject;
   if (rejectId) void rejectAfProposal(rejectId);
+  const shareBtn = el.closest<HTMLElement>('[data-share-agent]');
+  if (shareBtn?.dataset.shareAgent) {
+    openShareMenu(shareBtn.dataset.shareAgent, shareBtn);
+  }
 });
 
 $('#edit-dlg-close').addEventListener('click', () => $<HTMLDialogElement>('#edit-agent-dlg').close());
@@ -2276,41 +2399,46 @@ $('#logout').addEventListener('click', async () => {
   await api('/logout', {method: 'POST'});
   location.href = '/login';
 });
-$('#composer').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const input = $<HTMLInputElement>('#msg');
-  const text = input.value.trim();
-  const q = side?.mode === 'chat' ? side.session?.question : null;
-  if (!text && q?.kind !== 'multi') return;
-  input.value = '';
-  if (q?.kind === 'multi' && side?.mode === 'chat') void sendAnswer({choices: [...side.picked], text});
-  else void sendAnswer({text});
-});
-$('#side-body').addEventListener('click', (e) => {
+$('#share-radial-layer').addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
-  if (el.id === 'confirm') void confirmConfig();
-  if (el.id === 'change') void sendAnswer({action: 'change'});
-  if (el.id === 'af-refresh') void refreshChat();
-  if (!side || side.mode !== 'chat') return;
-  const chat = side;
-  const q = chat.session?.question;
-  const choice = el.closest<HTMLElement>('[data-choice]')?.dataset.choice;
-  if (q && choice !== undefined) {
-    if (q.kind === 'single') {
-      void sendAnswer({choices: [choice]});
-    } else {
-      if (chat.picked.has(choice)) chat.picked.delete(choice);
-      else chat.picked.add(choice);
-      renderChat();
-    }
+  const via = el.closest<HTMLElement>('[data-share-via]')?.dataset.shareVia as ShareChannel | undefined;
+  if (via) {
+    shareAgentVia(via);
+    return;
   }
-  if (el.id === 'continue') {
-    const input = $<HTMLInputElement>('#msg');
-    const text = input.value.trim();
-    input.value = '';
-    void sendAnswer({choices: [...chat.picked], text});
+  if (el.closest('[data-share-close]')) {
+    closeShareMenu(true);
   }
 });
+$('#share-toast').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.closest('[data-toast-close]')) {
+    hideShareToast();
+    return;
+  }
+  const copyKind = el.closest<HTMLElement>('[data-toast-copy]')?.dataset.toastCopy;
+  if (copyKind && shareToastPayload) {
+    const text = copyKind === 'link' && shareToastPayload.url ? shareToastPayload.url : shareToastPayload.plainText;
+    void copyTextSafe(text).then((ok) => {
+      if (ok) {
+        const subEl = document.querySelector('#share-toast .share-toast-sub');
+        if (subEl) subEl.textContent = copyKind === 'link' ? 'Link copied to clipboard.' : 'Invite copied to clipboard.';
+      }
+    });
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && shareMenu) {
+    e.preventDefault();
+    closeShareMenu(true);
+  }
+});
+window.addEventListener('resize', () => {
+  if (shareMenu) closeShareMenu();
+});
+window.addEventListener('scroll', () => {
+  if (shareMenu) closeShareMenu();
+}, {capture: true, passive: true});
 $('#rows').addEventListener('click', async (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act]');
   const row = btn?.closest<HTMLTableRowElement>('tr');
@@ -2329,16 +2457,19 @@ $('#rows').addEventListener('click', async (e) => {
     case 'edit':
       void openEditModal(a.id);
       break;
+    case 'share':
+      openShareMenu(a.id, btn);
+      break;
     case 'qr':
     case 'log':
-      if (side?.mode === 'chat') closeSide();
+      closeShareMenu();
       side = {mode: btn.dataset.act, agentId: a.id};
       openSide(btn.dataset.act === 'qr' ? `Chat with ${a.name}` : `Event log · ${a.name}`);
-      $('#composer').hidden = true;
       renderAgents();
       void renderAgentSide();
       break;
     case 'delete': {
+      closeShareMenu();
       $('#del-name').textContent = a.name;
       const dlg = $<HTMLDialogElement>('#confirm-del');
       dlg.returnValue = '';
@@ -2357,7 +2488,21 @@ $('#rows').addEventListener('click', async (e) => {
   }
 });
 
+function syncRoute(hash: string): void {
+  if (hash === '#agents') showView('agents');
+  else if (hash === '#company') openCompany();
+  else if (hash === '#skills') void openSkills();
+  else if (hash === '#providers') void openProviders();
+  else void openAgentFather();
+}
+
+window.addEventListener('hashchange', () => syncRoute(location.hash));
+
 void (async () => {
+  const initialHash = location.hash;
+  if (initialHash === '#agents' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers') {
+    $('#view-agentfather').hidden = true;
+  }
   const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean}>('/me');
   // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
   const channelsOn = me.af_channels !== false;
@@ -2367,26 +2512,14 @@ void (async () => {
   company = me.company ?? null;
   $('#me').textContent = company ? `${me.email} · ${company.name}` : me.email;
   renderAfChannelButtons();
-  await refresh();
-  // First visit of an account without a company profile: describe the company before anything else.
-  if (!company) {
-    openCompany('Welcome! Tell us about your company first: every agent you create will know who it works for.');
-    return void setInterval(() => void refresh(), 2000);
-  }
-  if (location.hash === '#company') openCompany();
-  if (location.hash === '#skills') void openSkills();
-  try {
-    const [list] = await Promise.all([loadProviders(), loadAfProvider(), loadAfChannels().catch(() => null)]);
-    if (!list.some((p) => p.configured && p.id !== 'tavily')) {
-      void openProviders('Welcome! Start by choosing the AI providers your agents can use: Claude, Gemini or Groq.');
-    } else if (location.hash === '#providers') {
-      void openProviders();
-    } else if (location.hash === '#agent-father') {
-      void openAgentFather();
-    }
-  } catch (e) {
-    console.error(e);
-  }
+  await Promise.all([
+    refresh(),
+    loadProviders().catch(() => [] as ProviderStatus[]),
+    loadAfProvider().catch(() => null),
+    loadAfChannels().catch(() => null),
+  ]);
+  // Always land on Agent Father after sign in / login unless another section hash was explicitly requested.
+  syncRoute(initialHash);
   let tick = 0;
   setInterval(() => {
     void refresh();

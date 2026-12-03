@@ -19,7 +19,7 @@ form.addEventListener('submit', async (e: SubmitEvent) => {
   err.hidden = true;
   const r = await post('/api/login', {email: f.get('email'), password: f.get('password')});
   if (r.ok) {
-    location.href = '/';
+    location.href = '/#agent-father';
   } else {
     err.textContent = await failure(r, 'Sign in failed');
     err.hidden = false;
@@ -38,7 +38,7 @@ signup.addEventListener('submit', async (e: SubmitEvent) => {
   });
   btn.disabled = false;
   if (r.ok) {
-    location.href = '/';
+    location.href = '/#agent-father';
   } else {
     signupErr.textContent = await failure(r, 'Account creation failed');
     signupErr.hidden = false;
