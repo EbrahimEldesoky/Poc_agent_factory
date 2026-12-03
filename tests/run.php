@@ -333,6 +333,21 @@ test('skills library: tools, catalog and custom skills; turned-off ones are not 
     assert_throws(HttpError::class, fn() => set_account_skill($tid, 'not-a-skill', true), 404);
 });
 
+test('agent tools survive the whole path: API validation, manifest, broker validation, runtime config', function () {
+    // The broker validates manifests on its own: every tool feature the API accepts must pass it too.
+    [$features] = validate_features(array_fill_keys(AGENT_TOOL_FEATURES, true));
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $row = [
+        'id' => $aid, 'name' => 'John', 'job' => 'Ops', 'instructions' => 'Help.', 'prohibited_tasks' => '[]',
+        'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32), 'runtime' => 'openclaw',
+        'model' => 'claude-sonnet-4-6', 'allowed_users' => '[]', 'features' => json_encode($features),
+    ];
+    $m = validate_manifest(manifest($row), $aid);
+    assert_eq($features, $m['features'], 'all tool features reach the runtime');
+    assert_true(in_array('web_fetch', json_decode(openclaw_config($m), true)['tools']['allow'], true));
+    assert_throws(HttpError::class, fn() => validate_manifest(manifest(['features' => json_encode(['code' => 'yes'])] + $row), $aid), 422);
+});
+
 test('agent tools: each feature grants only its runtime tools; open internet only for web tools', function () {
     [$f, $err] = validate_features(['code' => true, 'files' => true, 'browser' => false, 'scheduled_tasks' => true]);
     assert_eq(null, $err);

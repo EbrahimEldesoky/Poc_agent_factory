@@ -356,12 +356,14 @@ function validate_manifest(array $m, string $id): array
     if (!is_array($rawFeatures)) {
         fail(422, 'manifest: invalid features');
     }
-    $allowedFeatureKeys = ['memory', 'web_search', 'reasoning', 'auto_escalate', 'response_style', 'welcome_message'];
+    // Same keys as the API's validate_features(), including the runtime tools (AGENT_TOOL_FEATURES).
+    $toolFeatures = ['web_pages', 'browser', 'code', 'files', 'media', 'voice', 'scheduled_tasks'];
+    $allowedFeatureKeys = ['memory', 'web_search', 'reasoning', 'auto_escalate', 'response_style', 'welcome_message', ...$toolFeatures];
     if (array_diff(array_keys($rawFeatures), $allowedFeatureKeys)) {
         fail(422, 'manifest: unknown feature fields');
     }
     $cleanFeatures = [];
-    foreach (['memory', 'web_search', 'reasoning', 'auto_escalate'] as $bk) {
+    foreach (['memory', 'web_search', 'reasoning', 'auto_escalate', ...$toolFeatures] as $bk) {
         if (array_key_exists($bk, $rawFeatures)) {
             if (!is_bool($rawFeatures[$bk])) {
                 fail(422, "manifest: feature $bk must be boolean");
