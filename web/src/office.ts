@@ -4,15 +4,15 @@
 // moment a real event arrives.
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
-import {Materials, computeLayout, buildRoom, addDesk, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
+import {Materials, computeLayout, buildRoom, addDesk, disposeRoom, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
 import {makePerson, FATHER_AVATAR} from './office-people.js';
 import {NavGrid} from './office-nav.js';
-import {environment, upgradeMaterials, dressOffice, makeComposer} from './office-env.js';
+import {environment, upgradeMaterials, dressOffice, makeComposer, disposeComposer, refreshAOCache} from './office-env.js';
 import {Atmosphere, type Mood} from './office-atmo.js';
 import type {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 
 /** A simple character (instant) or a realistic person (once its files are loaded): same interface. */
-type Body = Pick<Character, 'root' | 'meshes' | 'animate' | 'headWorld'> & {setWalkSpeed?: (v: number) => void};
+type Body = Pick<Character, 'root' | 'meshes' | 'animate' | 'headWorld'> & {setWalkSpeed?: (v: number) => void; dispose?: () => void};
 
 // ---------------------------------------------------------------- API types
 type Status = 'working' | 'thinking' | 'searching' | 'waiting' | 'completed' | 'failed' | 'paused' | 'starting' | 'stopping' | 'unavailable';
@@ -89,9 +89,12 @@ const saveSettings = () => {
 
 // ---------------------------------------------------------------- renderer, camera, controls
 const stage = $('#stage');
-const renderer = new THREE.WebGLRenderer({antialias: true});
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setSize(innerWidth, innerHeight);
+let viewW = innerWidth;
+let viewH = innerHeight;
+const targetDpr = () => Math.min(devicePixelRatio || 1, 1.5);
+const renderer = new THREE.WebGLRenderer({antialias: true, powerPreference: 'high-performance'});
+renderer.setPixelRatio(targetDpr());
+renderer.setSize(viewW, viewH);
 renderer.shadowMap.enabled = settings.shadows;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -99,7 +102,7 @@ renderer.toneMappingExposure = 1.05;
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 200);
+const camera = new THREE.PerspectiveCamera(38, viewW / viewH, 0.1, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -114,7 +117,7 @@ environment(renderer, scene);
 let composer: EffectComposer | null = settings.quality ? makeComposer(renderer, scene, camera) : null;
 const sun = new THREE.DirectionalLight(0xfff6ea, 1.9);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.02;
 scene.add(sun, sun.target);
@@ -191,8 +194,11 @@ interface Seat {
   inMeeting: boolean;        // taking part in a discussion between agents (stays at the table to think)
   coffeeChat?: {speaking: boolean} | null; // in a real coffee-break conversation
   speed?: number;            // current walking speed (m/s): people speed up and slow down
+  ui?: {lx: number; ly: number; lVis: boolean; bx: number; by: number; bVis: boolean};
 }
 const seats = new Map<string, Seat>();
+let allSeats: Seat[] = [];
+const syncAllSeats = () => { allSeats = father?.seat ? [...seats.values(), father.seat] : [...seats.values()]; };
 let nav = new NavGrid(20, 12);
 let agents: OfficeAgent[] = [];
 let cursor = 0;
@@ -200,27 +206,67 @@ let selected: string | null = null;
 const clock = new THREE.Clock();
 const BUSY: Status[] = ['thinking', 'working', 'searching'];
 
+const _sc = new THREE.Vector3();
+function fitSunShadow(L: Layout): void {
+  const hw = L.width * 0.5 + 0.5;
+  const hd = L.depth * 0.5 + 0.5;
+  const sc = sun.shadow.camera;
+  sun.updateMatrixWorld();
+  sun.target.updateMatrixWorld();
+  sc.position.copy(sun.position);
+  sc.lookAt(sun.target.position);
+  sc.updateMatrixWorld(true);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const x of [-hw, hw]) {
+    for (const y of [-0.5, L.height + 0.2]) {
+      for (const z of [-hd, hd]) {
+        _sc.set(x, y, z).applyMatrix4(sc.matrixWorldInverse);
+        if (_sc.x < minX) minX = _sc.x;
+        if (_sc.x > maxX) maxX = _sc.x;
+        if (_sc.y < minY) minY = _sc.y;
+        if (_sc.y > maxY) maxY = _sc.y;
+        if (_sc.z < minZ) minZ = _sc.z;
+        if (_sc.z > maxZ) maxZ = _sc.z;
+      }
+    }
+  }
+  sc.left = minX - 0.5;
+  sc.right = maxX + 0.5;
+  sc.bottom = minY - 0.5;
+  sc.top = maxY + 0.5;
+  sc.near = Math.max(1, -maxZ - 2);
+  sc.far = Math.max(10, -minZ + 2);
+  sc.updateProjectionMatrix();
+}
+
+function disposeSeat(s: Seat): void {
+  s.desk.dispose();
+  s.ring.geometry.dispose();
+  (s.ring.material as THREE.Material).dispose();
+  s.ch.dispose?.();
+  s.label.remove();
+  s.bubble.remove();
+}
+
 function rebuild(list: OfficeAgent[]): void {
   // Called when the set of agents changes: the office grows to give everyone a desk.
-  for (const s of seats.values()) {
-    s.label.remove();
-    s.bubble.remove();
-  }
+  for (const s of seats.values()) disposeSeat(s);
   seats.clear();
   scene.remove(deskGroup);
   deskGroup = new THREE.Group();
   scene.add(deskGroup);
   const L = computeLayout(list.length);
   if (!roomGroup || L.width !== layout.width || L.depth !== layout.depth) {
-    if (roomGroup) scene.remove(roomGroup);
+    if (roomGroup) {
+      disposeRoom(roomGroup);
+      scene.remove(roomGroup);
+    }
     roomGroup = buildRoom(scene, M, L);
     upgradeMaterials(M, L);
-    dressOffice(roomGroup, L, (clock) => atmo.setClock(clock));
+    dressOffice(roomGroup, L, (c) => atmo.setClock(c), () => refreshAOCache(composer));
     atmo.build(roomGroup, L);
-    const span = Math.max(L.width, L.depth) * 0.75;
-    Object.assign(sun.shadow.camera, {left: -span, right: span, top: span, bottom: -span, near: 1, far: 80});
-    sun.shadow.camera.updateProjectionMatrix();
     sun.position.set(L.width * 0.25, 22, L.depth * 0.45);
+    fitSunShadow(L);
     layout = L;
     if (!camera.position.lengthSq()) {
       const v = defaultView(L);
@@ -263,15 +309,24 @@ function rebuild(list: OfficeAgent[]): void {
     renderLabel(seat);
     // Swap in the realistic person when it is ready (keeps the simple one if loading fails).
     void makePerson(i, a.id).then((person) => {
-      if (seats.get(a.id) !== seat) return; // the office was rebuilt meanwhile
+      if (seats.get(a.id) !== seat) {
+        person.dispose();
+        return; // the office was rebuilt meanwhile
+      }
       person.root.position.copy(seat.ch.root.position);
       person.root.rotation.copy(seat.ch.root.rotation);
       deskGroup.remove(seat.ch.root);
+      seat.ch.dispose?.();
       deskGroup.add(person.root);
       seat.ch = person;
+      refreshAOCache(composer);
     }).catch((e) => console.warn('realistic avatar unavailable, keeping the simple one', e));
   });
   buildFather(L);
+  syncAllSeats();
+  refreshAOCache(composer);
+  lastDashSig = '';
+  lastListSig = '';
   renderAgentList();
 }
 // ---------------------------------------------------------------- behaviour (driven by real status)
@@ -289,7 +344,7 @@ function route(s: Seat, to: THREE.Vector3): THREE.Vector3[] {
 }
 
 /** Everyone who moves around the office: the agents and Agent Father. */
-const everyone = (): Seat[] => (father?.seat ? [...seats.values(), father.seat] : [...seats.values()]);
+const everyone = (): Seat[] => allSeats;
 
 function freeSpot(spots: Spot[], place: Place, me: Seat): Spot {
   const taken = new Set(everyone().filter((x) => x !== me && x.place === place).map((x) => x.spot));
@@ -668,8 +723,18 @@ function renderLabel(s: Seat): void {
     + '<span class="think"><i></i><i></i><i></i></span><span class="ok">✓</span><span class="zz" title="Napping (visual only)">💤</span>';
 }
 
-function renderAgentList(): void {
+let lastListSig = '';
+let lastStatsSig = '';
+let lastDashSig = '';
+let lastPanelSig = '';
+
+function renderAgentList(force = false): void {
+  const listEl = $('#agent-list');
+  if (!force && listEl.hidden) return;
   const f = father?.state;
+  const sig = `${selected ?? ''}|${f?.status ?? ''}|${agents.map((a) => `${a.id}:${a.name}:${a.status}`).join(',')}`;
+  if (!force && sig === lastListSig) return;
+  lastListSig = sig;
   const head = f ? `<li><button data-agent="${FATHER}" class="${selected === FATHER ? 'sel' : ''}">
     <span class="swatch" style="background:#e9c46a"></span><span class="nm">Agent Father</span>
     <span class="lbl-mini s-${f.status}"><span class="dot"></span></span><small class="muted">${esc(STATUS_LABEL[f.status])}</small></button></li>` : '';
@@ -679,6 +744,9 @@ function renderAgentList(): void {
 }
 
 function renderStats(st: Snapshot['stats']): void {
+  const sig = `${st.agents}|${st.active}|${st.completed_tasks}`;
+  if (sig === lastStatsSig) return;
+  lastStatsSig = sig;
   $('#st-agents').textContent = String(st.agents);
   $('#st-active').textContent = String(st.active);
   $('#st-done').textContent = String(st.completed_tasks);
@@ -709,7 +777,7 @@ function focusAgent(id: string): void {
   const slot = layout.desks[s.index];
   const target = new THREE.Vector3(slot.x, 0.95, slot.z + 0.3);
   const pos = new THREE.Vector3(slot.x + 1.0, 2.75, slot.z + 3.0);
-  if (innerWidth > 820) {
+  if (viewW > 820) {
     // Put the agent at about 35% of the width: shift the view by 30% of the visible half-width.
     const dist = pos.distanceTo(target);
     const half = dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
@@ -749,11 +817,13 @@ let followFeed = true;
 
 async function openPanel(s: Seat): Promise<void> {
   $('#panel').hidden = false;
+  placePanel();
   const av = $('#p-avatar');
   av.textContent = initials(s.agent.name);
   av.style.background = s.color;
   feed = [];
-  renderPanel();
+  lastPanelSig = '';
+  renderPanel(true);
   try {
     feed = await api<Ev[]>(`/agents/${s.agent.id}/activity`);
   } catch (e) {
@@ -761,11 +831,30 @@ async function openPanel(s: Seat): Promise<void> {
     $('#feed').innerHTML = `<li class="note">${esc((e as Error).message)}</li>`;
   }
   followFeed = true;
-  renderPanel();
+  renderPanel(true);
   if (tab === 'logs') startLogs();
 }
 
-function renderPanel(): void {
+function panelSignature(): string {
+  if (!selected) return '';
+  const bucket = Math.floor(Date.now() / 10000);
+  if (selected === FATHER) {
+    const f = father?.state;
+    return `af|${bucket}|${f?.status}|${f?.status_detail}|${f?.live}|${f?.current_task}|${f?.question}|${f?.pending.length}|${f?.last_reply}|${feed.length}|${feed[feed.length - 1]?.id ?? 0}`;
+  }
+  const a = seats.get(selected)?.agent;
+  if (!a) return '';
+  return `${a.id}|${bucket}|${a.status}|${a.status_detail}|${a.live}|${a.live_reason}|${a.progress}|${a.current_task?.ts}|${a.current_action?.id}|${a.last_completed?.ts}|${feed.length}|${feed[feed.length - 1]?.id ?? 0}`;
+}
+
+function renderPanel(force = false): void {
+  if (!force) {
+    const sig = panelSignature();
+    if (sig === lastPanelSig) return;
+    lastPanelSig = sig;
+  } else {
+    lastPanelSig = panelSignature();
+  }
   if (selected === FATHER) {
     renderFatherPanel();
     return;
@@ -797,9 +886,16 @@ function renderPanel(): void {
   renderResult(a);
 }
 
+let lastFeedSig = '';
 function renderFeed(): void {
   const ol = $('#feed');
   if (!selected) return;
+  const st = selected === FATHER ? father?.state?.status : seats.get(selected)?.agent.status;
+  const live = selected === FATHER ? father?.state?.live : seats.get(selected)?.agent.live;
+  const lastId = feed.length ? feed[feed.length - 1].id : 0;
+  const sig = `${selected}|${st ?? ''}|${live ?? ''}|${feed.length}|${lastId}`;
+  if (sig === lastFeedSig) return;
+  lastFeedSig = sig;
   if (!feed.length && selected === FATHER) {
     ol.innerHTML = '<li class="note">No activity yet. Talk to Agent Father from the dashboard, or here: “Agent Father, …”.</li>';
     return;
@@ -809,8 +905,6 @@ function renderFeed(): void {
     ol.innerHTML = `<li class="note">${a && !a.live ? 'Live activity unavailable: ' + esc(a.live_reason) : 'No activity recorded yet. Send this agent a message on Telegram.'}</li>`;
     return;
   }
-  const lastId = feed[feed.length - 1].id;
-  const st = selected === FATHER ? father?.state?.status : seats.get(selected)?.agent.status;
   const busy = st === 'thinking' || st === 'working' || st === 'searching';
   ol.innerHTML = feed.map((e) => {
     const [ic, label] = KIND_LABEL[e.kind] ?? ['•', e.kind];
@@ -871,8 +965,8 @@ function placePanel(): void {
   // Wide screens: docked on the right, next to the agent (the camera keeps the agent left of centre).
   // Narrow screens: a bottom sheet (CSS).
   const panel = $('#panel');
-  if (panel.hidden || innerWidth <= 820) return;
-  const x = innerWidth - panel.offsetWidth - 16;
+  if (panel.hidden || viewW <= 820) return;
+  const x = viewW - (panel.offsetWidth || 380) - 16;
   panel.style.transform = `translate(${x}px, 80px)`;
 }
 
@@ -951,8 +1045,14 @@ let father: FatherActor | null = null;
 let afCursor = 0;
 
 function buildFather(L: Layout): void {
-  father?.label.remove();
-  father?.bubble.remove();
+  if (father) {
+    father.desk.dispose();
+    father.ring.geometry.dispose();
+    (father.ring.material as THREE.Material).dispose();
+    father.ch.dispose?.();
+    father.label.remove();
+    father.bubble.remove();
+  }
   const f = L.father;
   const desk = addDesk(deskGroup, M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
   const ch = new Character(M, '#3d3d46', 11, FATHER);
@@ -980,16 +1080,22 @@ function buildFather(L: Layout): void {
     nextAmbient: now + 10 + Math.random() * 20, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null, inMeeting: false,
   };
   father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: '', seat};
+  syncAllSeats();
   renderFatherLabel();
   const me = father;
   void makePerson(0, FATHER, FATHER_AVATAR).then((p) => {
-    if (father !== me) return;
+    if (father !== me) {
+      p.dispose();
+      return;
+    }
     p.root.position.copy(me.ch.root.position);
     p.root.rotation.copy(me.ch.root.rotation);
     deskGroup.remove(me.ch.root);
+    me.ch.dispose?.();
     deskGroup.add(p.root);
     me.ch = p;
     me.seat.ch = p;
+    refreshAOCache(composer);
   }).catch(() => undefined);
 }
 
@@ -1089,21 +1195,15 @@ function updateFather(t: number, dt: number, now: number): void {
   father.ch.animate(pose, t, dt, 3.3, seated);
   const f = father.state;
   const sig = [f?.status, f?.pending.length, f?.question, f?.last_reply, f?.current_task].join('|');
-  if (sig !== father.screenSig || ((f?.status === 'thinking' || f?.status === 'working') && Math.floor(t * 4) !== Math.floor((t - dt) * 4))) {
+  if (sig !== father.screenSig || ((f?.status === 'thinking' || f?.status === 'working') && Math.floor(t * 2) !== Math.floor((t - dt) * 2))) {
     father.screenSig = sig;
     drawFatherScreen(t);
   }
   if (father.ring.visible) (father.ring.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(t * 4) * 0.3;
-  father.ch.headWorld(tmp).add(new THREE.Vector3(0, 0.32, 0));
-  tmp.project(camera);
-  const visible = settings.labels && tmp.z < 1 && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1;
-  father.label.style.opacity = visible ? '1' : '0';
-  const sx = ((tmp.x + 1) / 2) * innerWidth;
-  const sy = ((1 - tmp.y) / 2) * innerHeight;
-  if (visible) father.label.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -100%)`;
   if (father.say && now > father.say.until) father.say = null;
-  father.bubble.hidden = !father.say || !(tmp.z < 1);
-  if (father.say) father.bubble.style.transform = `translate(${sx}px, ${sy - 30}px) translate(-50%, -100%)`;
+  seat.ch = father.ch;
+  seat.say = father.say;
+  updateOverlay(seat);
 }
 
 /** Logs and secrets of the shared Agent Father container are not shown: only this account's activity. */
@@ -1130,7 +1230,7 @@ async function focusFather(): Promise<void> {
   const f = layout.father;
   const target = new THREE.Vector3(f.chair.pos.x + 0.3, 1.05, f.chair.pos.z - 0.15);
   const pos = new THREE.Vector3(Math.min(f.desk.x + 1.9, f.x1 - 0.25), 2.0, Math.min(f.desk.z + 1.65, f.z1 - 0.25));
-  if (innerWidth > 820) {
+  if (viewW > 820) {
     // Keep him left of centre, next to the panel docked on the right (same as for agents).
     const half = pos.distanceTo(target) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
     const right = target.clone().sub(pos).normalize().cross(new THREE.Vector3(0, 1, 0)).normalize().multiplyScalar(half * 0.3);
@@ -1142,18 +1242,20 @@ async function focusFather(): Promise<void> {
   }
   flyTo(pos, target);
   $('#panel').hidden = false;
+  placePanel();
   const av = $('#p-avatar');
   av.textContent = 'AF';
   av.style.background = '#b08d2e';
   feed = [];
-  renderPanel();
+  lastPanelSig = '';
+  renderPanel(true);
   try {
     feed = await api<Ev[]>('/office/agent-father/activity');
   } catch {
     feed = [];
   }
   followFeed = true;
-  renderPanel();
+  renderPanel(true);
   renderAgentList();
 }
 
@@ -1252,6 +1354,11 @@ let dashEvents: {who: string; kind: string; ts: string}[] = [];
 function drawDashboard(st: Snapshot['stats']): void {
   const d = roomGroup?.userData.dashboard as {canvas: HTMLCanvasElement; tex: THREE.CanvasTexture} | undefined;
   if (!d) return;
+  const timeStr = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  const latest = dashEvents[dashEvents.length - 1];
+  const sig = `${timeStr}|${st.agents}|${st.active}|${st.completed_tasks}|${father?.state?.status ?? ''}|${agents.map((a) => `${a.name}:${a.status}`).join(',')}|${latest?.ts ?? ''}:${latest?.kind ?? ''}`;
+  if (sig === lastDashSig) return;
+  lastDashSig = sig;
   const g = d.canvas.getContext('2d') as CanvasRenderingContext2D;
   const W = 1024;
   g.fillStyle = '#0f1218';
@@ -1262,7 +1369,7 @@ function drawDashboard(st: Snapshot['stats']): void {
   g.fillStyle = '#7d8696';
   g.font = '22px "Avenir Next", "Segoe UI", sans-serif';
   g.textAlign = 'right';
-  g.fillText(new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}), W - 40, 58);
+  g.fillText(timeStr, W - 40, 58);
   g.textAlign = 'left';
   const tiles: [string, string, string][] = [
     [String(st.agents), 'agents', '#e6e9ef'], [String(st.active), 'active', '#3fd68a'], [String(st.completed_tasks), 'tasks done', '#7aa7ff'],
@@ -1306,13 +1413,93 @@ function drawDashboard(st: Snapshot['stats']): void {
 
 // ---------------------------------------------------------------- render loop
 const tmp = new THREE.Vector3();
-function frame(): void {
-  requestAnimationFrame(frame);
-  const dt = Math.min(clock.getDelta(), 0.1);
+function updateOverlay(s: Pick<Seat, 'ch' | 'label' | 'bubble' | 'say' | 'ui'>): void {
+  const showLabel = settings.labels;
+  const hasSay = Boolean(s.say);
+  const ui = (s.ui ??= {lx: NaN, ly: NaN, lVis: false, bx: NaN, by: NaN, bVis: false});
+  if (!showLabel && !hasSay) {
+    if (ui.lVis) {
+      ui.lVis = false;
+      s.label.style.opacity = '0';
+    }
+    if (ui.bVis) {
+      ui.bVis = false;
+      s.bubble.hidden = true;
+    }
+    return;
+  }
+  s.ch.headWorld(tmp);
+  tmp.y += 0.32;
+  tmp.project(camera);
+  const inFront = tmp.z < 1;
+  const lVis = showLabel && inFront && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1;
+  const sx = Math.round(((tmp.x + 1) / 2) * viewW * 2) * 0.5;
+  const sy = Math.round(((1 - tmp.y) / 2) * viewH * 2) * 0.5;
+  if (lVis !== ui.lVis) {
+    ui.lVis = lVis;
+    s.label.style.opacity = lVis ? '1' : '0';
+  }
+  if (lVis && (sx !== ui.lx || sy !== ui.ly)) {
+    ui.lx = sx;
+    ui.ly = sy;
+    s.label.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -100%)`;
+  }
+  const bVis = hasSay && inFront;
+  if (bVis !== ui.bVis) {
+    ui.bVis = bVis;
+    s.bubble.hidden = !bVis;
+  }
+  if (bVis && (sx !== ui.bx || sy !== ui.by)) {
+    ui.bx = sx;
+    ui.by = sy;
+    s.bubble.style.transform = `translate(${sx}px, ${sy - 30}px) translate(-50%, -100%)`;
+  }
+}
+
+let rafId = 0;
+let lastTickMs = 0;
+let lastRenderTime = 0;
+let pendingDt = 0;
+let highHzFrames = 0;
+let cameraMoving = false;
+let lastCamChange = 0;
+controls.addEventListener('start', () => { cameraMoving = true; lastCamChange = performance.now() / 1000; });
+controls.addEventListener('change', () => { lastCamChange = performance.now() / 1000; });
+controls.addEventListener('end', () => { cameraMoving = false; });
+
+function scheduleFrame(): void {
+  if (!rafId && !document.hidden) rafId = requestAnimationFrame(frame);
+}
+
+function frame(tickMs = performance.now()): void {
+  rafId = 0;
+  if (document.hidden) return;
+  scheduleFrame();
+
+  const rawMs = lastTickMs ? tickMs - lastTickMs : 16.7;
+  lastTickMs = tickMs;
+  if (rawMs < 11) highHzFrames = Math.min(20, highHzFrames + 1);
+  else if (rawMs > 13) highHzFrames = Math.max(0, highHzFrames - 1);
+
+  const rawDt = Math.min(clock.getDelta(), 0.1);
+  pendingDt = Math.min(pendingDt + rawDt, 0.1);
+
+  const now = tickMs / 1000;
+  const busyMotion = Boolean(flight) || cameraMoving || (now - lastCamChange < 0.8) || allSeats.some((s) => s.path.length > 0);
+  // Throttle background unfocused window to ~15 fps, and halve >90 Hz panels when idle.
+  if (!document.hasFocus()) {
+    if (now - lastRenderTime < 0.064) return;
+  } else if (highHzFrames >= 10 && !busyMotion && now - lastRenderTime < 0.015) {
+    return;
+  }
+
+  lastRenderTime = now;
+  const dt = pendingDt || rawDt;
+  pendingDt = 0;
   const t = clock.elapsedTime;
-  const now = performance.now() / 1000;
+
   if (flight) {
-    const k = Math.min(1, (performance.now() - flight.start) / flight.ms);
+    const k = Math.min(1, (tickMs - flight.start) / flight.ms);
     const e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
     camera.position.lerpVectors(flight.from, flight.to, e);
     controls.target.lerpVectors(flight.tFrom, flight.tTo, e);
@@ -1325,29 +1512,19 @@ function frame(): void {
     s.ch.animate(pose, t, dt, s.index * 1.7, seated);
     const sig = screenSignature(s.agent);
     const animated = s.agent.status === 'thinking' || s.agent.status === 'working' || s.agent.status === 'searching' || s.agent.status === 'starting';
-    if (sig !== s.screenSig || (animated && Math.floor(t * 4) !== Math.floor((t - dt) * 4))) {
+    if (sig !== s.screenSig || (animated && Math.floor(t * 2) !== Math.floor((t - dt) * 2))) {
       s.screenSig = sig;
       drawScreen(s, t);
     }
     if (s.ring.visible) (s.ring.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(t * 4) * 0.3;
-    // Label above the head.
-    s.ch.headWorld(tmp).add(new THREE.Vector3(0, 0.32, 0));
-    tmp.project(camera);
-    const visible = settings.labels && tmp.z < 1 && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1;
-    s.label.style.opacity = visible ? '1' : '0';
-    const sx = ((tmp.x + 1) / 2) * innerWidth;
-    const sy = ((1 - tmp.y) / 2) * innerHeight;
-    if (visible) s.label.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -100%)`;
     if (s.say && now > s.say.until) s.say = null;
-    s.bubble.hidden = !s.say || !(tmp.z < 1);
-    if (s.say) s.bubble.style.transform = `translate(${sx}px, ${sy - 30}px) translate(-50%, -100%)`;
+    updateOverlay(s);
     if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
   updateFather(t, dt, now);
   atmo.update(t, dt);
   animateFoosball(t);
   placeCoffee();
-  placePanel();
   if (composer) composer.render();
   else renderer.render(scene, camera);
 }
@@ -1361,16 +1538,33 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) return;
-  const p = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  const p = new THREE.Vector2((e.clientX / viewW) * 2 - 1, -(e.clientY / viewH) * 2 + 1);
   ray.setFromCamera(p, camera);
   const hit = ray.intersectObjects(deskGroup.children, true).find((h) => h.object.userData.agentId);
   if (hit) focusAgent(hit.object.userData.agentId as string);
 });
 addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
+  viewW = innerWidth;
+  viewH = innerHeight;
+  camera.aspect = viewW / viewH;
   camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-  composer?.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(targetDpr());
+  renderer.setSize(viewW, viewH);
+  composer?.setSize(viewW, viewH);
+  placePanel();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  } else {
+    lastTickMs = 0;
+    pendingDt = 0;
+    clock.getDelta();
+    scheduleFrame();
+  }
 });
 $('#p-close').addEventListener('click', closePanel);
 addEventListener('keydown', (e) => {
@@ -1391,12 +1585,13 @@ $('#agent-list').addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('[data-agent]')?.dataset.agent;
   if (id) focusAgent(id);
 });
-const toggle = (btn: string, box: string) => $(btn).addEventListener('click', () => {
+const toggle = (btn: string, box: string, onOpen?: () => void) => $(btn).addEventListener('click', () => {
   const el = $(box);
   el.hidden = !el.hidden;
   $(btn).setAttribute('aria-expanded', String(!el.hidden));
+  if (!el.hidden) onOpen?.();
 });
-toggle('#btn-list', '#agent-list');
+toggle('#btn-list', '#agent-list', () => renderAgentList(true));
 toggle('#btn-settings', '#settings');
 const nameInput = $<HTMLInputElement>('#set-name');
 nameInput.value = settings.name;
@@ -1413,7 +1608,7 @@ for (const [id, key] of [['#set-ambient', 'ambient'], ['#set-labels', 'labels'],
     settings[key] = cb.checked;
     saveSettings();
     if (key === 'quality') {
-      composer?.dispose();
+      disposeComposer(composer);
       composer = cb.checked ? makeComposer(renderer, scene, camera) : null;
     }
     if (key === 'shadows') {
@@ -1697,17 +1892,34 @@ function renderCoffee(typing?: Seat): void {
   c.el.scrollTop = c.el.scrollHeight;
 }
 
+const _coffeeA = new THREE.Vector3();
+const _coffeeB = new THREE.Vector3();
+let _coffeeUi = {x: NaN, y: NaN, vis: false};
+
 /** Keeps the popup above the two colleagues. */
 function placeCoffee(): void {
   const c = coffee;
-  if (!c || !c.el.isConnected) return;
-  const p = c.a.ch.headWorld(new THREE.Vector3()).add(c.b.ch.headWorld(new THREE.Vector3())).multiplyScalar(0.5).add(new THREE.Vector3(0, 0.5, 0));
-  p.project(camera);
-  const visible = p.z < 1;
-  c.el.style.opacity = visible ? '1' : '0';
-  const x = Math.max(150, Math.min(innerWidth - 150, ((p.x + 1) / 2) * innerWidth));
-  const y = Math.max(220, ((1 - p.y) / 2) * innerHeight);
-  c.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
+  if (!c || !c.el.isConnected) {
+    _coffeeUi.vis = false;
+    return;
+  }
+  c.a.ch.headWorld(_coffeeA);
+  c.b.ch.headWorld(_coffeeB);
+  _coffeeA.add(_coffeeB).multiplyScalar(0.5);
+  _coffeeA.y += 0.5;
+  _coffeeA.project(camera);
+  const visible = _coffeeA.z < 1;
+  if (visible !== _coffeeUi.vis) {
+    _coffeeUi.vis = visible;
+    c.el.style.opacity = visible ? '1' : '0';
+  }
+  const x = Math.round(Math.max(150, Math.min(viewW - 150, ((_coffeeA.x + 1) / 2) * viewW)) * 2) * 0.5;
+  const y = Math.round(Math.max(220, ((1 - _coffeeA.y) / 2) * viewH) * 2) * 0.5;
+  if (x !== _coffeeUi.x || y !== _coffeeUi.y) {
+    _coffeeUi.x = x;
+    _coffeeUi.y = y;
+    c.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
+  }
 }
 
 // ---------------------------------------------------------------- discussions between agents
@@ -1893,7 +2105,7 @@ if (new URLSearchParams(location.search).has('debug')) {
 (async () => {
   await api('/me'); // redirects to /login when signed out
   await poll();
-  frame();
+  scheduleFrame();
   setInterval(() => {
     if (!document.hidden) void poll();
   }, 1500);

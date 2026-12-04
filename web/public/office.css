@@ -1,5 +1,5 @@
 :root {
-  --ink: #18202f; --muted: #5b6577; --line: #e3e7ee; --card: rgba(255, 255, 255, 0.94);
+  --ink: #18202f; --muted: #5b6577; --line: #e3e7ee; --card: rgba(255, 255, 255, 0.96);
   --accent: #4054d6; --green: #1f9d55; --amber: #c27c0e; --red: #d64045; --blue: #2f6fde; --violet: #7b4fd6; --grey: #7d8696;
   --shadow: 0 10px 30px rgba(20, 30, 50, 0.16);
 }
@@ -13,7 +13,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 
 /* ---------- top bar */
 .topbar { position: fixed; top: 12px; left: 12px; right: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 8px 10px 8px 12px; background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); z-index: 5; }
+  padding: 8px 10px 8px 12px; background: var(--card); border: 1px solid rgba(24, 32, 47, 0.08); border-radius: 14px; box-shadow: var(--shadow); z-index: 5; }
 .brand { display: flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-weight: 700; }
 .logo { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 12px; }
 .sep { width: 1px; height: 22px; background: var(--line); }
@@ -27,7 +27,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 .tbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* ---------- agent list + settings */
-.agent-list, .settings { position: fixed; top: 76px; background: var(--card); backdrop-filter: blur(8px); border-radius: 14px;
+.agent-list, .settings { position: fixed; top: 76px; background: var(--card); border: 1px solid rgba(24, 32, 47, 0.08); border-radius: 14px;
   box-shadow: var(--shadow); z-index: 5; }
 .agent-list { left: 12px; width: 240px; max-height: calc(100% - 100px); overflow: auto; padding: 6px; }
 .agent-list ul { list-style: none; margin: 0; padding: 0; }
@@ -45,7 +45,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 /* ---------- labels above characters */
 .lbl { position: absolute; left: 0; top: 0; transform: translate(-50%, -100%); display: flex; align-items: center; gap: 6px; white-space: nowrap;
   background: rgba(255, 255, 255, 0.93); border-radius: 999px; padding: 3px 9px 3px 7px; font-size: 12px; box-shadow: 0 3px 10px rgba(20, 30, 50, 0.16);
-  will-change: transform; transition: opacity .2s; }
+  will-change: transform; transition: opacity .2s; contain: layout style; }
 .lbl b { font-weight: 650; }
 .lbl.sel { outline: 2px solid var(--accent); }
 .lbl .st { color: var(--muted); }
@@ -73,8 +73,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 
 /* ---------- agent panel */
 .panel { position: fixed; left: 0; top: 0; width: 380px; max-height: calc(100% - 96px); display: flex; flex-direction: column;
-  background: var(--card); backdrop-filter: blur(10px); border-radius: 16px; box-shadow: 0 18px 50px rgba(20, 30, 50, 0.25); z-index: 6;
-  will-change: transform; }
+  background: var(--card); border: 1px solid rgba(24, 32, 47, 0.08); border-radius: 16px; box-shadow: 0 18px 50px rgba(20, 30, 50, 0.25); z-index: 6;
+  will-change: transform; contain: layout style; }
 .p-head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 6px; }
 .avatar { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-weight: 700; flex: none; }
 .p-title { flex: 1; min-width: 0; }
@@ -116,9 +116,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe4ea; col
 /* ---------- talking to the agents */
 .talk { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(720px, calc(100% - 24px)); z-index: 5;
   display: grid; gap: 8px; }
-.cmd { display: flex; gap: 6px; background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); padding: 6px; }
+.cmd { display: flex; gap: 6px; background: var(--card); border: 1px solid rgba(24, 32, 47, 0.08); border-radius: 14px; box-shadow: var(--shadow); padding: 6px; }
 .cmd input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; padding: 8px 10px; outline: none; }
-.chatlog, .tips { background: var(--card); backdrop-filter: blur(8px); border-radius: 14px; box-shadow: var(--shadow); padding: 10px 12px; position: relative; }
+.chatlog, .tips { background: var(--card); border: 1px solid rgba(24, 32, 47, 0.08); border-radius: 14px; box-shadow: var(--shadow); padding: 10px 12px; position: relative; }
 .chatlog ol { list-style: none; margin: 0; padding: 0 22px 0 0; max-height: 260px; overflow: auto; display: grid; gap: 5px; font-size: 13px; }
 .chatlog li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .chatlog .you { display: inline-block; background: #eef1f8; border-radius: 6px; padding: 0 6px; font-weight: 600; margin-right: 4px; }

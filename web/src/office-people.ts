@@ -80,8 +80,10 @@ const load = (name: string) => {
 export class Person {
   root = new THREE.Group();
   meshes: THREE.Mesh[] = [];
+  private body: THREE.Object3D;
   private mixer: THREE.AnimationMixer;
   private clips = new Map<string, THREE.AnimationClip>();
+  private poseClips = new Map<Pose, string[]>();
   private current: THREE.AnimationAction | null = null;
   private currentName = '';
   private variantUntil = 0;
@@ -90,14 +92,20 @@ export class Person {
 
   constructor(avatar: GLTF, anims: GLTF, agentId: string) {
     const body = clone(avatar.scene);
+    this.body = body;
     body.scale.setScalar(0.01); // Rocketbox works in centimetres
     this.root.add(body);
+    body.updateMatrixWorld(true);
     body.traverse((o) => {
-      const m = o as THREE.Mesh;
+      const m = o as THREE.SkinnedMesh;
       if (m.isMesh) {
         m.castShadow = true;
         m.receiveShadow = true;
-        m.frustumCulled = false; // skinned: the bind-pose bounds do not follow the animation
+        if (m.isSkinnedMesh) {
+          m.computeBoundingSphere();
+          if (m.boundingSphere) m.boundingSphere.radius = Math.max(m.boundingSphere.radius, 175);
+          m.frustumCulled = true;
+        }
         m.userData.agentId = agentId;
         this.meshes.push(m);
       }
@@ -108,6 +116,16 @@ export class Person {
     this.head = this.bones.Bip01_Head ?? null;
     this.mixer = new THREE.AnimationMixer(body);
     for (const c of anims.animations) this.clips.set(c.name, inPlace(c));
+    for (const pose of Object.keys(CLIP) as Pose[]) {
+      const valid = CLIP[pose].filter((n) => this.clips.has(n));
+      if (!valid.length) valid.push(CLIP.stand[0]);
+      this.poseClips.set(pose, valid);
+    }
+  }
+
+  dispose(): void {
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.body);
   }
 
   /** Walking: the legs follow the real ground speed (the office moves the person, not the clip). */
@@ -118,8 +136,7 @@ export class Person {
   /** Same contract as the simple Character: called every frame with the pose the agent's state asks for. */
   animate(pose: Pose, t: number, dt: number, phase: number, seated: boolean): void {
     // Only the clips this gender has (e.g. women text rather than phone in Rocketbox).
-    const variants = CLIP[pose].filter((n) => this.clips.has(n));
-    if (!variants.length) variants.push(CLIP.stand[0]);
+    const variants = this.poseClips.get(pose) ?? CLIP.stand;
     let name = variants[0];
     if (seated && SEATED_FALLBACK[pose]) name = SEATED_FALLBACK[pose] as string;
     if (!seated || !SEATED_FALLBACK[pose]) {
@@ -172,8 +189,14 @@ export class Person {
   }
 
   headWorld(out: THREE.Vector3): THREE.Vector3 {
-    if (this.head) return this.head.getWorldPosition(out).add(new THREE.Vector3(0, 0.14, 0));
-    return this.root.getWorldPosition(out).add(new THREE.Vector3(0, 1.7, 0));
+    if (this.head) {
+      this.head.getWorldPosition(out);
+      out.y += 0.14;
+      return out;
+    }
+    this.root.getWorldPosition(out);
+    out.y += 1.7;
+    return out;
   }
 }
 
