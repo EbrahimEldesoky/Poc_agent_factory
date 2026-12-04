@@ -392,6 +392,9 @@ async function loadAfChannels(): Promise<AfChannelsStatus> {
   afChannels = await api<AfChannelsStatus>('/agent-father/channels');
   afChanState.tgMode = afChannels.telegram.access_mode;
   afChanState.waMode = afChannels.whatsapp.access_mode;
+  // Same number the agents answer on: follow it when the owner links or unlinks WhatsApp.
+  const waPhone = afChannels.whatsapp.active ? afChannels.whatsapp.phone : null;
+  whatsappNumber = waPhone && /^\d{7,15}$/.test(waPhone) ? waPhone : null;
   renderAfChannelButtons();
   return afChannels;
 }
@@ -929,13 +932,32 @@ function telegramLink(account: string): string | null {
   return /^[A-Za-z0-9_]{5,32}$/.test(user) ? `https://t.me/${user}` : null;
 }
 
+/** The platform's shared WhatsApp number (digits), when it is linked: every agent answers on it. */
+let whatsappNumber: string | null = null;
+
+/** wa.me link that opens the shared number with "Hi <name>! #<code>" ready to send (the code picks the agent). */
+function agentWhatsappLink(a: Agent): string | null {
+  if (!whatsappNumber || a.restricted) return null;
+  return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(`Hi ${a.name}! #${a.id.slice(0, 8)}`)}`;
+}
+
 function renderQr(a: Agent): string {
   const link = telegramLink(a.channel_account);
-  if (!link) return '<p class="muted">No Telegram bot linked to this agent.</p>';
+  const wa = agentWhatsappLink(a);
   const note = a.state === 'active' ? '' : `<p class="error">${esc(a.name)} is ${STATE_LABEL[a.state]}: it will not answer until it is Active.</p>`;
-  return `<div class="qr">${qrSvg(link)}
+  const tg = link
+    ? `<div class="qr">${qrSvg(link)}
     <p>Scan with your phone camera to open the chat with <b>${esc(a.channel_account)}</b>, then tap <b>Start</b>.</p>
-    <a class="btn" href="${esc(link)}" target="_blank" rel="noopener">Open in Telegram</a>${note}</div>`;
+    <a class="btn" href="${esc(link)}" target="_blank" rel="noopener">Open in Telegram</a></div>`
+    : '<p class="muted">No Telegram bot linked to this agent.</p>';
+  const waBlock = wa
+    ? `<div class="qr"><h4>Also on WhatsApp</h4>${qrSvg(wa)}
+    <p>Scan to chat with <b>${esc(a.name)}</b> on WhatsApp (+${esc(whatsappNumber)}). Send the prefilled message to start, <b>exit</b> to leave.</p>
+    <a class="btn" href="${esc(wa)}" target="_blank" rel="noopener">Open in WhatsApp</a></div>`
+    : a.restricted && whatsappNumber
+      ? '<p class="muted">Not on WhatsApp: this agent only answers some Telegram users.</p>'
+      : '';
+  return tg + waBlock + note;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
@@ -1013,9 +1035,11 @@ function buildAgentSharePayload(a: Agent): SharePayload {
   const header = companyName ? `${a.name} (${companyName})` : a.name;
   const roleLine = a.job.trim();
 
+  const waChat = agentWhatsappLink(a);
   const waLines = [`*${header}*`];
   if (roleLine) waLines.push(roleLine);
   if (url) waLines.push('', `Chat on ${channelLabel}:`, url);
+  if (waChat) waLines.push('', 'Chat on WhatsApp:', waChat);
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(waLines.join('\n'))}`;
 
   const tgText = roleLine ? `${header} — ${roleLine}` : header;
@@ -1035,6 +1059,9 @@ function buildAgentSharePayload(a: Agent): SharePayload {
     if (a.channel_type === 'telegram') {
       emailLines.push('(Open the link in Telegram and tap Start to begin.)');
     }
+  }
+  if (waChat) {
+    emailLines.push('', 'Or chat on WhatsApp (send the prefilled message):', waChat);
   }
   const mailtoUrl = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailLines.join('\r\n'))}`;
   const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailLines.join('\n'))}`;
@@ -2503,7 +2530,8 @@ void (async () => {
   if (initialHash === '#agents' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers') {
     $('#view-agentfather').hidden = true;
   }
-  const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean}>('/me');
+  const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean; whatsapp_number?: string | null}>('/me');
+  whatsappNumber = me.whatsapp_number && /^\d{7,15}$/.test(me.whatsapp_number) ? me.whatsapp_number : null;
   // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
   const channelsOn = me.af_channels !== false;
   $('#af-chan-section').hidden = !channelsOn;

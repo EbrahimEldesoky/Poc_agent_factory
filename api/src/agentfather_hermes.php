@@ -765,13 +765,15 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
     switch ($name) {
         case 'list_agents':
             $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' ORDER BY created_at DESC", $u['tenant_id']);
+            $waNumber = $rows ? platform_whatsapp_number() : null;
             return array_map(fn($a) => public_agent($a, active_job($a['id'], $u['tenant_id'])) + [
                 'skills' => decode_agent_skills($a),
+                'whatsapp' => wa_agent_access($a, $waNumber),
             ], $rows);
 
         case 'get_agent':
             $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
-            return agent_detail_payload($a, $u);
+            return agent_detail_payload($a, $u) + ['whatsapp' => wa_agent_access($a, platform_whatsapp_number())];
 
         case 'get_agent_logs':
             $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);

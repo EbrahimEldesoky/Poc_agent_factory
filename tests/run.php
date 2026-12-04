@@ -344,7 +344,7 @@ test('agent tools survive the whole path: API validation, manifest, broker valid
     ];
     $m = validate_manifest(manifest($row), $aid);
     assert_eq($features, $m['features'], 'all tool features reach the runtime');
-    assert_true(in_array('web_fetch', json_decode(openclaw_config($m), true)['tools']['allow'], true));
+    assert_true(in_array('web_fetch', json_decode(openclaw_config($m), true)['tools']['alsoAllow'], true));
     assert_throws(HttpError::class, fn() => validate_manifest(manifest(['features' => json_encode(['code' => 'yes'])] + $row), $aid), 422);
 });
 
@@ -359,19 +359,20 @@ test('agent tools: each feature grants only its runtime tools; open internet onl
     ];
     $oc = $base + ['runtime' => 'openclaw', 'features' => ['code' => true, 'files' => true, 'scheduled_tasks' => true]];
     $cfg = json_decode(openclaw_config($oc), true)['tools'];
+    assert_true(!isset($cfg['allow']), 'never `allow` on the minimal profile: it would remove every tool');
     foreach (['exec', 'process', 'read', 'write', 'edit', 'apply_patch', 'cron'] as $t) {
-        assert_true(in_array($t, $cfg['allow'], true), "$t granted");
+        assert_true(in_array($t, $cfg['alsoAllow'], true), "$t granted");
         assert_true(!in_array($t, $cfg['deny'], true), "$t not denied");
     }
     assert_true(in_array('gateway', $cfg['deny'], true) && in_array('browser', $cfg['deny'], true), 'runtime control and browser stay denied');
-    assert_true(!in_array('web_fetch', $cfg['allow'], true));
+    assert_true(!in_array('web_fetch', $cfg['alsoAllow'], true));
     assert_true(!needs_open_internet($oc), 'commands do not need the open internet');
     $md = agents_md($oc);
     assert_true(str_contains($md, 'Never read, print or send environment variables'), 'the agent is told to protect its keys');
     assert_true(!str_contains($md, 'You have no tools'));
 
     $web = $base + ['runtime' => 'openclaw', 'features' => ['web_pages' => true]];
-    assert_true(in_array('web_fetch', json_decode(openclaw_config($web), true)['tools']['allow'], true));
+    assert_true(in_array('web_fetch', json_decode(openclaw_config($web), true)['tools']['alsoAllow'], true));
     assert_true(needs_open_internet($web), 'opening pages goes through the open-internet proxy');
     assert_true(!str_contains(agents_md($web), 'Never read, print'), 'no command tools: no extra warning');
 
@@ -1168,12 +1169,12 @@ test('skills and features validate, preserve default-deny when off, and unlock c
 
     $m['runtime'] = 'openclaw';
     $oc = json_decode(openclaw_config($m), true);
-    assert_true(!in_array('web_search', $oc['tools']['allow'], true), 'no Gemini key: no web search');
+    assert_true(!in_array('web_search', $oc['tools']['alsoAllow'], true), 'no Gemini key: no web search');
     assert_true(in_array('exec', $oc['tools']['deny'], true));
     putenv('GEMINI_API_KEY=AIza' . str_repeat('g', 35));
     $oc = json_decode(openclaw_config($m), true);
-    assert_true(in_array('web_search', $oc['tools']['allow'], true), 'Gemini key: web search through Google');
-    assert_true(!in_array('web_fetch', $oc['tools']['allow'], true), 'pages are not fetched directly (firewall)');
+    assert_true(in_array('web_search', $oc['tools']['alsoAllow'], true), 'Gemini key: web search through Google');
+    assert_true(!in_array('web_fetch', $oc['tools']['alsoAllow'], true), 'pages are not fetched directly (firewall)');
     assert_eq('gemini', $oc['tools']['web']['search']['provider']);
     assert_eq(['GEMINI_API_KEY=AIza' . str_repeat('g', 35)], search_env($m));
     putenv('GEMINI_API_KEY');
@@ -1765,6 +1766,63 @@ test('Agent Father status comes from his real turn, question and proposals', fun
     $state['pending'] = [];
     $state['applied'] = ['title' => 'Create Nova', 'at' => time() - 5, 'applied_at' => gmdate('c')];
     assert_eq('completed', office_agentfather($u, 0)['status']);
+});
+
+test('any agent on the shared WhatsApp number: resolve by code, private/stopped refused, per-customer session', function () {
+    $nova = ['id' => '1a2b3c4d-0000-4000-8000-000000000001', 'tenant_id' => 'tenant-b', 'name' => 'Nova',
+        'state' => 'active', 'allowed_users' => '[]'];
+    $rows = [$nova];
+    $events = [];
+    $recent = ['n' => 0, 'mine' => 0];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$rows, &$events, &$recent): array {
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id::text LIKE ?')) {
+            return ['rows' => $params[0] === '1a2b3c4d%' ? $rows : []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=?')) {
+            return ['rows' => $rows];
+        }
+        if (str_contains($sql, "type='whatsapp_message'")) {
+            return ['rows' => [$recent]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO events')) {
+            $events[] = [$params[3], $params[5], $params[6]];
+        }
+        return ['rows' => []];
+    }));
+    $sent = [];
+    set_broker_handler(function (string $method, string $path, ?array $json) use (&$sent): array {
+        $sent[] = [$method, $path, $json];
+        return ['reply' => 'We open at 9am.'];
+    });
+
+    assert_eq(['agent_id' => $nova['id'], 'name' => 'Nova'], wa_agents_resolve(['code' => '1A2B3C4D']));
+    assert_throws(HttpError::class, fn() => wa_agents_resolve(['code' => 'ffffffff']), 404);
+    assert_throws(HttpError::class, fn() => wa_agents_resolve(['name' => 'Nova']), 422); // names only for the owner's senders
+    assert_eq('1a2b3c4d', wa_agent_code($nova['id']));
+    $access = wa_agent_access($nova, '33700000000');
+    assert_eq([true, '#1a2b3c4d', 'https://wa.me/33700000000?text=Hi%20Nova%21%20%231a2b3c4d'], [$access['available'], $access['code'], $access['link']]);
+    assert_eq(false, wa_agent_access($nova, null)['available']);                          // WhatsApp not linked
+    assert_eq(false, wa_agent_access(['allowed_users' => ['42']] + $nova, '337')['available']); // private agent
+
+    $out = wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '33612345678', 'text' => 'When do you open?']);
+    assert_eq('We open at 9am.', $out['reply']);
+    [$method, $path, $json] = $sent[0];
+    assert_eq(['POST', "/agents/{$nova['id']}/message", 'When do you open?'], [$method, $path, $json['text']]);
+    assert_true((bool)preg_match('/^wa-[0-9a-f]{24}$/', $json['session']), 'one session per customer');
+    assert_true(!str_contains(json_encode($events), '33612345678'), 'the phone number is never stored');
+    $out2 = wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '33699999999', 'text' => 'hi']);
+    assert_true($sent[1][2]['session'] !== $json['session'], 'another customer gets another session');
+
+    assert_throws(HttpError::class, fn() => wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '1', 'text' => '/reset']), 422);
+    $recent = ['n' => 3, 'mine' => WA_SENDER_MESSAGES_PER_MINUTE];
+    assert_throws(HttpError::class, fn() => wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '1', 'text' => 'hi']), 429);
+    $recent = ['n' => 0, 'mine' => 0];
+
+    $rows = [['allowed_users' => '["12345"]'] + $nova];
+    assert_throws(HttpError::class, fn() => wa_agents_resolve(['code' => '1a2b3c4d']), 409); // private agent
+    $rows = [['state' => 'inactive'] + $nova];
+    assert_throws(HttpError::class, fn() => wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '1', 'text' => 'hi']), 409);
+    set_broker_handler(null);
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

@@ -161,9 +161,12 @@ the activity feed, results and logs all come from real data, never from a simula
   TypeScript compiled to plain JS and served by nginx; no React/Next.js for a single page.
 - **PHP built-in web server** (`php -S` with `PHP_CLI_SERVER_WORKERS`) serves the API and the broker.
   Fine for a POC; production would use php-fpm behind nginx.
-- **WhatsApp not shipped.** OpenClaw only supports WhatsApp *Web* (QR linking), not the WhatsApp Business
-  Cloud API. WhatsApp is accepted in the chat but rejected at Confirm. See `docs/openclaw-notes.md`
-  for the two ways forward.
+- **WhatsApp through one shared number.** Each agent still has its own Telegram bot. On WhatsApp, every
+  agent answers on the platform's number (the one linked for Agent Father): an agent's wa.me link
+  prefills `Hi <name>! #<code>` (code = first 8 hex chars of its id), which picks the agent for that
+  chat until the customer sends `exit`. Each customer gets their own session in the agent; other
+  contacts writing to the number are ignored, and agents restricted to some Telegram users are not
+  reachable. A dedicated WhatsApp number per agent is not shipped (WhatsApp Web linking only).
 - **AgentFather** is a guided questionnaire in the API (clickable choices + free text), not an LLM on
   Hermes Agent. The owner asked for explicit questions with choices; it is also deterministic and
   cannot be talked into an invalid config. The model key is therefore only held by the broker.

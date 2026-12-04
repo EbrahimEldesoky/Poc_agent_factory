@@ -4,6 +4,8 @@
  */
 
 export const SELF_CHAT_REPLY_PREFIX = '⚡ *Agent Father*\n';
+/** Agent replies in the owner's self-chat start with "🤖 *Name*" (see wa_agents.mjs). */
+const AGENT_SELF_REPLY_RE = /^🤖 \*[^*\n]{1,60}\*\n/;
 
 /** Normalizes a Baileys JID/LID by stripping the multi-device `:device` suffix. */
 export function normalizeWhatsAppJid(jid) {
@@ -88,7 +90,7 @@ export function classifyInboundWhatsAppMessage({
   if (!text) {
     return { accept: false, reason: 'no_text' };
   }
-  if (text.startsWith(SELF_CHAT_REPLY_PREFIX.trimEnd())) {
+  if (text.startsWith(SELF_CHAT_REPLY_PREFIX.trimEnd()) || (msg.key.fromMe && AGENT_SELF_REPLY_RE.test(text))) {
     return { accept: false, reason: 'echo_prefix' };
   }
 
@@ -117,7 +119,8 @@ export function classifyInboundWhatsAppMessage({
 
   if (accessMode === 'self_chat') {
     if (!isSelfChat) {
-      return { accept: false, reason: 'not_self_chat' };
+      // Not for Agent Father, but the chat may be talking to an agent (shared number).
+      return { accept: false, reason: 'not_self_chat', candidate: { chatId, senderId: senderPhone || chatUser, isSelfChat: false, text } };
     }
     return {
       accept: true,
@@ -134,7 +137,7 @@ export function classifyInboundWhatsAppMessage({
     }
     const allowedSet = new Set((allowedUsers || []).map((x) => String(x).replace(/\D+/g, '')).filter(Boolean));
     if (!senderPhone || !allowedSet.has(senderPhone)) {
-      return { accept: false, reason: 'not_in_allowlist' };
+      return { accept: false, reason: 'not_in_allowlist', candidate: { chatId, senderId: senderPhone || chatUser, isSelfChat: false, text } };
     }
     return { accept: true, chatId, senderId: senderPhone, isSelfChat: false, text };
   }

@@ -293,6 +293,13 @@ if (str_starts_with((string)$path, '/internal/channels/')) {
         $initChannelOwnerScope();
         json_out(af_channels_handle_proposal($m[1], $m[2], body()));
     }
+    // Any agent on the shared WhatsApp number (the agent's own container and keys answer).
+    if ($route('POST', '/internal/channels/agents/resolve')) {
+        json_out(wa_agents_resolve(body()));
+    }
+    if ($route('POST', '/internal/channels/agents/message')) {
+        json_out(wa_agents_message(body()));
+    }
     fail(404, 'Not found');
 }
 
@@ -310,6 +317,8 @@ if ($route('GET', '/api/me')) {
         'email' => $u['email'], 'role' => $u['role'], 'csrf_token' => $u['csrf_token'],
         'company' => company_profile($u['tenant_id']),
         'af_channels' => key_scope_for($u['tenant_id']) === '',
+        // The platform's WhatsApp number: every agent can be reached on it with its code.
+        'whatsapp_number' => platform_whatsapp_number(),
     ]);
 }
 

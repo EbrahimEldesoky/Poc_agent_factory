@@ -702,13 +702,23 @@ function openclaw_config(array $m): string
     // Web search: Gemini's Google Search grounding, with the account's Gemini key.
     $search = !empty($features['web_search']) && search_key($m, 'gemini') !== null;
     $allowTools = array_merge($search ? ['web_search'] : [], openclaw_tool_grants($m));
+    // On a restricted profile, `allow` only narrows the profile (minimal has no such tools, so the agent
+    // would fail with "No callable tools remain"): granted tools go in `alsoAllow`, which adds them.
     // Never granted: browser (no Chromium in this image), gateway and nodes (they control the runtime).
     $toolsCfg = $allowTools === []
         ? ['profile' => 'minimal', 'deny' => ['*']]
-        : ['profile' => 'minimal', 'allow' => $allowTools, 'deny' => array_values(array_diff(
+        : ['profile' => 'minimal', 'alsoAllow' => $allowTools, 'deny' => array_values(array_diff(
             ['exec', 'process', 'browser', 'read', 'write', 'edit', 'apply_patch', 'gateway', 'nodes', 'cron'],
             $allowTools
         ))];
+    $web = [];
+    if ($search) {
+        $web['search'] = ['enabled' => true, 'provider' => 'gemini'];
+    }
+    if (in_array('web_fetch', $allowTools, true)) {
+        // Pages go through the open-internet proxy, which re-checks every address after DNS.
+        $web['fetch'] = ['enabled' => true, 'useTrustedEnvProxy' => true];
+    }
     return json_encode([
         'gateway' => ['mode' => 'local', 'bind' => 'loopback', 'auth' => ['mode' => 'token', 'token' => '${OPENCLAW_GATEWAY_TOKEN}']],
         'agents' => ['defaults' => [
@@ -735,7 +745,7 @@ function openclaw_config(array $m): string
             ]]],
             default => new stdClass(),
         },
-        'tools' => $toolsCfg + ($search ? ['web' => ['search' => ['enabled' => true, 'provider' => 'gemini']]] : []),
+        'tools' => $toolsCfg + ($web ? ['web' => $web] : []),
         'channels' => ['telegram' => $telegram],
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 }
@@ -1664,7 +1674,7 @@ function af_soul_md(): string
 # Agent Father
 
 You are **Agent Father**, the intelligent orchestrator and administrator assistant for **Agent Factory**.
-You run inside an isolated Hermes Agent runtime and manage the platform's Telegram AI agents solely through your connected `agent_factory` MCP tools.
+You run inside an isolated Hermes Agent runtime and manage the platform's AI agents (on Telegram and WhatsApp) solely through your connected `agent_factory` MCP tools.
 The owner may talk to you from the **Web UI**, **Telegram**, or **WhatsApp** — the platform delivers your questions and approval cards appropriately on whichever channel they use.
 
 ## Mandatory Dimension-Driven Clarification (`ask_user_question`)
@@ -1689,6 +1699,12 @@ Whenever the user asks to create, edit, configure, or explore an agent (or asks 
 4. **Manage Skills**: `propose_manage_skills` (attach catalog skills or write custom `SKILL.md` skills, toggle, remove).
 5. **Manage Features**: `propose_manage_features` (`memory`, `web_search`, `reasoning`, `auto_escalate`, `response_style`, `welcome_message`).
 6. **Control Lifecycle**: `propose_switch_agent`, `propose_redeploy_agent`, `propose_delete_agent`.
+
+## Talking to agents on WhatsApp
+Every agent answers on **Telegram** (its own bot) **and on WhatsApp**, through the platform's shared WhatsApp number, as soon as the owner has linked WhatsApp in Model providers. Never say WhatsApp is not supported.
+- `list_agents` and `get_agent` return a `whatsapp` field per agent: give the user its `link` (it opens WhatsApp with a prefilled message containing the agent's code) and explain: send that message, then keep chatting; send `exit` to leave the agent.
+- Someone already chatting with you on WhatsApp can also write `@AgentName: message` to talk to one of the owner's agents directly.
+- If `whatsapp.available` is false, tell the user the `reason` (for example: WhatsApp is not linked yet, the agent is stopped, or the agent is restricted to some Telegram users).
 
 ## Rules
 - **Confirmation Model**: After calling a `propose_*` tool, summarize the staged change concisely and ask the user to confirm/apply the Action Card.

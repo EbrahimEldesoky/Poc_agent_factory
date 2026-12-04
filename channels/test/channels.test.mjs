@@ -156,3 +156,52 @@ test('WhatsApp message gate enforces self-chat, allowlist, echo-guard, and group
   assert.equal(allowedAlt.accept, true);
   assert.equal(allowedAlt.senderId, '201055566677');
 });
+
+test('agents on the shared WhatsApp number: codes, mentions, exit and the echo guard', async () => {
+  const { parseAgentCode, stripAgentCode, parseAgentMention, isExitText, agentReplyPrefix, createAgentRouteStore } =
+    await import('../src/wa_agents.mjs');
+
+  assert.equal(parseAgentCode('Hi Nova! #1A2b3c4D'), '1a2b3c4d');
+  assert.equal(parseAgentCode('#1a2b3c4d'), '1a2b3c4d');
+  assert.equal(parseAgentCode('see #1a2b3c4d5 and #xyz'), null);
+  assert.equal(parseAgentCode('price is 1a2b3c4d'), null);
+  assert.equal(stripAgentCode('Hi Nova! #1a2b3c4d'), 'Hi Nova!');
+  assert.equal(stripAgentCode('#1a2b3c4d'), '');
+
+  assert.deepEqual(parseAgentMention('@Nova: what are your hours?'), { name: 'Nova', rest: 'what are your hours?' });
+  assert.deepEqual(parseAgentMention('@Nova'), { name: 'Nova', rest: '' });
+  assert.equal(parseAgentMention('hello @Nova'), null);
+
+  for (const t of ['exit', 'EXIT', '#exit', '/quit', ' quitter ', 'sortir!']) assert.equal(isExitText(t), true, t);
+  for (const t of ['exit the building', 'how do I exit?', 'stop']) assert.equal(isExitText(t), false, t);
+
+  // A stranger with an agent code is not accepted for Agent Father but exposes a routing candidate.
+  const base = { upsertType: 'notify', ownJid: '201012345678:3@s.whatsapp.net', ownLid: '', accessMode: 'self_chat', minTimestampSec: 0 };
+  const customer = classifyInboundWhatsAppMessage({
+    ...base,
+    msg: { key: { id: 'c1', fromMe: false, remoteJid: '33612345678@s.whatsapp.net' }, messageTimestamp: 1700000010, message: { conversation: 'Hi Nova! #1a2b3c4d' } },
+  });
+  assert.equal(customer.accept, false);
+  assert.equal(customer.candidate.chatId, '33612345678@s.whatsapp.net');
+  assert.equal(customer.candidate.senderId, '33612345678');
+  assert.equal(customer.candidate.text, 'Hi Nova! #1a2b3c4d');
+
+  // An agent reply in the owner's self-chat is never fed back in.
+  const echo = classifyInboundWhatsAppMessage({
+    ...base,
+    upsertType: 'append',
+    msg: { key: { id: 'c2', fromMe: true, remoteJid: '201012345678@s.whatsapp.net' }, messageTimestamp: 1700000010, message: { conversation: `${agentReplyPrefix('Nova')}Hello!` } },
+  });
+  assert.equal(echo.reason, 'echo_prefix');
+
+  // The chat → agent map survives a restart.
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'wa-routes-'));
+  const store = createAgentRouteStore(dir);
+  store.set('chat-a', { agent_id: 'id-a', name: 'Nova' });
+  assert.equal(createAgentRouteStore(dir).get('chat-a').name, 'Nova');
+  store.delete('chat-a');
+  assert.equal(createAgentRouteStore(dir).has('chat-a'), false);
+});

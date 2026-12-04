@@ -673,3 +673,138 @@ function af_channels_handle_proposal(string $proposalId, string $action, array $
     }
     api_fail(404, 'Unknown proposal action');
 }
+
+// ---------------------------------------------------------------- any agent on the shared WhatsApp number
+/*
+ * The platform's WhatsApp number (the one linked for Agent Father) also reaches the agents: a customer
+ * opens an agent's wa.me link, whose prefilled text carries the agent's code ("#" + 8 hex chars of its
+ * id), and the gateway keeps that chat on that agent until the customer sends "exit". Each customer gets
+ * their own session inside the agent, and the agent's real model answers (same path as the 3D office).
+ */
+const WA_AGENT_MESSAGES_PER_MINUTE = 20; // per agent
+const WA_SENDER_MESSAGES_PER_MINUTE = 8; // per customer and agent
+const WA_AGENT_MESSAGE_MAX = 2000;
+
+/** The code customers send to pick an agent: the first 8 hex characters of its id. */
+function wa_agent_code(string $agentId): string
+{
+    return substr(strtolower($agentId), 0, 8);
+}
+
+/** The platform's linked WhatsApp number (digits), or null when WhatsApp is not connected. */
+function platform_whatsapp_number(): ?string
+{
+    try {
+        $gw = broker('GET', '/agentfather/channels', null, [], 5);
+    } catch (StepError) {
+        return null;
+    }
+    $wa = is_array($gw['whatsapp'] ?? null) ? $gw['whatsapp'] : [];
+    $phone = is_string($wa['phone'] ?? null) ? preg_replace('/\D+/', '', $wa['phone']) : '';
+    return ($gw['gateway_reachable'] ?? false) && ($wa['connected'] ?? false) && $phone !== '' ? $phone : null;
+}
+
+/** How to reach an agent on the shared WhatsApp number (for Agent Father and the dashboard). */
+function wa_agent_access(array $a, ?string $number): array
+{
+    if ($number === null) {
+        return ['available' => false, 'reason' => 'WhatsApp is not linked yet: the platform owner links it in Model providers (Agent Father channels), then every agent answers on that number.'];
+    }
+    if ($why = wa_agent_unavailable($a)) {
+        return ['available' => false, 'reason' => $why];
+    }
+    $code = wa_agent_code($a['id']);
+    return [
+        'available' => true,
+        'number' => '+' . $number,
+        'code' => '#' . $code,
+        'link' => "https://wa.me/$number?text=" . rawurlencode("Hi {$a['name']}! #$code"),
+        'how' => "Open the link and send the prefilled message (it contains #$code), then keep chatting. Send \"exit\" to leave.",
+    ];
+}
+
+/** Why an agent cannot take WhatsApp messages right now, or null when it can. */
+function wa_agent_unavailable(array $a): ?string
+{
+    $allowed = $a['allowed_users'] ?? '[]';
+    if (is_string($allowed) ? (json_decode($allowed, true) ?: []) : (array)$allowed) {
+        return "{$a['name']} is private (only some Telegram users may talk to it), so it is not available on WhatsApp.";
+    }
+    if (!in_array($a['state'], ['active', 'unhealthy'], true)) {
+        return "{$a['name']} is not running right now. Try again later.";
+    }
+    return null;
+}
+
+/**
+ * Finds the agent a WhatsApp chat asks for: by code (anyone holding the agent's link), or by exact name
+ * among the owner's agents (only for senders allowed to use Agent Father, e.g. "@Nova").
+ */
+function wa_agents_resolve(array $req): array
+{
+    $code = strtolower(trim((string)($req['code'] ?? '')));
+    $name = trim((string)($req['name'] ?? ''));
+    if (preg_match('/^[0-9a-f]{8}$/', $code)) {
+        $rows = q("SELECT * FROM agents WHERE id::text LIKE ? AND state <> 'deleted'", $code . '%');
+    } elseif ($name !== '' && mb_strlen($name) <= 60 && ($req['owner'] ?? false) === true) {
+        $rows = q(
+            "SELECT * FROM agents WHERE tenant_id=? AND lower(name)=lower(?) AND state <> 'deleted'",
+            af_channel_owner_user()['tenant_id'],
+            $name
+        );
+    } else {
+        api_fail(422, 'Send an agent code or name.');
+    }
+    if (count($rows) !== 1) {
+        api_fail(404, 'No agent matches this link. Ask for a new one.');
+    }
+    $a = $rows[0];
+    if ($why = wa_agent_unavailable($a)) {
+        api_fail(409, $why);
+    }
+    return ['agent_id' => $a['id'], 'name' => $a['name']];
+}
+
+/** Sends one WhatsApp message to an agent and returns its real reply. */
+function wa_agents_message(array $req): array
+{
+    $agentId = (string)($req['agent_id'] ?? '');
+    $sender = preg_replace('/[^0-9A-Za-z@._-]+/', '', (string)($req['sender_id'] ?? ''));
+    $text = trim((string)($req['text'] ?? ''));
+    if (!is_uuid($agentId) || $sender === '') {
+        api_fail(422, 'Invalid request');
+    }
+    if ($text === '' || mb_strlen($text) > WA_AGENT_MESSAGE_MAX) {
+        api_fail(422, 'Write a message (up to ' . WA_AGENT_MESSAGE_MAX . ' characters).');
+    }
+    if (str_starts_with($text, '/')) {
+        api_fail(422, 'Messages starting with "/" are not sent to agents.');
+    }
+    $a = q1("SELECT * FROM agents WHERE id=? AND state <> 'deleted'", $agentId);
+    if (!$a) {
+        api_fail(404, 'This agent no longer exists.');
+    }
+    if ($why = wa_agent_unavailable($a)) {
+        api_fail(409, $why);
+    }
+    // A hash, never the phone number, so the events table does not keep customers' numbers.
+    $senderKey = substr(hash('sha256', $a['id'] . '|' . $sender), 0, 24);
+    $recent = q1(
+        "SELECT count(*) AS n, count(*) FILTER (WHERE result=?) AS mine FROM events
+          WHERE agent_id=? AND type='whatsapp_message' AND state='requested' AND timestamp > now() - interval '1 minute'",
+        $senderKey,
+        $a['id']
+    );
+    if ((int)($recent['n'] ?? 0) >= WA_AGENT_MESSAGES_PER_MINUTE || (int)($recent['mine'] ?? 0) >= WA_SENDER_MESSAGES_PER_MINUTE) {
+        api_fail(429, 'Too many messages in a minute. Wait a moment.');
+    }
+    event($a['tenant_id'], $a['id'], 'whatsapp_message', 'requested', $senderKey, null, null, 'whatsapp');
+    try {
+        $reply = broker('POST', "/agents/{$a['id']}/message", ['text' => $text, 'session' => 'wa-' . $senderKey], [], 170)['reply'] ?? '';
+    } catch (StepError $e) {
+        event($a['tenant_id'], $a['id'], 'whatsapp_message', 'failed', $e->getMessage(), null, null, 'whatsapp');
+        api_fail($e->getCode() === 409 ? 409 : 502, $e->getCode() === 409 ? "{$a['name']} is not running right now." : "{$a['name']} could not answer right now. Try again.");
+    }
+    event($a['tenant_id'], $a['id'], 'whatsapp_message', 'completed', null, null, null, 'whatsapp');
+    return ['agent_id' => $a['id'], 'name' => $a['name'], 'reply' => redact((string)$reply)];
+}
