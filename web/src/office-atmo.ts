@@ -85,6 +85,10 @@ function skyline(): Tower[] {
 }
 const TOWERS = skyline();
 
+const CLOUD_CANVAS = document.createElement('canvas');
+CLOUD_CANVAS.width = 512;
+CLOUD_CANVAS.height = 128;
+
 function drawCity(g: CanvasRenderingContext2D, L: Look): void {
   const W = CITY_W;
   const H = CITY_H;
@@ -113,15 +117,20 @@ function drawCity(g: CanvasRenderingContext2D, L: Look): void {
     }
   }
   if (day > 0.3) {
-    g.save();
-    g.filter = 'blur(18px)';
+    const cg = CLOUD_CANVAS.getContext('2d') as CanvasRenderingContext2D;
+    cg.clearRect(0, 0, 512, 128);
+    cg.save();
+    cg.filter = 'blur(5px)';
+    const sx = 512 / W;
+    const sy = 128 / (street * 0.5);
     for (let i = 0; i < 9; i++) {
-      g.fillStyle = `rgba(255,255,255,${0.25 * day})`;
-      g.beginPath();
-      g.ellipse(r() * W, 60 + r() * street * 0.35, 120 + r() * 200, 22 + r() * 30, 0, 0, Math.PI * 2);
-      g.fill();
+      cg.fillStyle = `rgba(255,255,255,${0.25 * day})`;
+      cg.beginPath();
+      cg.ellipse(r() * W * sx, (60 + r() * street * 0.35) * sy, (120 + r() * 200) * sx, (22 + r() * 30) * sy, 0, 0, Math.PI * 2);
+      cg.fill();
     }
-    g.restore();
+    cg.restore();
+    g.drawImage(CLOUD_CANVAS, 0, 0, W, street * 0.5);
   }
   // Towers: a hazy far layer, then brick and glass buildings with water tanks (New York style).
   for (const t of TOWERS) {
@@ -269,14 +278,21 @@ class Particles {
   readonly size: Float32Array;
   readonly alpha: Float32Array;
   readonly mat: THREE.ShaderMaterial;
+  private readonly posAttr: THREE.BufferAttribute;
+  private readonly sizeAttr: THREE.BufferAttribute;
+  private readonly alphaAttr: THREE.BufferAttribute;
   constructor(n: number, color: number, additive: boolean) {
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(n * 3);
     this.size = new Float32Array(n);
     this.alpha = new Float32Array(n);
-    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(this.alpha, 1));
+    this.posAttr = new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.sizeAttr = new THREE.BufferAttribute(this.size, 1);
+    this.alphaAttr = new THREE.BufferAttribute(this.alpha, 1).setUsage(THREE.DynamicDrawUsage);
+    if (!additive) this.sizeAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', this.posAttr);
+    geo.setAttribute('aSize', this.sizeAttr);
+    geo.setAttribute('aAlpha', this.alphaAttr);
     this.mat = new THREE.ShaderMaterial({
       vertexShader: PARTICLE_VERT, fragmentShader: PARTICLE_FRAG, transparent: true, depthWrite: false,
       // Premultiplied colour: additive glows (dust in the light), or normal blending (steam).
@@ -287,18 +303,26 @@ class Particles {
     this.points = new THREE.Points(geo, this.mat);
     this.points.frustumCulled = false;
   }
-  commit(): void {
-    const g = this.points.geometry;
-    for (const a of ['position', 'aSize', 'aAlpha']) (g.getAttribute(a) as THREE.BufferAttribute).needsUpdate = true;
+  commit(updateSize = true): void {
+    this.posAttr.needsUpdate = true;
+    this.alphaAttr.needsUpdate = true;
+    if (updateSize) this.sizeAttr.needsUpdate = true;
+  }
+  dispose(): void {
+    this.points.geometry.dispose();
+    this.mat.dispose();
   }
 }
 
 // ---------------------------------------------------------------- sun shafts
 const SHAFT_VERT = /* glsl */`
+  attribute float aT;
   varying vec2 vUv;
   varying float vY;
+  varying float vT;
   void main() {
     vUv = uv;
+    vT = aT;
     vec4 w = modelMatrix * vec4(position, 1.0);
     vY = w.y;
     gl_Position = projectionMatrix * viewMatrix * w;
@@ -307,14 +331,14 @@ const SHAFT_FRAG = /* glsl */`
   uniform sampler2D map;
   uniform vec3 uColor;
   uniform float uI;
-  uniform float uT;
   varying vec2 vUv;
   varying float vY;
+  varying float vT;
   void main() {
     if (vY < 0.0) discard;
     float m = texture2D(map, vUv).r;
     float edge = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x) * smoothstep(0.0, 0.1, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
-    float a = m * edge * uI * (1.0 - uT * 0.85) * smoothstep(0.0, 0.35, vY);
+    float a = m * edge * uI * (1.0 - vT * 0.85) * smoothstep(0.0, 0.35, vY);
     gl_FragColor = vec4(uColor * a, 1.0);
   }`;
 
@@ -347,7 +371,8 @@ export class Atmosphere {
   private readonly bgTex: THREE.CanvasTexture;
   private readonly windowMat: THREE.ShaderMaterial[] = [];
   private group = new THREE.Group();
-  private shafts: {mat: THREE.ShaderMaterial; t: number}[] = [];
+  private shaftMat: THREE.ShaderMaterial | null = null;
+  private shaftMesh: THREE.Mesh | null = null;
   private patches: THREE.MeshBasicMaterial[] = [];
   private dust: Particles | null = null;
   private dustBox: {x0: number; x1: number; y0: number; y1: number; z0: number; z1: number}[] = [];
@@ -355,14 +380,16 @@ export class Atmosphere {
   private steam: Particles | null = null;
   private steamAt = new THREE.Vector3();
   private steamLife: Float32Array = new Float32Array(0);
-  private glows: THREE.Sprite[] = [];
-  private cones: THREE.ShaderMaterial[] = [];
+  private glowMat: THREE.SpriteMaterial | null = null;
+  private coneMat: THREE.ShaderMaterial | null = null;
+  private coneMesh: THREE.InstancedMesh | null = null;
   private lampLights: {light: THREE.PointLight; base: number}[] = [];
   private neon: {light: THREE.PointLight; base: number} | null = null;
   private clock: {hour?: THREE.Object3D; minute?: THREE.Object3D; second?: THREE.Object3D; base: number[]} | null = null;
   private look: Look = lookAt(13);
   private hour = -1;
   private drawnHour = -99;
+  private disposables: {dispose(): void}[] = [];
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer, lights: AtmoLights) {
     this.scene = scene;
@@ -372,7 +399,7 @@ export class Atmosphere {
     this.cityCanvas.height = CITY_H;
     this.cityTex = new THREE.CanvasTexture(this.cityCanvas);
     this.cityTex.colorSpace = THREE.SRGBColorSpace;
-    this.cityTex.anisotropy = 8;
+    this.cityTex.anisotropy = 4;
     this.bgCanvas.width = 4;
     this.bgCanvas.height = 512;
     this.bgTex = new THREE.CanvasTexture(this.bgCanvas);
@@ -380,18 +407,32 @@ export class Atmosphere {
     scene.background = this.bgTex;
   }
 
-  /** Builds everything that depends on the room's size (called again when the office grows). */
-  build(room: THREE.Group, L: Layout): void {
+  private clearBuild(): void {
     this.scene.remove(this.group);
-    this.group = new THREE.Group();
-    this.scene.add(this.group);
+    for (const d of this.disposables) d.dispose();
+    this.disposables.length = 0;
+    this.dust?.dispose();
+    this.steam?.dispose();
+    this.coneMesh?.dispose();
+    this.dust = null;
+    this.steam = null;
+    this.shaftMat = null;
+    this.shaftMesh = null;
+    this.glowMat = null;
+    this.coneMat = null;
+    this.coneMesh = null;
     this.windowMat.length = 0;
-    this.shafts = [];
     this.patches = [];
-    this.glows = [];
-    this.cones = [];
     this.lampLights = [];
     this.dustBox = [];
+  }
+
+  /** Builds everything that depends on the room's size (called again when the office grows). */
+  build(room: THREE.Group, L: Layout): void {
+    this.clearBuild();
+    this.group = new THREE.Group();
+    this.scene.add(this.group);
+    const own = <T extends {dispose(): void}>(x: T): T => { this.disposables.push(x); return x; };
     const W = L.width;
     const D = L.depth;
     const H = L.height;
@@ -399,18 +440,19 @@ export class Atmosphere {
     const bz = -D / 2;
 
     // The building around the room: a concrete slab, and thick walls cut like an architect's model.
-    const concrete = new THREE.MeshStandardMaterial({color: 0x3a3b3f, roughness: 0.92});
-    const cap = new THREE.MeshStandardMaterial({color: 0x2a2523, roughness: 0.9});
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(W + 0.6, 0.5, D + 0.6), concrete);
+    const concrete = own(new THREE.MeshStandardMaterial({color: 0x3a3b3f, roughness: 0.92}));
+    const cap = own(new THREE.MeshStandardMaterial({color: 0x2a2523, roughness: 0.9}));
+    const slab = new THREE.Mesh(own(new THREE.BoxGeometry(W + 0.6, 0.5, D + 0.6)), concrete);
     slab.position.set(-0.15, -0.252, -0.15);
     slab.receiveShadow = true;
     this.group.add(slab);
-    const edge = new THREE.Mesh(new THREE.BoxGeometry(W + 0.62, 0.03, D + 0.62), new THREE.MeshStandardMaterial({color: 0x15161a, roughness: 0.6}));
+    const edgeMat = own(new THREE.MeshStandardMaterial({color: 0x15161a, roughness: 0.6}));
+    const edge = new THREE.Mesh(own(new THREE.BoxGeometry(W + 0.62, 0.03, D + 0.62)), edgeMat);
     edge.position.set(-0.15, -0.017, -0.15);
     this.group.add(edge);
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(W + 0.3, H, 0.28), cap);
+    const backWall = new THREE.Mesh(own(new THREE.BoxGeometry(W + 0.3, H, 0.28)), cap);
     backWall.position.set(-0.15, H / 2, bz - 0.142);
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, H, D), cap);
+    const leftWall = new THREE.Mesh(own(new THREE.BoxGeometry(0.28, H, D)), cap);
     leftWall.position.set(bx - 0.142, H / 2, 0);
     for (const w of [backWall, leftWall]) {
       w.castShadow = false;
@@ -422,59 +464,76 @@ export class Atmosphere {
     room.traverse((o) => {
       if (!o.userData.windowGlass) return;
       const mesh = o as THREE.Mesh;
-      const mat = new THREE.ShaderMaterial({
+      const mat = own(new THREE.ShaderMaterial({
         vertexShader: WINDOW_VERT, fragmentShader: WINDOW_FRAG,
         uniforms: {map: {value: this.cityTex}, uOffset: {value: 0.18 + ((n * 0.31) % 0.64)}, uBright: {value: 1.2},
           uTint: {value: new THREE.Color(0xdfe6ee)}},
-      });
+      }));
       mesh.material = mat;
       mesh.castShadow = false;
       this.windowMat.push(mat);
       n++;
     });
 
-    // Sun shafts through the windows of the left wall (the sun is on that side of the building),
-    // a bright patch of panes on the floor, and dust drifting in the light.
-    const mask = paneMask();
+    // Sun shafts through the windows of the left wall (merged into a single draw call),
+    // bright floor patches, and dust drifting in the light.
+    const mask = own(paneMask());
     const sunDir = new THREE.Vector3(1, -0.78, 0.32);
+    const shaftPos: number[] = [];
+    const shaftUv: number[] = [];
+    const shaftT: number[] = [];
+    const shaftIdx: number[] = [];
+    let shaftVert = 0;
+
     for (const w of (room.userData.windows as {x: number; z: number; ry: number; w: number; y0: number; h: number}[]) ?? []) {
       if (Math.abs(w.ry - Math.PI / 2) > 0.01) continue;
       const corners = (y: number, z: number, t: number) => new THREE.Vector3(w.x + 0.06, y, z).addScaledVector(sunDir, t);
-      // Floor patch: the window projected along the sun's direction.
       const proj = (y: number, z: number) => corners(y, z, y / -sunDir.y).setY(0.012);
       const z0 = w.z - w.w / 2;
       const z1 = w.z + w.w / 2;
       const y0 = w.y0;
       const y1 = w.y0 + w.h;
-      const pg = new THREE.BufferGeometry().setFromPoints([proj(y0, z1), proj(y0, z0), proj(y1, z1), proj(y1, z0)]);
+      const pg = own(new THREE.BufferGeometry().setFromPoints([proj(y0, z1), proj(y0, z0), proj(y1, z1), proj(y1, z0)]));
       pg.setIndex([0, 2, 1, 1, 2, 3]);
       pg.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
-      const pm = new THREE.MeshBasicMaterial({map: mask, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, color: 0xffffff, opacity: 0.3});
+      const pm = own(new THREE.MeshBasicMaterial({map: mask, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2, color: 0xffffff, opacity: 0.3}));
       const patch = new THREE.Mesh(pg, pm);
       patch.renderOrder = 1;
       this.group.add(patch);
       this.patches.push(pm);
-      // Volumetric look: thin glowing slices of the light beam between the window and the floor.
+      // Volumetric look: thin glowing slices merged into one BufferGeometry.
       const slices = 12;
       const reach = y1 / -sunDir.y;
       for (let i = 1; i <= slices; i++) {
         const t = (i / (slices + 1)) * reach;
-        const g = new THREE.BufferGeometry().setFromPoints([corners(y0, z1, t), corners(y0, z0, t), corners(y1, z1, t), corners(y1, z0, t)]);
-        g.setIndex([0, 2, 1, 1, 2, 3]);
-        g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
-        const mat = new THREE.ShaderMaterial({
-          vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false,
-          blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-          uniforms: {map: {value: mask}, uColor: {value: new THREE.Color()}, uI: {value: 0}, uT: {value: i / (slices + 1)}},
-        });
-        const m = new THREE.Mesh(g, mat);
-        m.renderOrder = 3;
-        this.group.add(m);
-        this.shafts.push({mat, t: i / (slices + 1)});
+        const tNorm = i / (slices + 1);
+        for (const pt of [corners(y0, z1, t), corners(y0, z0, t), corners(y1, z1, t), corners(y1, z0, t)]) {
+          shaftPos.push(pt.x, pt.y, pt.z);
+          shaftT.push(tNorm);
+        }
+        shaftUv.push(0, 0, 1, 0, 0, 1, 1, 1);
+        shaftIdx.push(shaftVert, shaftVert + 2, shaftVert + 1, shaftVert + 1, shaftVert + 2, shaftVert + 3);
+        shaftVert += 4;
       }
       this.dustBox.push({x0: w.x + 0.2, x1: w.x + reach * 0.9, y0: 0.2, y1: y1, z0: z0 - 0.2, z1: z1 + reach * 0.32});
     }
+    if (shaftPos.length) {
+      const sg = own(new THREE.BufferGeometry());
+      sg.setAttribute('position', new THREE.Float32BufferAttribute(shaftPos, 3));
+      sg.setAttribute('uv', new THREE.Float32BufferAttribute(shaftUv, 2));
+      sg.setAttribute('aT', new THREE.Float32BufferAttribute(shaftT, 1));
+      sg.setIndex(shaftIdx);
+      this.shaftMat = own(new THREE.ShaderMaterial({
+        vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+        uniforms: {map: {value: mask}, uColor: {value: new THREE.Color()}, uI: {value: 0}},
+      }));
+      this.shaftMesh = new THREE.Mesh(sg, this.shaftMat);
+      this.shaftMesh.renderOrder = 3;
+      this.group.add(this.shaftMesh);
+    }
+
     const perBox = 90;
     this.dust = new Particles(perBox * Math.max(1, this.dustBox.length), 0xfff4dc, true);
     this.dustVel = new Float32Array(this.dust.alpha.length * 3);
@@ -487,7 +546,7 @@ export class Atmosphere {
         this.dustVel.set([(r() - 0.5) * 0.05, (r() - 0.5) * 0.03, (r() - 0.5) * 0.05], j * 3);
       }
     });
-    this.dust.commit();
+    this.dust.commit(true);
     this.group.add(this.dust.points);
 
     // Steam from the espresso machine.
@@ -496,16 +555,22 @@ export class Atmosphere {
     this.steamAt.set(L.coffee.x - 0.15, 1.07, bz + 0.62); // the cup under the left group head
     this.group.add(this.steam.points);
 
-    // Evening: glowing bulbs and soft light cones under the industrial lamps.
-    const glowTex = radialTexture([[0, 'rgba(255,240,210,1)'], [0.25, 'rgba(255,200,130,0.45)'], [1, 'rgba(255,170,90,0)']]);
+    // Evening: glowing bulbs and soft light cones under the industrial lamps (shared material & instanced cones).
+    const glowTex = own(radialTexture([[0, 'rgba(255,240,210,1)'], [0.25, 'rgba(255,200,130,0.45)'], [1, 'rgba(255,170,90,0)']]));
+    this.glowMat = own(new THREE.SpriteMaterial({map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true}));
     const coneVert = /* glsl */`
       varying float vT;
       varying vec3 vN;
       varying vec3 vV;
       void main() {
         vT = uv.y;
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        vN = normalize(mat3(modelMatrix) * normal);
+        #ifdef USE_INSTANCING
+          vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+        #else
+          vec4 w = modelMatrix * vec4(position, 1.0);
+          vN = normalize(mat3(modelMatrix) * normal);
+        #endif
         vV = normalize(cameraPosition - w.xyz);
         gl_Position = projectionMatrix * viewMatrix * w;
       }`;
@@ -519,20 +584,27 @@ export class Atmosphere {
         float a = uI * soft * pow(clamp(vT, 0.0, 1.0), 1.6) * 0.16;
         gl_FragColor = vec4(vec3(1.0, 0.82, 0.6) * a, 1.0);
       }`;
-    for (const [x, z] of L.lamps) {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true}));
-      s.position.set(x, H - 1.33, z);
-      s.scale.setScalar(0.9);
-      this.group.add(s);
-      this.glows.push(s);
-      const coneH = H - 1.45 - 0.55;
-      const mat = new THREE.ShaderMaterial({vertexShader: coneVert, fragmentShader: coneFrag, transparent: true, depthWrite: false,
-        blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: {uI: {value: 0}}});
-      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 1.0, coneH, 32, 1, true), mat);
-      cone.position.set(x, H - 1.36 - coneH / 2, z);
-      cone.renderOrder = 3;
-      this.group.add(cone);
-      this.cones.push(mat);
+    const coneH = H - 1.45 - 0.55;
+    if (L.lamps.length) {
+      const coneGeo = own(new THREE.CylinderGeometry(0.22, 1.0, coneH, 24, 1, true));
+      this.coneMat = own(new THREE.ShaderMaterial({
+        vertexShader: coneVert, fragmentShader: coneFrag, transparent: true, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: {uI: {value: 0}},
+      }));
+      this.coneMesh = new THREE.InstancedMesh(coneGeo, this.coneMat, L.lamps.length);
+      this.coneMesh.renderOrder = 3;
+      const m4 = new THREE.Matrix4();
+      L.lamps.forEach(([x, z], i) => {
+        const s = new THREE.Sprite(this.glowMat!);
+        s.position.set(x, H - 1.33, z);
+        s.scale.setScalar(0.9);
+        this.group.add(s);
+        m4.makeTranslation(x, H - 1.36 - coneH / 2, z);
+        this.coneMesh!.setMatrixAt(i, m4);
+      });
+      this.coneMesh.instanceMatrix.needsUpdate = true;
+      this.coneMesh.computeBoundingSphere();
+      this.group.add(this.coneMesh);
     }
     room.traverse((o) => {
       const l = o as THREE.PointLight;
@@ -598,22 +670,27 @@ export class Atmosphere {
     this.renderer.toneMappingExposure = L.exposure;
     for (const {light, base} of this.lampLights) light.intensity = base * (0.8 + L.lamps * 1.4);
     if (this.neon) this.neon.light.intensity = this.neon.base * (0.6 + L.lamps * 1.6);
-    for (const s of this.glows) (s.material as THREE.SpriteMaterial).opacity = 0.15 + L.lamps * 0.85;
-    for (const c of this.cones) c.uniforms.uI.value = L.lamps;
+    if (this.glowMat) this.glowMat.opacity = 0.15 + L.lamps * 0.85;
+    if (this.coneMat) this.coneMat.uniforms.uI.value = L.lamps;
+    if (this.coneMesh) this.coneMesh.visible = L.lamps > 0.01;
     for (const m of this.windowMat) {
       m.uniforms.uBright.value = 0.9 + (1 - L.city) * 0.55;
       (m.uniforms.uTint.value as THREE.Color).copy(L.haze).lerp(new THREE.Color(0xe9edf2), 0.6);
     }
-    for (const s of this.shafts) {
-      s.mat.uniforms.uI.value = L.shafts * 0.05;
-      (s.mat.uniforms.uColor.value as THREE.Color).copy(L.shaftColor);
+    if (this.shaftMat) {
+      this.shaftMat.uniforms.uI.value = L.shafts * 0.05;
+      (this.shaftMat.uniforms.uColor.value as THREE.Color).copy(L.shaftColor);
     }
+    if (this.shaftMesh) this.shaftMesh.visible = L.shafts > 0.01;
     for (const p of this.patches) {
       p.opacity = L.shafts * 0.32;
       p.color.copy(L.shaftColor);
       p.visible = L.shafts > 0.01;
     }
-    if (this.dust) this.dust.mat.uniforms.uOpacity.value = L.shafts * 0.55;
+    if (this.dust) {
+      this.dust.mat.uniforms.uOpacity.value = L.shafts * 0.55;
+      this.dust.points.visible = L.shafts > 0.01;
+    }
     // Redraw the city and the backdrop only when the hour has really moved (cheap otherwise).
     if (force || Math.abs(hour - this.drawnHour) > 0.25) {
       this.drawnHour = hour;
@@ -650,7 +727,7 @@ export class Atmosphere {
         if (p[k + 2] > b.z1) p[k + 2] = b.z0;
         this.dust.alpha[j] = 0.35 + 0.65 * Math.max(0, Math.sin(t * (0.6 + (j % 7) * 0.13) + j));
       }
-      this.dust.commit();
+      this.dust.commit(false);
     }
     // Steam: puffs rise, widen and fade, then start again at the spout.
     if (this.steam) {
