@@ -593,7 +593,7 @@ function af_mcp_tools(): array
         ],
         [
             'name' => 'ask_user_question',
-            'description' => 'Display 1 to 3 interactive clarification questions with clickable options (with a Recommended choice first) in the UI dock directly above the input box. Use this whenever a user request has open dimensions (purpose, audience, tone, language, runtime, model, access, skills, or features) so the user can pick an option or type a custom answer step-by-step.',
+            'description' => 'Display 1 to 3 well-reformulated interactive clarification questions with clickable options (with the single best Recommended choice first) in the UI dock directly above the input box. Reformulate vague user requests into sharp, domain-specific decision questions with trade-off descriptions across key dimensions (purpose, workflow, audience, tone/dialect, runtime, model, access, skills, or features).',
             'inputSchema' => [
                 'type' => 'object',
                 'properties' => [
@@ -831,7 +831,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             return [
                 'status' => 'question_displayed_to_user',
                 'question_count' => count($payload['questions']),
-                'note' => 'The interactive question card with clickable options (and Recommended badge) is now shown above the input box. Reply with only 1 brief sentence and wait for the user choice.',
+                'note' => 'The interactive question card with clickable options (and Recommended badge) is now shown above the input box. Reply with 1-2 short sentences: first restate/reformulate what you understood the owner wants for their company, then invite them to pick from the choices below (never repeat the options in text).',
             ];
 
         case 'propose_create_agent':

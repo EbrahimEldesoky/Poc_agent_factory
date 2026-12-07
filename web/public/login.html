@@ -4,24 +4,41 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · Agent Factory</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Libre+Baskerville:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="login-body">
   <form class="login-card" id="login">
-    <div class="brand dark"><span class="logo">AF</span> Agent Factory</div>
-    <h1>Sign in</h1>
+    <div class="brand login-brand">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2.5L14.6 8.2L20.8 9.2L16.2 13.6L17.3 19.8L12 16.8L6.7 19.8L7.8 13.6L3.2 9.2L9.4 8.2L12 2.5Z"/>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+        </svg>
+      </span>
+      <span class="brand-text">Agent Factory</span>
+    </div>
+    <h1 class="login-heading">Sign in</h1>
     <label>Email<input name="email" type="email" autocomplete="username" required autofocus></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="error" id="err" hidden></p>
-    <button class="btn primary" type="submit">Sign in</button>
+    <button class="btn primary login-submit" type="submit">Sign in</button>
     <p class="login-switch" id="to-signup" hidden>New here? <a href="/signup">Create an account</a></p>
   </form>
 
   <form class="login-card signup-card" id="signup" hidden>
-    <div class="brand dark"><span class="logo">AF</span> Agent Factory</div>
-    <h1>Create your account</h1>
-    <p class="muted small">Your agents will know your company: who they work for, its field and what it does. Your account is private: you use your own AI model keys, and nobody else sees your agents.</p>
+    <div class="brand login-brand">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2.5L14.6 8.2L20.8 9.2L16.2 13.6L17.3 19.8L12 16.8L6.7 19.8L7.8 13.6L3.2 9.2L9.4 8.2L12 2.5Z"/>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+        </svg>
+      </span>
+      <span class="brand-text">Agent Factory</span>
+    </div>
+    <h1 class="login-heading">Create your account</h1>
+    <p class="muted small">Your agents will know your company: who they work for, its field and what it does. Your account is private: you bring your own AI model keys, and nobody else sees your agents.</p>
     <fieldset>
       <legend>Your company</legend>
       <label>Company name<input name="company_name" maxlength="80" required placeholder="e.g. Trip Composer"></label>
@@ -35,7 +52,7 @@
       <label>Password <small class="muted">(10 characters or more)</small><input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
     </fieldset>
     <p class="error" id="signup-err" hidden></p>
-    <button class="btn primary" type="submit" id="signup-btn">Create account</button>
+    <button class="btn primary login-submit" type="submit" id="signup-btn">Create account</button>
     <p class="login-switch">Already have an account? <a href="/login">Sign in</a></p>
   </form>
   <datalist id="signup-domains">

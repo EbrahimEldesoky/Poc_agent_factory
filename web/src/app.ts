@@ -349,14 +349,54 @@ let afQPicked = new Map<number, Set<string>>();
 const afApplyingProposal = new Set<string>();
 let catalogCache: CatalogResponse | null = null;
 let currentView: ViewName = 'agentfather';
+let agentsSearchQuery = '';
+let slashSelectedIdx = 0;
+let afThinkingText = 'Thinking through your request & company context…';
+
+const SIDEBAR_COLLAPSED_KEY = 'af_sidebar_collapsed';
 
 /** The account's company profile (every agent of the account is told about it). */
 let company: Company | null = null;
 
-/** Tabs: Agents, Company, Model providers, and Agent Father. */
+function closeTopAndComposerPopovers(): void {
+  $('#af-slash-menu').hidden = true;
+  $('#af-plus-popover').hidden = true;
+  $('#af-connect-popover').hidden = true;
+}
+
+function setMobileSidebarOpen(open: boolean): void {
+  $('#shell').classList.toggle('mobile-open', open);
+  $('#sidebar-scrim').hidden = !open;
+}
+
+function setSidebarCollapsed(collapsed: boolean): void {
+  $('#shell').classList.toggle('is-collapsed', collapsed);
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
+function renderTopStatusPill(): void {
+  const compBtn = $('#top-company-btn');
+  const agentsBtn = $('#top-agents-btn');
+  compBtn.textContent = company?.name?.trim() || 'Set company';
+  const activeCount = agents.filter((a) => a.state === 'active').length;
+  agentsBtn.textContent = agents.length
+    ? `${activeCount} active`
+    : '0 agents';
+  const navCount = $('#nav-agents-count');
+  navCount.textContent = String(agents.length);
+  navCount.hidden = agents.length === 0;
+}
+
+/** Tabs: Agents, Company, Skills, Model providers, and Agent Father. */
 function showView(view: ViewName): void {
   currentView = view;
   closeShareMenu();
+  closeTopAndComposerPopovers();
+  setMobileSidebarOpen(false);
   $('#view-agents').hidden = view !== 'agents';
   $('#view-company').hidden = view !== 'company';
   $('#nav-company').classList.toggle('active', view === 'company');
@@ -364,6 +404,7 @@ function showView(view: ViewName): void {
   $('#nav-skills').classList.toggle('active', view === 'skills');
   $('#view-providers').hidden = view !== 'providers';
   $('#view-agentfather').hidden = view !== 'agentfather';
+  $('#af-head-controls').hidden = view !== 'agentfather';
   $('#nav-agents').classList.toggle('active', view === 'agents');
   $('#nav-providers').classList.toggle('active', view === 'providers');
   $('#nav-agentfather').classList.toggle('active', view === 'agentfather');
@@ -374,8 +415,11 @@ function showView(view: ViewName): void {
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
+let backendNotice: string | null = null;
+
 async function loadProviders(): Promise<ProviderStatus[]> {
-  providers = await api<ProviderStatus[]>('/providers');
+  const res = await api<ProviderStatus[]>('/providers');
+  providers = Array.isArray(res) ? res : [];
   return providers;
 }
 
@@ -449,7 +493,7 @@ function renderAfProvider(): void {
   box.innerHTML = `<div class="prov-card af-prov-card ${st?.configured ? 'on' : ''}">
     <div class="prov-head">
       <span class="prov-icon">${meta.icon}</span>
-      <div class="prov-title"><b>Agent Father</b><span class="muted">Hermes v0.23.0 runtime</span></div>
+      <div class="prov-title"><b>Agent Father</b><span class="muted">Hermes v0.23.6 runtime</span></div>
       ${badge}
     </div>
     <div class="prov-models">${currentInfo}</div>
@@ -702,8 +746,15 @@ async function openProviders(notice: string | null = null): Promise<void> {
   try {
     await Promise.all([loadProviders(), loadAfProvider(), loadAfChannels().catch(() => null)]);
   } catch (e) {
-    $('#prov-grid').innerHTML = `<p class="error">${esc((e as Error).message)}</p>`;
-    return;
+    if (!providers.length) {
+      providers = (['anthropic', 'gemini', 'groq', 'tavily'] as ProviderId[]).map((id) => ({
+        id,
+        configured: false,
+        source: null,
+        kind: null,
+      }));
+    }
+    provState.notice = (e as Error).message;
   }
   renderProviders();
 }
@@ -969,11 +1020,116 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 const esc = (s: unknown): string =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c] as string);
 
+function formatInlineMarkdown(escaped: string): string {
+  const saved: string[] = [];
+  const stash = (html: string): string => {
+    const idx = saved.length;
+    saved.push(html);
+    return `\u0000INL${idx}\u0000`;
+  };
+  let text = escaped;
+  text = text.replace(/`([^`\n]+)`/g, (_, code: string) => stash(`<code>${code}</code>`));
+  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label: string, url: string) =>
+    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`),
+  );
+  text = text.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, (_, prefix: string, url: string) => {
+    const clean = url.replace(/[.,;:!?]+$/, '');
+    const trail = url.slice(clean.length);
+    return `${prefix}${stash(`<a href="${clean}" target="_blank" rel="noopener noreferrer">${clean}</a>`)}${trail}`;
+  });
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  text = text.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+  for (let i = 0; i < saved.length; i++) {
+    text = text.replace(`\u0000INL${i}\u0000`, saved[i]);
+  }
+  return text;
+}
+
 function formatChatText(raw: string): string {
-  let out = esc(raw);
-  out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
-  return out;
+  const blocks: string[] = [];
+  const stashBlock = (html: string): string => {
+    const idx = blocks.length;
+    blocks.push(html);
+    return `\n\u0000BLK${idx}\u0000\n`;
+  };
+  const normalized = String(raw ?? '').replace(/\r\n/g, '\n');
+  const withCode = normalized.replace(/```(?:[a-zA-Z0-9_+-]+)?\n([\s\S]*?)```/g, (_, code: string) =>
+    stashBlock(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`),
+  );
+  const lines = withCode.split('\n');
+  const out: string[] = [];
+  let para: string[] = [];
+  let listMode: 'ul' | 'ol' | null = null;
+  let listItems: string[] = [];
+
+  const flushPara = (): void => {
+    if (!para.length) return;
+    out.push(`<p dir="auto">${para.map((l) => formatInlineMarkdown(esc(l))).join('<br>')}</p>`);
+    para = [];
+  };
+  const flushList = (): void => {
+    if (!listMode || !listItems.length) {
+      listMode = null;
+      listItems = [];
+      return;
+    }
+    const itemsHtml = listItems.map((it) => `<li dir="auto">${formatInlineMarkdown(esc(it))}</li>`).join('');
+    out.push(`<${listMode}>${itemsHtml}</${listMode}>`);
+    listMode = null;
+    listItems = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const blkMatch = /^\u0000BLK(\d+)\u0000$/.exec(trimmed);
+    if (blkMatch) {
+      flushPara();
+      flushList();
+      out.push(blocks[Number(blkMatch[1])] ?? '');
+      continue;
+    }
+    if (trimmed === '') {
+      flushPara();
+      flushList();
+      continue;
+    }
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      flushPara();
+      flushList();
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl} dir="auto">${formatInlineMarkdown(esc(hMatch[2]))}</h${lvl}>`);
+      continue;
+    }
+    const bqMatch = /^>\s?(.*)$/.exec(trimmed);
+    if (bqMatch) {
+      flushPara();
+      flushList();
+      out.push(`<blockquote dir="auto">${formatInlineMarkdown(esc(bqMatch[1]))}</blockquote>`);
+      continue;
+    }
+    const ulMatch = /^(?:[-*•])\s+(.+)$/.exec(trimmed);
+    if (ulMatch) {
+      flushPara();
+      if (listMode && listMode !== 'ul') flushList();
+      listMode = 'ul';
+      listItems.push(ulMatch[1]);
+      continue;
+    }
+    const olMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+    if (olMatch) {
+      flushPara();
+      if (listMode && listMode !== 'ol') flushList();
+      listMode = 'ol';
+      listItems.push(olMatch[1]);
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  return out.join('') || `<p dir="auto">${esc(raw)}</p>`;
 }
 
 let csrfToken = '';
@@ -993,9 +1149,25 @@ async function api<T>(path: string, opts: {method?: string; body?: unknown} = {}
     location.href = '/login';
     throw new Error('Not signed in');
   }
-  const data = (await r.json().catch(() => ({}))) as T & {detail?: string};
-  if (!r.ok) throw new Error(data.detail ?? `Request failed (${r.status})`);
-  return data;
+  const raw = await r.text();
+  let parsed: unknown = null;
+  if (raw.trim() !== '') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!r.ok) {
+    const detail = parsed && typeof parsed === 'object' && 'detail' in parsed
+      ? String((parsed as {detail?: unknown}).detail ?? '')
+      : '';
+    throw new Error(detail || `Request failed (${r.status})`);
+  }
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('Backend API returned an empty or invalid response. Check .env configuration and api container logs.');
+  }
+  return parsed as T;
 }
 
 const STATE_LABEL: Record<AgentState, string> = {
@@ -1305,11 +1477,39 @@ function featureTags(f?: AgentFeatures): string[] {
 }
 
 function renderAgents(): void {
-  $('#empty').hidden = agents.length > 0;
-  $('#table thead').hidden = agents.length === 0;
+  renderTopStatusPill();
+  const q = agentsSearchQuery.trim().toLowerCase();
+  const filtered = q
+    ? agents.filter((a) =>
+        [a.name, a.job, a.runtime, a.model, a.channel_account, a.state]
+          .some((v) => String(v ?? '').toLowerCase().includes(q)))
+    : agents;
+
+  const activeCount = agents.filter((a) => a.state === 'active').length;
+  const inactiveCount = agents.filter((a) => a.state === 'inactive').length;
+  const attentionCount = agents.filter((a) => a.state === 'failed' || a.state === 'unhealthy' || a.state === 'delete_failed').length;
+  const statsEl = $('#agents-stats');
+  statsEl.hidden = agents.length === 0;
+  statsEl.innerHTML = agents.length
+    ? [
+        `<span class="metric-pill"><b>${agents.length}</b> total</span>`,
+        `<span class="metric-pill"><b style="color:var(--green)">${activeCount}</b> active</span>`,
+        `<span class="metric-pill"><b>${inactiveCount}</b> inactive</span>`,
+        attentionCount ? `<span class="metric-pill"><b style="color:var(--red)">${attentionCount}</b> needs attention</span>` : '',
+      ].filter(Boolean).join('')
+    : '';
+
+  const emptyEl = $('#empty');
+  emptyEl.hidden = filtered.length > 0;
+  if (agents.length > 0 && filtered.length === 0) {
+    emptyEl.innerHTML = `No agents match "<b>${esc(agentsSearchQuery.trim())}</b>".`;
+  } else {
+    emptyEl.innerHTML = 'No agents yet. Open <a href="#agent-father" id="empty-af">Agent Father</a> to design and deploy your first agent.';
+  }
+  $('#table thead').hidden = filtered.length === 0;
   const selected = side ? side.agentId : null;
   const sharingId = shareMenu && currentView === 'agents' ? shareMenu.agentId : null;
-  $('#rows').innerHTML = agents.map((a) => {
+  $('#rows').innerHTML = filtered.map((a) => {
     const locked = a.busy || a.state === 'starting' || a.state === 'stopping' || a.state === 'delete_failed';
     const isSharing = sharingId === a.id;
     const skCount = a.skills_count ?? 0;
@@ -1341,10 +1541,12 @@ function renderAgents(): void {
 
 async function refresh(): Promise<void> {
   try {
-    agents = await api<Agent[]>('/agents');
+    const res = await api<Agent[]>('/agents');
+    agents = Array.isArray(res) ? res : [];
     renderAgents();
   } catch (e) {
     console.error(e);
+    renderAgents();
   }
   if (side) void renderAgentSide();
 }
@@ -1464,6 +1666,11 @@ function renderProposalCard(p: AfProposal): string {
 
 function renderAfSetupNotice(): void {
   const el = $('#af-setup-notice');
+  if (backendNotice) {
+    el.textContent = backendNotice;
+    el.hidden = false;
+    return;
+  }
   if (!company) {
     el.innerHTML = 'First step: describe your company in <a href="#company">Company</a> so every agent knows who it works for.';
     el.hidden = false;
@@ -1484,17 +1691,17 @@ function renderAfSetupNotice(): void {
   el.textContent = '';
 }
 
-function renderAfRuntime(): void {
-  const badge = $('#af-rt-badge');
-  const rt = afRuntime;
-  if (!rt || !rt.configured) {
-    badge.hidden = true;
-    return;
-  }
-  const provLabel = rt.provider ? (AF_PROVIDER_META[rt.provider]?.label ?? rt.provider) : '';
-  badge.hidden = false;
-  badge.className = rt.running && rt.health === 'healthy' ? 'badge active' : 'badge starting';
-  badge.textContent = `${provLabel} · ${rt.model ?? ''}`;
+function describeAfThinking(detail?: string | null): string {
+  const d = (detail ?? '').toLowerCase();
+  if (!d || d === 'answering you') return 'Thinking through your request & company context…';
+  if (d.includes('company profile')) return 'Reading your company profile & domain…';
+  if (d.includes('connected providers')) return 'Checking connected AI models…';
+  if (d.includes('list agents') || d.includes('get agent')) return 'Inspecting your agent fleet…';
+  if (d.includes('skill catalog')) return 'Reviewing enabled skills & tools…';
+  if (d.includes('ask user question')) return 'Reformulating your goal & crafting options…';
+  if (d.includes('propose ')) return 'Drafting your action proposal…';
+  if (d.includes('logs')) return 'Inspecting recent agent logs…';
+  return `${detail}…`;
 }
 
 function syncQuestionDraft(): void {
@@ -1519,12 +1726,13 @@ function renderAfQuestionDock(): void {
   if (afQStep >= total) afQStep = 0;
   const q = pq.questions[afQStep];
   const picked = afQPicked.get(afQStep) ?? new Set<string>();
+  const answeredCount = pq.questions.filter((_, idx) => (afQPicked.get(idx)?.size ?? 0) > 0).length;
   const multiMode = q.multi_select || total > 1;
-  const allAnswered = pq.questions.every((_, idx) => (afQPicked.get(idx)?.size ?? 0) > 0);
+  const allAnswered = answeredCount === total;
   const tabs = total > 1
     ? `<div class="af-q-tabs">${pq.questions.map((_, idx) => {
         const ans = (afQPicked.get(idx)?.size ?? 0) > 0;
-        return `<button type="button" class="af-q-tab ${idx === afQStep ? 'active' : ''} ${ans ? 'answered' : ''}" data-q-tab="${idx}">Q${idx + 1}</button>`;
+        return `<button type="button" class="af-q-tab ${idx === afQStep ? 'active' : ''} ${ans ? 'answered' : ''}" data-q-tab="${idx}">Q${idx + 1}${ans ? ' ✓' : ''}</button>`;
       }).join('')}</div>`
     : '';
   const optsHtml = q.options.map((opt, idx) => {
@@ -1533,29 +1741,44 @@ function renderAfQuestionDock(): void {
       <span class="af-q-num">${q.multi_select ? (isSel ? '✓' : '') : idx + 1}</span>
       <span class="af-q-main">
         <span class="af-q-label-row">
-          <span class="af-q-label">${esc(opt.label)}</span>
+          <span class="af-q-label" dir="auto">${esc(opt.label)}</span>
           ${opt.recommended ? '<span class="af-q-rec">Recommended</span>' : ''}
         </span>
-        ${opt.description ? `<span class="af-q-desc">${esc(opt.description)}</span>` : ''}
+        ${opt.description ? `<span class="af-q-desc" dir="auto">${esc(opt.description)}</span>` : ''}
       </span>
     </button>`;
   }).join('');
-  const submitBtn = multiMode
-    ? `<button type="button" class="btn primary small" id="af-q-submit" ${allAnswered ? '' : 'disabled'}>${total > 1 ? 'Submit answers' : 'Continue'}</button>`
+  const backBtn = total > 1 && afQStep > 0
+    ? '<button type="button" class="af-q-back" id="af-q-back">← Back</button>'
     : '';
+  const nextBtn = total > 1 && !allAnswered && afQStep < total - 1 && picked.size > 0
+    ? '<button type="button" class="btn primary small" id="af-q-next">Next →</button>'
+    : '';
+  const submitBtn = multiMode
+    ? `<button type="button" class="btn primary small" id="af-q-submit" ${allAnswered ? '' : 'disabled'}>${total > 1 ? (allAnswered ? `Confirm (${total})` : `Submit (${answeredCount}/${total})`) : 'Continue'}</button>`
+    : '';
+  const hint = total > 1
+    ? `Step ${afQStep + 1} of ${total} · ${answeredCount}/${total} selected — ${q.multi_select ? 'select all that apply' : 'pick an option or type below'}`
+    : (q.multi_select ? 'Select one or more options, then continue' : 'Click an option or type your own answer below');
   dock.hidden = false;
   dock.innerHTML = `
     <div class="af-q-head">
       <div>
-        <div class="af-q-title">${esc(q.question)}</div>
-        <div class="af-q-hint">${q.multi_select ? 'Select all that apply' : 'Pick an option or type your own answer below'}</div>
+        <div class="af-q-title" dir="auto">${esc(q.question)}</div>
+        <div class="af-q-hint">${esc(hint)}</div>
       </div>
       ${tabs}
     </div>
     <div class="af-q-options">${optsHtml}</div>
     <div class="af-q-foot">
-      <button type="button" class="af-q-other" id="af-q-other">Type a custom answer below…</button>
-      ${submitBtn}
+      <div class="af-q-foot-left">
+        ${backBtn}
+        <button type="button" class="af-q-other" id="af-q-other">Type a custom answer below…</button>
+      </div>
+      <div class="af-q-actions">
+        ${nextBtn}
+        ${submitBtn}
+      </div>
     </div>
   `;
 }
@@ -1594,16 +1817,22 @@ function saveActiveAfChatId(id: string | null): void {
 }
 
 function setAfChat(chat: AfChat): void {
-  afChat = chat;
-  saveActiveAfChatId(chat.id);
+  afChat = {
+    ...chat,
+    messages: Array.isArray(chat.messages) ? chat.messages : [],
+    proposals: Array.isArray(chat.proposals) ? chat.proposals : [],
+    sessions: Array.isArray(chat.sessions) ? chat.sessions : undefined,
+  };
+  if (chat.id) saveActiveAfChatId(chat.id);
 }
 
 function renderAfSessions(): void {
   const sel = $<HTMLSelectElement>('#af-session-select');
   const delBtn = $<HTMLButtonElement>('#af-del-chat');
   const newBtn = $<HTMLButtonElement>('#af-new-chat');
+  const listEl = $('#af-chat-list');
   const sessions = afChat?.sessions ?? (afChat
-    ? [{id: afChat.id, title: afChat.title, message_count: afChat.messages.length, created_at: afChat.created_at, updated_at: afChat.updated_at}]
+    ? [{id: afChat.id, title: afChat.title, channel: afChat.channel, message_count: afChat.messages.length, created_at: afChat.created_at, updated_at: afChat.updated_at}]
     : []);
   sel.innerHTML = sessions.length
     ? sessions.map((s) => {
@@ -1615,32 +1844,262 @@ function renderAfSessions(): void {
   delBtn.hidden = sessions.length <= 1;
   delBtn.disabled = afBusy;
   newBtn.disabled = afBusy;
+
+  listEl.innerHTML = sessions.length
+    ? sessions.map((s) => {
+        const isActive = s.id === afChat?.id;
+        const chanBadge = s.channel === 'telegram'
+          ? '<span class="side-chat-chan tg">TG</span>'
+          : s.channel === 'whatsapp'
+            ? '<span class="side-chat-chan wa">WA</span>'
+            : '';
+        const canDel = sessions.length > 1 && !afBusy;
+        return `<div class="side-chat-row ${isActive ? 'active' : ''}">
+          <button type="button" class="side-chat-btn" data-chat-id="${esc(s.id)}" title="${esc(s.title)}">
+            ${chanBadge}
+            <span class="side-chat-title" dir="auto">${esc(s.title)}</span>
+          </button>
+          ${canDel ? `<button type="button" class="side-chat-del" data-del-chat="${esc(s.id)}" title="Delete chat" aria-label="Delete ${esc(s.title)}">✕</button>` : ''}
+        </div>`;
+      }).join('')
+    : '<div class="muted small" style="padding:6px 10px">No chats yet</div>';
+}
+
+function afChatHasActivity(chat: AfChat | null): boolean {
+  if (!chat) return false;
+  return chat.messages.some((m) => m.role === 'user')
+    || chat.proposals.length > 0
+    || Boolean(chat.pending_question)
+    || afBusy
+    || Boolean(afChatError);
+}
+
+function syncComposerState(): void {
+  const inp = $<HTMLTextAreaElement>('#af-input');
+  const send = $<HTMLButtonElement>('#af-send');
+  inp.disabled = afBusy;
+  send.disabled = afBusy || !inp.value.trim();
+  inp.placeholder = afChat?.pending_question && !afBusy
+    ? 'Or type your custom answer here to reply directly to Agent Father…'
+    : 'Assign a task to Agent Father or type / for commands...';
+  inp.style.height = 'auto';
+  inp.style.height = `${Math.min(Math.max(inp.scrollHeight, 50), 180)}px`;
 }
 
 function renderAfChat(): void {
+  const workspace = $('#view-agentfather');
+  const hero = $('#af-hero');
+  const threadWrap = $('#af-thread-wrap');
   const body = $('#af-chat-body');
+
   if (!afChat) {
-    body.innerHTML = '<div class="msg assistant typing">Loading Agent Father…</div>';
+    const showErr = afChatError && afChatError !== backendNotice ? afChatError : null;
+    workspace.classList.add('is-hero');
+    hero.hidden = false;
+    threadWrap.hidden = !showErr;
+    body.innerHTML = showErr ? `<p class="error">${esc(showErr)}</p>` : '';
+    $('#af-head-controls').hidden = currentView !== 'agentfather' || window.innerWidth > 900;
     renderAfSessions();
     renderAfQuestionDock();
+    syncComposerState();
     return;
   }
-  let html = afChat.messages.map((m) => `<div class="msg ${m.role}">${formatChatText(m.content)}</div>`).join('');
-  if (afChat.proposals.length) {
-    html += afChat.proposals.map(renderProposalCard).join('');
+
+  const active = afChatHasActivity(afChat);
+  workspace.classList.toggle('is-hero', !active);
+  hero.hidden = active;
+  threadWrap.hidden = !active;
+  $('#af-head-controls').hidden = currentView !== 'agentfather' || (!active && window.innerWidth > 900);
+
+  if (active) {
+    let html = afChat.messages.map((m) => {
+      if (m.role === 'user') {
+        return `<div class="af-msg user"><div class="af-msg-bubble" dir="auto">${esc(m.content)}</div></div>`;
+      }
+      return `<div class="af-msg assistant">
+        <div class="af-msg-role"><span class="bolt">⚡</span><span>Agent Father</span></div>
+        <div class="af-md">${formatChatText(m.content)}</div>
+      </div>`;
+    }).join('');
+    if (afChat.proposals.length) {
+      html += afChat.proposals.map(renderProposalCard).join('');
+    }
+    if (afBusy) {
+      html += `<div class="af-thinking-row"><span class="think-pulse"></span><span class="af-thinking-label">${esc(afThinkingText)}</span></div>`;
+    }
+    if (afChatError) {
+      html += `<p class="error">${esc(afChatError)}</p>`;
+    }
+    body.innerHTML = html;
+  } else {
+    body.innerHTML = '';
   }
-  if (afBusy) {
-    html += '<div class="msg assistant typing">Agent Father is thinking…</div>';
-  }
-  if (afChatError) {
-    html += `<p class="error">${esc(afChatError)}</p>`;
-  }
-  body.innerHTML = html;
-  body.scrollTop = body.scrollHeight;
-  $<HTMLButtonElement>('#af-send').disabled = afBusy;
-  $<HTMLTextAreaElement>('#af-input').disabled = afBusy;
+
   renderAfSessions();
   renderAfQuestionDock();
+  syncComposerState();
+  if (active) {
+    threadWrap.scrollTop = threadWrap.scrollHeight;
+  }
+}
+
+const AF_BLUEPRINTS: Array<{title: string; desc: string; prompt: string}> = [
+  {
+    title: 'Customer Support Concierge',
+    desc: 'Answers FAQs accurately, handles complaints calmly, and escalates edge cases.',
+    prompt: 'Create a Customer Support agent for our company — ask me the key workflow, tone, language, and escalation dimensions.',
+  },
+  {
+    title: 'Booking & Appointment Intake',
+    desc: 'Collects dates, preferences, and contact info cleanly with structured confirmation.',
+    prompt: 'Create a Booking & Appointment Intake agent for our company — guide me through the intake rules, skills, and red lines.',
+  },
+  {
+    title: 'Lead Qualification Specialist',
+    desc: 'Qualifies inbound prospects with concise questions and summarizes next steps.',
+    prompt: 'Design a Lead Qualification agent tailored to our company — walk me through tone, qualifying questions, and boundaries.',
+  },
+  {
+    title: 'Bilingual Operations Assistant',
+    desc: 'Supports Arabic & English internally, summarizes requests, and follows strict guardrails.',
+    prompt: 'Build a Bilingual Operations Assistant agent (Arabic & English) restricted to trusted team members — ask me the design dimensions.',
+  },
+];
+
+const AF_SLASH_COMMANDS: Array<{cmd: string; desc: string; fill: string}> = [
+  {cmd: '/create', desc: 'Design & deploy a new AI agent', fill: 'Create a new AI agent for '},
+  {cmd: '/edit', desc: 'Update instructions, model, or red lines', fill: 'Edit the instructions and settings of '},
+  {cmd: '/skills', desc: 'Attach skills or built-in runtime tools', fill: 'Inspect and update skills & tools on '},
+  {cmd: '/features', desc: 'Toggle memory, web search, or style', fill: 'Configure features (memory, web search, reasoning, style) for '},
+  {cmd: '/status', desc: 'List all agents & WhatsApp/Telegram links', fill: 'Show all my current agents, their states, and Telegram/WhatsApp links.'},
+  {cmd: '/logs', desc: 'Inspect recent logs and platform events', fill: 'Show the recent logs and diagnose any issues for '},
+  {cmd: '/switch', desc: 'Turn an agent On or Off', fill: 'Switch agent state (on/off) for '},
+];
+
+function renderBlueprintsTray(): void {
+  const tray = $('#af-blueprints-tray');
+  tray.innerHTML = AF_BLUEPRINTS.map((bp, i) => `
+    <button type="button" class="bp-chip" data-bp-idx="${i}">
+      <b>${esc(bp.title)}</b>
+      <span>${esc(bp.desc)}</span>
+    </button>
+  `).join('');
+}
+
+function setComposerText(text: string, autoFocus = true): void {
+  const inp = $<HTMLTextAreaElement>('#af-input');
+  inp.value = text;
+  syncComposerState();
+  if (autoFocus) {
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+  }
+}
+
+function renderSlashMenu(): void {
+  const menu = $('#af-slash-menu');
+  const raw = $<HTMLTextAreaElement>('#af-input').value;
+  if (!raw.startsWith('/') || raw.includes('\n') || raw.includes(' ')) {
+    menu.hidden = true;
+    return;
+  }
+  const q = raw.toLowerCase();
+  const matches = AF_SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
+  if (!matches.length) {
+    menu.hidden = true;
+    return;
+  }
+  if (slashSelectedIdx >= matches.length) slashSelectedIdx = 0;
+  menu.innerHTML = matches.map((c, idx) => `
+    <button type="button" class="slash-item ${idx === slashSelectedIdx ? 'is-active' : ''}" data-slash-cmd="${esc(c.cmd)}">
+      <span class="slash-cmd">${esc(c.cmd)}</span>
+      <span class="slash-desc">${esc(c.desc)}</span>
+    </button>
+  `).join('');
+  menu.hidden = false;
+}
+
+function applySlashCommand(cmd: string): void {
+  const found = AF_SLASH_COMMANDS.find((c) => c.cmd === cmd);
+  if (!found) return;
+  $('#af-slash-menu').hidden = true;
+  if (found.cmd === '/status') {
+    setComposerText('', false);
+    void sendAfMessage(found.fill);
+    return;
+  }
+  setComposerText(found.fill, true);
+}
+
+function renderPlusPopover(): void {
+  const pop = $('#af-plus-popover');
+  closeTopAndComposerPopovers();
+  pop.innerHTML = `
+    <div class="pop-title">Starter Blueprints</div>
+    ${AF_BLUEPRINTS.map((bp, idx) => `
+      <button type="button" class="slash-item" data-bp-idx="${idx}">
+        <span><b>${esc(bp.title)}</b></span>
+      </button>
+    `).join('')}
+  `;
+  pop.hidden = false;
+}
+
+function renderConnectPopover(): void {
+  const pop = $('#af-connect-popover');
+  const summary = $('#af-connect-summary');
+  closeTopAndComposerPopovers();
+  renderTopStatusPill();
+  renderAfChannelButtons();
+  const activeProvs = providers.filter((p) => p.configured).map((p) => PROVIDERS[p.id].name);
+  const waOn = Boolean(afChannels?.whatsapp.active);
+  const tgOn = Boolean(afChannels?.telegram.active);
+  const afModel = afRuntime?.configured
+    ? `${afRuntime.model ?? 'Connected'}${afRuntime.running && afRuntime.health === 'healthy' ? ' · Healthy' : afRuntime.running ? ' · Starting' : ''}`
+    : 'Not configured';
+  summary.innerHTML = `
+    <div class="pop-row"><span class="muted">Agent models</span><span>${activeProvs.length ? esc(activeProvs.join(', ')) : 'None connected'}</span></div>
+    <div class="pop-row"><span class="muted">Agent Father</span><span>${esc(afModel)}</span></div>
+    <div class="pop-row"><span class="muted">WhatsApp</span><span>${waOn ? 'Connected' : 'Not linked'}</span></div>
+    <div class="pop-row"><span class="muted">Telegram</span><span>${tgOn ? 'Connected' : 'Not linked'}</span></div>
+  `;
+  pop.hidden = false;
+}
+
+function refineComposerPrompt(): void {
+  const inp = $<HTMLTextAreaElement>('#af-input');
+  const raw = inp.value.trim();
+  const isArabic = /[\u0600-\u06FF]/.test(raw);
+  if (!raw) {
+    setComposerText(
+      'Create an AI agent for our company:\n- Role & primary job: \n- Target audience: \n- Language & tone: \n- Strictly prohibited tasks (red lines): ',
+      true,
+    );
+    return;
+  }
+  if (raw.includes('\n- ') || raw.length > 260) {
+    inp.focus();
+    return;
+  }
+  if (isArabic) {
+    setComposerText(
+      `الهدف المطلوب: ${raw}\n`
+      + '- الدور الدقيق وسير العمل المطلوب: \n'
+      + '- الجمهور المستهدف واللغة/اللهجة: \n'
+      + '- الحدود الممنوعة وقواعد التصعيد البشري: \n'
+      + 'اقترح أفضل هيكل وإعدادات واسألني الأبعاد المفتوحة خطوة بخطوة.',
+      true,
+    );
+  } else {
+    setComposerText(
+      `Goal: ${raw}\n`
+      + '- Core workflow & customer journey: \n'
+      + '- Target audience, language & tone: \n'
+      + '- Prohibited tasks & escalation rules: \n'
+      + 'Analyze the company context and ask me any open design dimensions step by step.',
+      true,
+    );
+  }
 }
 
 async function openAgentFather(): Promise<void> {
@@ -1655,7 +2114,6 @@ async function openAgentFather(): Promise<void> {
       loadAfChannels().catch(() => afChannels),
     ]);
     afRuntime = rt;
-    renderAfRuntime();
     renderAfSetupNotice();
     return;
   }
@@ -1681,7 +2139,6 @@ async function openAgentFather(): Promise<void> {
   } catch (e) {
     afChatError = (e as Error).message;
   }
-  renderAfRuntime();
   renderAfSetupNotice();
   renderAfChannelButtons();
   renderAfChat();
@@ -1698,8 +2155,26 @@ async function startNewAfChat(): Promise<void> {
   renderAfChat();
 }
 
+function smartNewChat(): void {
+  if (afBusy) return;
+  if (currentView !== 'agentfather') {
+    showView('agentfather');
+  }
+  if (afChat && !afChatHasActivity(afChat)) {
+    $('#af-blueprints-tray').hidden = true;
+    syncComposerState();
+    $<HTMLTextAreaElement>('#af-input').focus();
+    return;
+  }
+  void startNewAfChat();
+}
+
 async function switchAfChat(chatId: string): Promise<void> {
-  if (!chatId || afBusy || chatId === afChat?.id) return;
+  if (!chatId || afBusy) return;
+  if (currentView !== 'agentfather') {
+    showView('agentfather');
+  }
+  if (chatId === afChat?.id) return;
   afChatError = null;
   try {
     setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}`));
@@ -1709,36 +2184,60 @@ async function switchAfChat(chatId: string): Promise<void> {
   renderAfChat();
 }
 
-async function deleteAfChat(): Promise<void> {
-  if (!afChat || afBusy) return;
-  const targetId = afChat.id;
+async function deleteAfChatById(targetId: string): Promise<void> {
+  if (!targetId || afBusy) return;
   afChatError = null;
   try {
     await api(`/agent-father/chats/${targetId}`, {method: 'DELETE'});
-    saveActiveAfChatId(null);
-    afChat = null;
-    setAfChat(await api<AfChat>('/agent-father/chats'));
+    if (afChat?.id === targetId) {
+      saveActiveAfChatId(null);
+      afChat = null;
+      setAfChat(await api<AfChat>('/agent-father/chats'));
+    } else if (afChat) {
+      setAfChat(await api<AfChat>(`/agent-father/chats/${afChat.id}`));
+    }
   } catch (e) {
     afChatError = (e as Error).message;
   }
   renderAfChat();
 }
 
+async function deleteAfChat(): Promise<void> {
+  if (!afChat || afBusy) return;
+  await deleteAfChatById(afChat.id);
+}
+
 async function sendAfMessage(text: string): Promise<void> {
   if (!afChat || afBusy || !text.trim()) return;
+  closeTopAndComposerPopovers();
+  const clean = text.trim();
   afBusy = true;
+  afThinkingText = describeAfThinking();
   afChatError = null;
   const chatId = afChat.id;
-  const optimistic = [...afChat.messages, {role: 'user' as const, content: text.trim()}];
+  const optimistic = [...afChat.messages, {role: 'user' as const, content: clean}];
   afChat = {...afChat, messages: optimistic};
   renderAfChat();
+  const pollTimer = setInterval(() => {
+    if (!afBusy) return;
+    void api<{agent_father?: {status_detail?: string}}>('/office?after=0&after_af=0')
+      .then((snap) => {
+        if (!afBusy) return;
+        const next = describeAfThinking(snap?.agent_father?.status_detail);
+        if (next !== afThinkingText) {
+          afThinkingText = next;
+          const lbl = document.querySelector<HTMLElement>('.af-thinking-label');
+          if (lbl) lbl.textContent = next;
+        }
+      })
+      .catch(() => undefined);
+  }, 1200);
   try {
     setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}/messages`, {
       method: 'POST',
-      body: {message: text.trim()},
+      body: {message: clean},
     }));
     afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
-    renderAfRuntime();
     void refresh();
   } catch (e) {
     afChatError = (e as Error).message;
@@ -1747,9 +2246,12 @@ async function sendAfMessage(text: string): Promise<void> {
     } catch {
       // Keep optimistic message visible if refresh fails.
     }
+  } finally {
+    clearInterval(pollTimer);
+    afBusy = false;
+    afThinkingText = describeAfThinking();
+    renderAfChat();
   }
-  afBusy = false;
-  renderAfChat();
 }
 
 async function applyAfProposal(id: string): Promise<void> {
@@ -2117,6 +2619,7 @@ async function saveCompany(): Promise<void> {
     }});
     company = res.company;
     $('#me').textContent = `${$('#me').textContent?.split(' · ')[0] ?? ''} · ${company.name}`;
+    renderTopStatusPill();
     $('#company-ok').textContent = res.agents_updating
       ? `Saved. ${res.agents_updating} running agent${res.agents_updating > 1 ? 's are' : ' is'} being updated.`
       : 'Saved. New agents will know your company.';
@@ -2135,11 +2638,142 @@ async function saveCompany(): Promise<void> {
   btn.disabled = false;
 }
 
+// ---------------------------------------------------------------- Quick Search & Jump (⌘K)
+function renderCmdSearch(query: string): void {
+  const q = query.trim().toLowerCase();
+  const views: Array<{label: string; sub: string; action: string}> = [
+    {label: 'Agent Father', sub: 'Orchestrator workspace', action: 'view:agent-father'},
+    {label: 'Agents', sub: `${agents.length} agent(s)`, action: 'view:agents'},
+    {label: 'Company', sub: company?.name || 'Business profile', action: 'view:company'},
+    {label: 'Skills & Tools', sub: 'Capabilities library', action: 'view:skills'},
+    {label: 'Model providers', sub: 'API keys, Father LLM & channels', action: 'view:providers'},
+    {label: '3D Office', sub: 'Live 3D AI workspace', action: 'view:office'},
+  ].filter((v) => !q || v.label.toLowerCase().includes(q) || v.sub.toLowerCase().includes(q));
+
+  const matchedAgents = agents
+    .filter((a) => !q || a.name.toLowerCase().includes(q) || a.job.toLowerCase().includes(q))
+    .slice(0, 8);
+
+  const sessions = afChat?.sessions ?? [];
+  const matchedChats = sessions
+    .filter((s) => !q || s.title.toLowerCase().includes(q))
+    .slice(0, 8);
+
+  const parts: string[] = [];
+  if (views.length) {
+    parts.push('<div class="cmd-sec-lbl">Views</div>');
+    parts.push(...views.map((v) =>
+      `<button type="button" class="cmd-res-btn" data-cmd-act="${esc(v.action)}"><span>${esc(v.label)}</span><span class="cmd-res-sub">${esc(v.sub)}</span></button>`,
+    ));
+  }
+  if (matchedAgents.length) {
+    parts.push('<div class="cmd-sec-lbl">Agents</div>');
+    parts.push(...matchedAgents.map((a) =>
+      `<button type="button" class="cmd-res-btn" data-cmd-act="agent:${esc(a.id)}"><span><b>${esc(a.name)}</b></span><span class="cmd-res-sub">${esc(STATE_LABEL[a.state] ?? a.state)} · ${esc(a.channel_account || a.runtime)}</span></button>`,
+    ));
+  }
+  if (matchedChats.length) {
+    parts.push('<div class="cmd-sec-lbl">Saved Father Chats</div>');
+    parts.push(...matchedChats.map((s) =>
+      `<button type="button" class="cmd-res-btn" data-cmd-act="chat:${esc(s.id)}"><span>${esc(s.title)}</span><span class="cmd-res-sub">${s.message_count} msgs</span></button>`,
+    ));
+  }
+  $('#cmd-search-results').innerHTML = parts.length
+    ? parts.join('')
+    : '<div class="muted small" style="padding:14px;text-align:center">No matching views, agents, or chats.</div>';
+}
+
+function openCmdSearch(): void {
+  const dlg = $<HTMLDialogElement>('#cmd-search-dlg');
+  const inp = $<HTMLInputElement>('#cmd-search-input');
+  inp.value = '';
+  renderCmdSearch('');
+  dlg.showModal();
+  inp.focus();
+}
+
 // ---------------------------------------------------------------- events
-$('#open-af').addEventListener('click', () => void openAgentFather());
-$('#empty-af').addEventListener('click', (e) => {
+$('#sidebar-toggle').addEventListener('click', () => {
+  const shell = $('#shell');
+  if (window.innerWidth <= 900) {
+    setMobileSidebarOpen(false);
+    return;
+  }
+  setSidebarCollapsed(!shell.classList.contains('is-collapsed'));
+});
+$('#sidebar-expand-foot').addEventListener('click', () => setSidebarCollapsed(false));
+$('#mobile-menu-btn').addEventListener('click', () => setMobileSidebarOpen(true));
+$('#sidebar-scrim').addEventListener('click', () => setMobileSidebarOpen(false));
+$('#brand-link').addEventListener('click', (e) => {
   e.preventDefault();
   void openAgentFather();
+});
+$('#side-new-chat').addEventListener('click', () => {
+  setMobileSidebarOpen(false);
+  smartNewChat();
+});
+$('#af-chat-list').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const delId = el.closest<HTMLElement>('[data-del-chat]')?.dataset.delChat;
+  if (delId) {
+    e.stopPropagation();
+    void deleteAfChatById(delId);
+    return;
+  }
+  const chatId = el.closest<HTMLElement>('[data-chat-id]')?.dataset.chatId;
+  if (chatId) {
+    setMobileSidebarOpen(false);
+    void switchAfChat(chatId);
+  }
+});
+
+$('#cmd-search-btn').addEventListener('click', openCmdSearch);
+$('#cmd-search-close').addEventListener('click', () => $<HTMLDialogElement>('#cmd-search-dlg').close());
+$('#cmd-search-input').addEventListener('input', (e) => {
+  renderCmdSearch((e.target as HTMLInputElement).value);
+});
+$('#cmd-search-results').addEventListener('click', (e) => {
+  const act = (e.target as HTMLElement).closest<HTMLElement>('[data-cmd-act]')?.dataset.cmdAct;
+  if (!act) return;
+  $<HTMLDialogElement>('#cmd-search-dlg').close();
+  if (act === 'view:office') {
+    location.href = '/office';
+    return;
+  }
+  if (act.startsWith('view:')) {
+    syncRoute('#' + act.slice(5));
+    return;
+  }
+  if (act.startsWith('agent:')) {
+    const aid = act.slice(6);
+    const a = agents.find((x) => x.id === aid);
+    showView('agents');
+    if (a) {
+      side = {mode: 'log', agentId: a.id};
+      openSide(`Event log · ${a.name}`);
+      renderAgents();
+      void renderAgentSide();
+    }
+    return;
+  }
+  if (act.startsWith('chat:')) {
+    void switchAfChat(act.slice(5));
+  }
+});
+
+$('#top-company-btn').addEventListener('click', () => openCompany());
+$('#top-agents-btn').addEventListener('click', () => showView('agents'));
+
+$('#agents-search').addEventListener('input', (e) => {
+  agentsSearchQuery = (e.target as HTMLInputElement).value;
+  renderAgents();
+});
+$('#open-af').addEventListener('click', () => void openAgentFather());
+$('#empty').addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest('#empty-af')) {
+    e.preventDefault();
+    void openAgentFather();
+  }
 });
 $('#af-setup-notice').addEventListener('click', (e) => {
   const link = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]');
@@ -2282,12 +2916,14 @@ $('#af-wa-slot').addEventListener('click', (e) => {
 $('#af-btn-whatsapp').addEventListener('click', () => {
   const wa = afChannels?.whatsapp;
   if (wa?.active && wa.deep_link) {
+    closeTopAndComposerPopovers();
     window.open(wa.deep_link, '_blank', 'noopener,noreferrer');
   }
 });
 $('#af-btn-telegram').addEventListener('click', () => {
   const tg = afChannels?.telegram;
   if (tg?.active && tg.deep_link) {
+    closeTopAndComposerPopovers();
     window.open(tg.deep_link, '_blank', 'noopener,noreferrer');
   }
 });
@@ -2305,9 +2941,27 @@ $('#af-question-dock').addEventListener('click', (e) => {
     renderAfQuestionDock();
     return;
   }
+  if (el.id === 'af-q-back') {
+    if (afQStep > 0) {
+      afQStep -= 1;
+      renderAfQuestionDock();
+    }
+    return;
+  }
+  if (el.id === 'af-q-next') {
+    const pq = afChat?.pending_question;
+    if (pq && afQStep < pq.questions.length - 1) {
+      afQStep += 1;
+      renderAfQuestionDock();
+    }
+    return;
+  }
   if (el.id === 'af-q-other') {
     const inp = $<HTMLTextAreaElement>('#af-input');
+    const shell = document.querySelector<HTMLElement>('.af-composer-shell');
     inp.focus();
+    shell?.classList.add('is-custom-focus');
+    setTimeout(() => shell?.classList.remove('is-custom-focus'), 1200);
     return;
   }
   if (el.id === 'af-q-submit') {
@@ -2336,15 +2990,118 @@ $('#af-question-dock').addEventListener('click', (e) => {
   }
   renderAfQuestionDock();
 });
+$('#af-starter-grid').addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-starter]');
+  const kind = btn?.dataset.starter;
+  if (!kind || afBusy) return;
+  const tray = $('#af-blueprints-tray');
+  if (kind === 'more') {
+    const open = tray.hidden;
+    if (open) renderBlueprintsTray();
+    tray.hidden = !open;
+    btn?.classList.toggle('is-open', open);
+    return;
+  }
+  tray.hidden = true;
+  document.querySelectorAll('.af-starter-card.is-open').forEach((c) => c.classList.remove('is-open'));
+  if (kind === 'create') {
+    setComposerText('Design a new AI agent for our company: ', true);
+  } else if (kind === 'skills') {
+    setComposerText('Inspect my agents and recommend which skills and built-in tools to attach.', true);
+  } else if (kind === 'tune') {
+    setComposerText('Review and refine the instructions, tone, and red lines of ', true);
+  } else if (kind === 'fleet') {
+    void sendAfMessage('Show all my current agents, their states, and WhatsApp / Telegram links.');
+  }
+});
+
+$('#af-blueprints-tray').addEventListener('click', (e) => {
+  const idx = (e.target as HTMLElement).closest<HTMLElement>('[data-bp-idx]')?.dataset.bpIdx;
+  if (idx === undefined) return;
+  const bp = AF_BLUEPRINTS[Number(idx)];
+  if (!bp) return;
+  $('#af-blueprints-tray').hidden = true;
+  setComposerText(bp.prompt, true);
+});
+
+$('#af-plus-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('#af-plus-popover');
+  const wasHidden = pop.hidden;
+  closeTopAndComposerPopovers();
+  if (wasHidden) renderPlusPopover();
+});
+$('#af-plus-popover').addEventListener('click', (e) => {
+  const idx = (e.target as HTMLElement).closest<HTMLElement>('[data-bp-idx]')?.dataset.bpIdx;
+  if (idx === undefined) return;
+  const bp = AF_BLUEPRINTS[Number(idx)];
+  $('#af-plus-popover').hidden = true;
+  if (bp) setComposerText(bp.prompt, true);
+});
+
+$('#af-connect-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('#af-connect-popover');
+  const wasHidden = pop.hidden;
+  closeTopAndComposerPopovers();
+  if (wasHidden) renderConnectPopover();
+});
+$('#af-connect-popover').addEventListener('click', (e) => {
+  const target = (e.target as HTMLElement).closest<HTMLElement>('[data-pop-goto]')?.dataset.popGoto;
+  if (!target) return;
+  closeTopAndComposerPopovers();
+  syncRoute('#' + target);
+});
+
+$('#af-refine-btn').addEventListener('click', () => refineComposerPrompt());
+
+$('#af-slash-menu').addEventListener('click', (e) => {
+  const cmd = (e.target as HTMLElement).closest<HTMLElement>('[data-slash-cmd]')?.dataset.slashCmd;
+  if (cmd) applySlashCommand(cmd);
+});
+
 $('#af-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const inp = $<HTMLTextAreaElement>('#af-input');
   const text = inp.value.trim();
   if (!text || afBusy) return;
   inp.value = '';
+  syncComposerState();
   void sendAfMessage(text);
 });
+$('#af-input').addEventListener('input', () => {
+  slashSelectedIdx = 0;
+  renderSlashMenu();
+  syncComposerState();
+});
 $('#af-input').addEventListener('keydown', (e) => {
+  const slashMenu = $('#af-slash-menu');
+  if (!slashMenu.hidden) {
+    const items = Array.from(slashMenu.querySelectorAll<HTMLButtonElement>('[data-slash-cmd]'));
+    if (e.key === 'ArrowDown' && items.length) {
+      e.preventDefault();
+      slashSelectedIdx = (slashSelectedIdx + 1) % items.length;
+      renderSlashMenu();
+      return;
+    }
+    if (e.key === 'ArrowUp' && items.length) {
+      e.preventDefault();
+      slashSelectedIdx = (slashSelectedIdx - 1 + items.length) % items.length;
+      renderSlashMenu();
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && items[slashSelectedIdx]) {
+      e.preventDefault();
+      const cmd = items[slashSelectedIdx].dataset.slashCmd;
+      if (cmd) applySlashCommand(cmd);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      slashMenu.hidden = true;
+      return;
+    }
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     $('#af-form').dispatchEvent(new Event('submit', {cancelable: true}));
@@ -2454,10 +3211,24 @@ $('#share-toast').addEventListener('click', (e) => {
     });
   }
 });
+document.addEventListener('click', (e) => {
+  const target = e.target as HTMLElement;
+  if (!target.closest('.af-composer-dock')) {
+    closeTopAndComposerPopovers();
+  }
+});
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && shareMenu) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
-    closeShareMenu(true);
+    openCmdSearch();
+    return;
+  }
+  if (e.key === 'Escape') {
+    closeTopAndComposerPopovers();
+    if (shareMenu) {
+      e.preventDefault();
+      closeShareMenu(true);
+    }
   }
 });
 window.addEventListener('resize', () => {
@@ -2526,19 +3297,38 @@ function syncRoute(hash: string): void {
 window.addEventListener('hashchange', () => syncRoute(location.hash));
 
 void (async () => {
+  try {
+    if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1' && window.innerWidth > 900) {
+      $('#shell').classList.add('is-collapsed');
+    }
+  } catch {
+    // Ignore storage restrictions.
+  }
+
   const initialHash = location.hash;
   if (initialHash === '#agents' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers') {
     $('#view-agentfather').hidden = true;
   }
-  const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean; whatsapp_number?: string | null}>('/me');
-  whatsappNumber = me.whatsapp_number && /^\d{7,15}$/.test(me.whatsapp_number) ? me.whatsapp_number : null;
-  // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
-  const channelsOn = me.af_channels !== false;
-  $('#af-chan-section').hidden = !channelsOn;
-  $('#af-chan-launchers').hidden = !channelsOn;
-  csrfToken = me.csrf_token ?? '';
-  company = me.company ?? null;
-  $('#me').textContent = company ? `${me.email} · ${company.name}` : me.email;
+  try {
+    const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean; whatsapp_number?: string | null}>('/me');
+    backendNotice = null;
+    whatsappNumber = me.whatsapp_number && /^\d{7,15}$/.test(me.whatsapp_number) ? me.whatsapp_number : null;
+    // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
+    const channelsOn = me.af_channels !== false;
+    $('#af-chan-section').hidden = !channelsOn;
+    $('#af-chan-launchers').hidden = !channelsOn;
+    csrfToken = me.csrf_token ?? '';
+    company = me.company ?? null;
+    $('#me').textContent = company ? `${me.email} · ${company.name}` : me.email;
+    const avatarSource = (company?.name || me.email || 'AF').trim();
+    const avatarParts = avatarSource.split(/[\s@._-]+/).filter(Boolean);
+    $('#me-avatar').textContent = ((avatarParts[0]?.[0] ?? 'A') + (avatarParts[1]?.[0] ?? avatarParts[0]?.[1] ?? 'F')).toUpperCase();
+  } catch (err) {
+    backendNotice = (err as Error).message;
+    $('#me').textContent = 'Not connected';
+    $('#me-avatar').textContent = 'AF';
+  }
+  renderTopStatusPill();
   renderAfChannelButtons();
   await Promise.all([
     refresh(),
