@@ -69,13 +69,13 @@ and paste it in the token field of the AgentFather summary.
 Browser ──► web (nginx + TypeScript page) ──► api (PHP + MCP /internal/mcp) ──► Postgres ◄── worker (PHP job queue)
                                                       ▲       │                               worker: create / start / stop / reconfigure / delete
                                                       │       ▼
-                                          af-agentfather (Hermes v0.23.0, own internal network, no Docker socket)
+                                          af-agentfather (Hermes v0.23.6, own internal network, no Docker socket)
                                                       │ HTTPS_PROXY
                                                       ▼
                      secrets volume ◄── broker (only service with the Docker socket)
                                               │ Docker API
                                               ▼
-           af-agent-<id> (OpenClaw 2026.11.2 / Hermes v0.23.0, own volume, own internal network, 1 vCPU / 2 GB)
+           af-agent-<id> (OpenClaw 2026.11.2 / Hermes v0.23.6, own volume, own internal network, 1 vCPU / 2 GB)
                                               │ HTTPS_PROXY
                                               ▼
                      af-egress (tinyproxy allowlist: api.anthropic.com, generativelanguage.googleapis.com, api.groq.com, api.openai.com, api.telegram.org) ──► Internet
@@ -90,7 +90,7 @@ Browser ──► web (nginx + TypeScript page) ──► api (PHP + MCP /intern
 | `broker` | PHP 8.3: validates the agent manifest, drives the Docker Engine API over the unix socket, secrets store, manages `af-agentfather` | **yes** | model keys + bot tokens |
 | `channels` | Node 22: Agent Father Telegram long-poller & Baileys WhatsApp Web gateway; forwards authorized turns to `api` | no | WhatsApp session + in-memory AF bot token |
 | `egress` | Forward proxy, default deny, provider API hosts and Telegram allowed | no | no |
-| `af-agentfather` | Hardened `nousresearch/hermes-agent:v0.23.0` (unmodified) with `api_server` enabled, talking to `api` over `/internal/mcp` | no | own provider key only |
+| `af-agentfather` | Hardened `nousresearch/hermes-agent:v0.23.6` (unmodified) with `api_server` enabled, talking to `api` over `/internal/mcp` | no | own provider key only |
 
 ### How a create works
 
@@ -145,7 +145,7 @@ the activity feed, results and logs all come from real data, never from a simula
 ## Shortcuts vs. the full spec
 
 - **Two runtimes instead of one.** The brief kept Hermes Agent out of the POC; the owner asked for the
-  choice. Both images are pinned by digest: OpenClaw `2026.11.2`, Hermes Agent `v0.23.0` (the versions
+  choice. Both images are pinned by digest: OpenClaw `2026.11.2`, Hermes Agent `v0.23.6` (the versions
   the owner already runs with a Claude subscription). Hermes runs `hermes gateway run --no-supervise`
   directly as uid 10000 (skipping the image's root s6 init so capabilities can be dropped), with every
   toolset disabled for Telegram (`platform_toolsets.telegram: []` + `agent.disabled_toolsets`), its

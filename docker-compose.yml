@@ -32,7 +32,7 @@ services:
       AGENT_FATHER_MODEL: ${AGENT_FATHER_MODEL:-}
       AGENT_FATHER_API_KEY: ${AGENT_FATHER_API_KEY:-}
       OPENCLAW_IMAGE: ghcr.io/openclaw/openclaw:2026.11.2@sha256:55294524dac01370288fb4beb16714b60f75cec0e96e07e662054cf29900965a
-      HERMES_IMAGE: nousresearch/hermes-agent:v0.23.0@sha256:adb7890916de63245523492be8f68f9d2095fecbec4e2a6dab7960381f0fc002
+      HERMES_IMAGE: nousresearch/hermes-agent:v0.23.6@sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b
       EGRESS_CONTAINER: ${EGRESS_NAME:-af-egress}
       EGRESS_OPEN_CONTAINER: ${EGRESS_OPEN_NAME:-af-egress-open}
       AGENT_FATHER_CONTAINER: ${AGENT_FATHER_NAME:-af-agentfather}

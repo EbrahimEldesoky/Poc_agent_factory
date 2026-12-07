@@ -2,162 +2,373 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agents · Agent Factory</title>
+<title>Agent Father · Agent Factory</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Libre+Baskerville:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div class="shell">
-  <aside class="sidebar">
-    <div class="brand"><span class="logo">AF</span> Agent Factory</div>
-    <nav>
-      <a href="#agents" id="nav-agents"><span class="nav-ico">◉</span> Agents</a>
-      <a href="#company" id="nav-company"><span class="nav-ico">▣</span> Company</a>
-      <a href="#skills" id="nav-skills"><span class="nav-ico">◆</span> Skills</a>
-      <a href="#providers" id="nav-providers"><span class="nav-ico">✦</span> Model providers</a>
-      <a class="active" href="#agent-father" id="nav-agentfather"><span class="nav-ico">⚡</span> Agent Father</a>
-      <a href="/office" id="nav-office"><span class="nav-ico">▦</span> 3D Office</a>
-    </nav>
-    <div class="sidebar-foot"><span id="me"></span><button class="link" id="logout">Sign out</button></div>
+<div class="shell" id="shell">
+  <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+  <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+    <div class="side-head-row">
+      <a class="brand" href="#agent-father" id="brand-link" title="Agent Factory">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.5L14.6 8.2L20.8 9.2L16.2 13.6L17.3 19.8L12 16.8L6.7 19.8L7.8 13.6L3.2 9.2L9.4 8.2L12 2.5Z"/>
+            <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-text">Agent Factory</span>
+      </a>
+      <div class="side-head-btns">
+        <button class="rail-icon-btn" id="cmd-search-btn" type="button" title="Search workspace (⌘K / Ctrl+K)" aria-label="Search workspace">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        </button>
+        <button class="rail-icon-btn" id="sidebar-toggle" type="button" title="Collapse sidebar" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="side-scroll-area">
+      <div class="side-primary-group">
+        <button class="side-item side-action-item" id="side-new-chat" type="button" data-tooltip="New Father chat">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </span>
+          <span class="side-lbl">New chat</span>
+        </button>
+        <a class="side-item active" href="#agent-father" id="nav-agentfather" data-tooltip="Agent Father">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
+          </span>
+          <span class="side-lbl">Agent Father</span>
+        </a>
+      </div>
+
+      <div class="side-divider" aria-hidden="true"></div>
+
+      <div class="side-group">
+        <div class="side-group-title">Workspace</div>
+        <a class="side-item" href="#agents" id="nav-agents" data-tooltip="Agents">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>
+          </span>
+          <span class="side-lbl">Agents</span>
+          <span class="side-count" id="nav-agents-count" hidden>0</span>
+        </a>
+        <a class="side-item" href="#company" id="nav-company" data-tooltip="Company">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 17h6"/></svg>
+          </span>
+          <span class="side-lbl">Company</span>
+        </a>
+        <a class="side-item" href="#skills" id="nav-skills" data-tooltip="Skills">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </span>
+          <span class="side-lbl">Skills</span>
+        </a>
+        <a class="side-item" href="#providers" id="nav-providers" data-tooltip="Model providers">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z"/></svg>
+          </span>
+          <span class="side-lbl">Model providers</span>
+        </a>
+      </div>
+
+      <div class="side-divider" aria-hidden="true"></div>
+
+      <div class="side-group">
+        <div class="side-group-title">Environment</div>
+        <a class="side-item" href="/office" id="nav-office" data-tooltip="3D Office">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+          </span>
+          <span class="side-lbl">3D Office</span>
+          <span class="side-ext" aria-hidden="true">↗</span>
+        </a>
+      </div>
+
+      <div class="side-group side-chats-group" id="side-chats-group">
+        <div class="side-group-title">Chats</div>
+        <div class="side-chats-list" id="af-chat-list"></div>
+      </div>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="user-card">
+        <span class="user-avatar" id="me-avatar" aria-hidden="true">AF</span>
+        <div class="user-meta">
+          <span class="user-line" id="me">Loading…</span>
+        </div>
+      </div>
+      <div class="foot-actions">
+        <button class="rail-icon-btn foot-expand-btn" id="sidebar-expand-foot" type="button" title="Expand sidebar" aria-label="Expand sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
+        <button class="rail-icon-btn" id="logout" type="button" title="Sign out" aria-label="Sign out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </div>
+    </div>
   </aside>
+
   <main class="main" id="main">
-    <section class="content">
-      <div id="view-agents" hidden>
-      <header class="page-head">
-        <h1>Agents</h1>
-        <div class="row-btns af-head-actions">
-          <button class="btn primary" id="open-af">⚡ Agent Father</button>
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <button class="rail-icon-btn mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <div class="af-head-controls" id="af-head-controls">
+          <select id="af-session-select" aria-label="Saved chats"></select>
+          <button class="btn small ghost" id="af-del-chat" type="button" hidden title="Delete current chat">Delete</button>
+          <button class="btn small ghost" id="af-new-chat" type="button">+ New chat</button>
         </div>
-      </header>
-      <div class="panel">
-        <table class="agents" id="table">
-          <thead><tr><th>Agent</th><th>Channel</th><th>State</th><th>Last message</th><th>On / off</th><th>Actions</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-        <p class="empty" id="empty" hidden>No agents yet. Open <a href="#agent-father" id="empty-af">Agent Father</a> to create your first agent.</p>
       </div>
-      </div>
+    </header>
 
-      <div id="view-skills" hidden>
-        <header class="page-head">
-          <div><h1>Skills</h1>
-            <p class="page-sub">Your skills library. Turn on the skills your agents may use: when you create an agent with Agent Father, it lets you pick among the active ones only. Turning a skill off does not remove it from agents that already have it.</p></div>
-        </header>
-        <p class="error" id="skills-err" hidden></p>
-        <h2 class="lib-h">Tools</h2>
-        <p class="page-sub">Built-in tools of the OpenClaw and Hermes runtimes. Agent Father turns them on for an agent when you choose them.</p>
-        <div class="skill-grid" id="tool-grid"></div>
-        <div class="lib-head-row">
-          <div><h2 class="lib-h">Skills</h2>
-            <p class="page-sub">Instructions that teach an agent a way of working. Agent Factory's, some from Hermes Agent, and your own.</p></div>
-          <button class="btn primary" id="skill-new" type="button">+ New skill</button>
+    <div class="workspace-frame">
+      <section class="content" id="content">
+        <div id="view-agents" class="page-scroll" hidden>
+          <div class="page-inner">
+            <header class="page-head">
+              <div>
+                <h1 class="page-title">Agents</h1>
+                <p class="page-sub">Manage your isolated OpenClaw &amp; Hermes agents, switch them on/off, share links, or inspect live logs.</p>
+              </div>
+              <div class="row-btns af-head-actions">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <input id="agents-search" type="search" placeholder="Filter agents…" aria-label="Filter agents">
+                </div>
+                <button class="btn primary" id="open-af" type="button">⚡ Agent Father</button>
+              </div>
+            </header>
+            <div class="metrics-strip" id="agents-stats"></div>
+            <div class="panel table-panel">
+              <table class="agents" id="table">
+                <thead><tr><th>Agent</th><th>Channel</th><th>State</th><th>Last message</th><th>On / off</th><th>Actions</th></tr></thead>
+                <tbody id="rows"></tbody>
+              </table>
+              <p class="empty" id="empty" hidden>No agents yet. Open <a href="#agent-father" id="empty-af">Agent Father</a> to design and deploy your first agent.</p>
+            </div>
+          </div>
         </div>
-        <form class="panel custom-skill-form" id="skill-form" hidden>
-          <h3 id="skill-form-title">New skill</h3>
-          <label>Name<input name="name" maxlength="80" required placeholder="e.g. Refund policy"></label>
-          <label>Short description <small class="muted">(what it is for, shown to you and Agent Father)</small><input name="description" maxlength="250" placeholder="e.g. Explains our refund rules and collects what we need to process a refund."></label>
-          <label>Instructions for the agent<textarea name="instructions" rows="8" maxlength="4000" required placeholder="e.g. When a customer asks for a refund:&#10;1. Ask for the booking reference and the reason.&#10;2. Refunds are possible up to 14 days before departure; after that, offer a credit.&#10;3. Never promise a refund: say a team member will confirm within 48 hours."></textarea></label>
-          <p class="error" id="skill-form-err" hidden></p>
-          <div class="row-btns"><button class="btn primary" type="submit" id="skill-save">Save skill</button><button class="btn" type="button" id="skill-cancel">Cancel</button></div>
-        </form>
-        <div class="skill-grid" id="skill-grid"></div>
-        <h2 class="lib-h" id="unavail-h">Not available here</h2>
-        <div class="unavail" id="unavail-list"></div>
-      </div>
 
-      <div id="view-company" hidden>
-        <header class="page-head">
-          <div><h1>Company</h1>
-            <p class="page-sub">Who your agents work for. Every agent you create, by hand or with Agent Father, is told your company, its field of activity and what it does, and answers as a member of your team.</p></div>
-        </header>
-        <p class="prov-notice" id="company-notice" hidden></p>
-        <form class="panel company-form" id="company-form">
-          <label>Company name<input name="name" maxlength="80" required placeholder="e.g. Trip Composer"></label>
-          <label>Field of activity<input name="domain" maxlength="80" required list="company-domains" placeholder="e.g. Travel agency"></label>
-          <label>What the company does <small class="muted">(optional, helps the agents)</small>
-            <textarea name="description" maxlength="600" rows="4" placeholder="e.g. Tailor-made trips in Europe for families and small groups, booked online or by phone."></textarea></label>
-          <label class="tog"><input type="checkbox" name="apply_to_agents" checked> Update my running agents now <small class="muted">(they restart for a few seconds; their conversations and memory are kept)</small></label>
-          <p class="error" id="company-err" hidden></p>
-          <div class="row-btns"><button class="btn primary" type="submit" id="company-save">Save</button><span class="muted small" id="company-ok" hidden></span></div>
-        </form>
-      </div>
-
-      <div id="view-providers" hidden>
-        <header class="page-head">
-          <div><h1>Model providers</h1>
-            <p class="page-sub">Add the AI providers your agents can use, with your own keys. They belong to your account only: other accounts never see or use them.</p></div>
-        </header>
-        <p class="prov-notice" id="prov-notice" hidden></p>
-        <div class="prov-grid" id="prov-grid"></div>
-        <section class="af-prov-section">
-          <div class="af-prov-head">
-            <div>
-              <h2>Agent Father provider</h2>
-              <p class="page-sub">Dedicated AI provider and API key for Agent Father (isolated Hermes runtime) to edit agents, add skills &amp; features, and manage deployments.</p>
+        <div id="view-skills" class="page-scroll" hidden>
+          <div class="page-inner">
+            <header class="page-head">
+              <div>
+                <h1 class="page-title">Skills &amp; Tools</h1>
+                <p class="page-sub">Your capabilities library. Turn on the tools and skills your agents may use: Agent Father only offers active ones when building or updating agents.</p>
+              </div>
+            </header>
+            <p class="error" id="skills-err" hidden></p>
+            <h2 class="lib-h">Runtime Tools</h2>
+            <p class="page-sub">Built-in tools of OpenClaw and Hermes. Agent Father turns them on for an agent when requested and ready.</p>
+            <div class="skill-grid" id="tool-grid"></div>
+            <div class="lib-head-row">
+              <div>
+                <h2 class="lib-h">Skills Library</h2>
+                <p class="page-sub">Structured <code>SKILL.md</code> playbooks from Agent Factory, Hermes Agent, and your custom library.</p>
+              </div>
+              <button class="btn primary" id="skill-new" type="button">+ New skill</button>
             </div>
+            <form class="panel custom-skill-form" id="skill-form" hidden>
+              <h3 id="skill-form-title">New skill</h3>
+              <label>Name<input name="name" maxlength="80" required placeholder="e.g. Refund policy"></label>
+              <label>Short description <small class="muted">(shown to you and Agent Father)</small><input name="description" maxlength="250" placeholder="e.g. Explains our refund rules and collects what we need to process a refund."></label>
+              <label>Instructions for the agent<textarea name="instructions" rows="8" maxlength="4000" required placeholder="e.g. When a customer asks for a refund:&#10;1. Ask for the booking reference and the reason.&#10;2. Refunds are possible up to 14 days before departure; after that, offer a credit.&#10;3. Never promise a refund: say a team member will confirm within 48 hours."></textarea></label>
+              <p class="error" id="skill-form-err" hidden></p>
+              <div class="row-btns"><button class="btn primary" type="submit" id="skill-save">Save skill</button><button class="btn" type="button" id="skill-cancel">Cancel</button></div>
+            </form>
+            <div class="skill-grid" id="skill-grid"></div>
+            <h2 class="lib-h" id="unavail-h">Not available here</h2>
+            <div class="unavail" id="unavail-list"></div>
           </div>
-          <div id="af-prov-box"></div>
-        </section>
-        <section class="af-prov-section" id="af-chan-section">
-          <div class="af-prov-head">
-            <div>
-              <h2>Agent Father channels</h2>
-              <p class="page-sub">Connect Telegram or WhatsApp to control Agent Father directly from your phone or desktop. Activating a channel unlocks its button on the Agent Father page.</p>
-            </div>
-          </div>
-          <div class="prov-grid" id="af-chan-grid">
-            <div id="af-tg-slot"></div>
-            <div id="af-wa-slot"></div>
-          </div>
-        </section>
-        <p class="muted small prov-foot">Keys go straight to the deployment broker's secrets store and are checked with the provider. They are never stored in the database or shown again.</p>
-      </div>
+        </div>
 
-      <div id="view-agentfather">
-        <header class="page-head af-page-head">
-          <div class="af-title-row">
-            <h1>Agent Father</h1>
-            <span class="badge active" id="af-rt-badge" hidden></span>
+        <div id="view-company" class="page-scroll" hidden>
+          <div class="page-inner narrow">
+            <header class="page-head">
+              <div>
+                <h1 class="page-title">Company</h1>
+                <p class="page-sub">Who your agents represent. Every agent and Agent Father reads this profile so tone, workflows, and guardrails match your real business.</p>
+              </div>
+            </header>
+            <p class="prov-notice" id="company-notice" hidden></p>
+            <form class="panel company-form" id="company-form">
+              <label>Company name<input name="name" maxlength="80" required placeholder="e.g. Trip Composer"></label>
+              <label>Field of activity<input name="domain" maxlength="80" required list="company-domains" placeholder="e.g. Travel agency"></label>
+              <label>What the company does <small class="muted">(optional, grounds Agent Father &amp; agents)</small>
+                <textarea name="description" maxlength="600" rows="4" placeholder="e.g. Tailor-made trips in Europe for families and small groups, booked online or by phone."></textarea></label>
+              <label class="tog"><input type="checkbox" name="apply_to_agents" checked> <span>Update my running agents now <small class="muted">(restarts briefly; conversations and memory are preserved)</small></span></label>
+              <p class="error" id="company-err" hidden></p>
+              <div class="row-btns"><button class="btn primary" type="submit" id="company-save">Save company</button><span class="muted small" id="company-ok" hidden></span></div>
+            </form>
           </div>
-          <div class="row-btns af-head-actions">
-            <div class="af-chan-launchers" id="af-chan-launchers">
-              <span class="af-chan-wrap" id="af-wa-wrap" title="Connect WhatsApp QR in Model providers to activate">
-                <button class="btn af-chan-btn af-chan-wa" id="af-btn-whatsapp" type="button" disabled>
-                  <span class="af-chan-ico" id="af-btn-wa-ico" aria-hidden="true"></span>
-                  <span>WhatsApp</span>
-                  <span class="af-chan-dot" aria-hidden="true"></span>
+        </div>
+
+        <div id="view-providers" class="page-scroll" hidden>
+          <div class="page-inner">
+            <header class="page-head">
+              <div>
+                <h1 class="page-title">Model providers</h1>
+                <p class="page-sub">Connect your private AI provider keys, configure Agent Father's runtime model, and link Telegram or WhatsApp remote control.</p>
+              </div>
+            </header>
+            <p class="prov-notice" id="prov-notice" hidden></p>
+            <div class="prov-grid" id="prov-grid"></div>
+            <section class="af-prov-section">
+              <div class="af-prov-head">
+                <div>
+                  <h2>Agent Father orchestrator</h2>
+                  <p class="page-sub">Dedicated AI provider and model for Agent Father (isolated Hermes runtime) to architect agents, attach skills, and stage deployments.</p>
+                </div>
+              </div>
+              <div id="af-prov-box"></div>
+            </section>
+            <section class="af-prov-section" id="af-chan-section">
+              <div class="af-prov-head">
+                <div>
+                  <h2>Agent Father channels</h2>
+                  <p class="page-sub">Connect Telegram or WhatsApp to command Agent Father remotely from your phone or desktop. Activating a channel unlocks its launcher in the header.</p>
+                </div>
+              </div>
+              <div class="prov-grid" id="af-chan-grid">
+                <div id="af-tg-slot"></div>
+                <div id="af-wa-slot"></div>
+              </div>
+            </section>
+            <p class="muted small prov-foot">Keys are stored encrypted/isolated in the deployment broker's secrets store and validated directly with the provider. Never stored in Postgres or shown again.</p>
+          </div>
+        </div>
+
+        <div id="view-agentfather" class="af-workspace is-hero">
+          <div class="af-setup-wrap">
+            <p class="prov-notice" id="af-setup-notice" hidden></p>
+          </div>
+
+          <div class="af-hero" id="af-hero">
+            <h1 class="af-hero-title">What can I build for you?</h1>
+            <div class="af-starter-grid" id="af-starter-grid">
+              <button type="button" class="af-starter-card" data-starter="create">
+                <span class="starter-ico c-blue" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M9 10l-2 2 2 2M15 10l2 2-2 2M13 9l-2 6"/></svg>
+                </span>
+                <span class="starter-label">Create an agent</span>
+              </button>
+              <button type="button" class="af-starter-card" data-starter="skills">
+                <span class="starter-ico c-rose" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+                </span>
+                <span class="starter-label">Attach skills &amp; tools</span>
+              </button>
+              <button type="button" class="af-starter-card" data-starter="tune">
+                <span class="starter-ico c-green" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+                </span>
+                <span class="starter-label">Refine instructions</span>
+              </button>
+              <button type="button" class="af-starter-card" data-starter="fleet">
+                <span class="starter-ico c-amber" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5l5 2.5-5 2.5v-5Z"/></svg>
+                </span>
+                <span class="starter-label">Fleet &amp; channels</span>
+              </button>
+              <button type="button" class="af-starter-card" data-starter="more">
+                <span class="starter-ico c-muted" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18" cy="12" r="1.2" fill="currentColor"/></svg>
+                </span>
+                <span class="starter-label">Explore blueprints</span>
+              </button>
+            </div>
+            <div class="af-blueprints-tray" id="af-blueprints-tray" hidden></div>
+          </div>
+
+          <div class="af-thread-wrap" id="af-thread-wrap" hidden>
+            <div class="af-chat-body" id="af-chat-body"></div>
+          </div>
+
+          <div class="af-composer-dock" id="af-composer-dock">
+            <div class="af-popover-anchor">
+              <div class="af-slash-menu" id="af-slash-menu" hidden></div>
+              <div class="af-float-popover" id="af-plus-popover" hidden></div>
+              <div class="af-float-popover af-connect-pop" id="af-connect-popover" hidden>
+                <div class="pop-title">Channels &amp; Workspace</div>
+                <div class="pop-actions-row">
+                  <div class="af-chan-launchers" id="af-chan-launchers">
+                    <span class="af-chan-wrap" id="af-wa-wrap" title="Connect WhatsApp QR in Model providers to activate">
+                      <button class="btn af-chan-btn af-chan-wa" id="af-btn-whatsapp" type="button" disabled>
+                        <span class="af-chan-ico" id="af-btn-wa-ico" aria-hidden="true"></span>
+                        <span class="af-chan-text">WhatsApp</span>
+                        <span class="af-chan-dot" aria-hidden="true"></span>
+                      </button>
+                    </span>
+                    <span class="af-chan-wrap" id="af-tg-wrap" title="Add Telegram bot token in Model providers to activate">
+                      <button class="btn af-chan-btn af-chan-tg" id="af-btn-telegram" type="button" disabled>
+                        <span class="af-chan-ico" id="af-btn-tg-ico" aria-hidden="true"></span>
+                        <span class="af-chan-text">Telegram</span>
+                        <span class="af-chan-dot" aria-hidden="true"></span>
+                      </button>
+                    </span>
+                  </div>
+                  <div class="top-status-pill" id="top-status-pill">
+                    <button type="button" class="top-seg" id="top-company-btn" title="Company profile">Company</button>
+                    <span class="top-seg-sep" aria-hidden="true"></span>
+                    <button type="button" class="top-seg accent" id="top-agents-btn" title="View all agents">0 agents</button>
+                  </div>
+                </div>
+                <div class="pop-card" id="af-connect-summary"></div>
+                <button type="button" class="pop-link-btn" data-pop-goto="providers">
+                  <span>Open Model providers</span><span>→</span>
                 </button>
-              </span>
-              <span class="af-chan-wrap" id="af-tg-wrap" title="Add Telegram bot token in Model providers to activate">
-                <button class="btn af-chan-btn af-chan-tg" id="af-btn-telegram" type="button" disabled>
-                  <span class="af-chan-ico" id="af-btn-tg-ico" aria-hidden="true"></span>
-                  <span>Telegram</span>
-                  <span class="af-chan-dot" aria-hidden="true"></span>
-                </button>
-              </span>
+              </div>
             </div>
-            <select id="af-session-select" aria-label="Saved chats"></select>
-            <button class="btn" id="af-del-chat" type="button" hidden>Delete chat</button>
-            <button class="btn" id="af-new-chat" type="button">+ New chat</button>
+
+            <div class="af-composer-shell">
+              <div class="af-question-dock" id="af-question-dock" hidden></div>
+              <form class="af-composer" id="af-form">
+                <textarea id="af-input" rows="2" dir="auto" placeholder="Assign a task to Agent Father or type / for commands…"></textarea>
+
+                <div class="af-comp-bar">
+                  <div class="af-comp-left">
+                    <button type="button" class="comp-circle-btn" id="af-plus-btn" title="Agent blueprints &amp; quick tasks" aria-label="Agent blueprints">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                    </button>
+                    <button type="button" class="comp-connect-btn" id="af-connect-btn" title="Connected providers &amp; channels" aria-label="Connected providers and channels">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    </button>
+                  </div>
+                  <div class="af-comp-right">
+                    <button type="button" class="comp-tool-btn" id="af-refine-btn" title="Structure request into clear dimensions" aria-label="Structure prompt">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5"/></svg>
+                    </button>
+                    <button class="comp-send-btn" id="af-send" type="submit" title="Send message" aria-label="Send message">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
-        </header>
-        <p class="prov-notice" id="af-setup-notice" hidden></p>
-        <section class="panel af-chat-panel">
-          <div class="af-chat-body" id="af-chat-body"></div>
-          <div class="af-question-dock" id="af-question-dock" hidden></div>
-          <form class="af-composer" id="af-form">
-            <textarea id="af-input" rows="2" placeholder="Ask Agent Father anything — build an agent, edit configs, add skills or features…"></textarea>
-            <button class="btn primary" id="af-send" type="submit">Send</button>
-          </form>
-        </section>
-      </div>
-    </section>
-    <aside class="side" id="side" hidden>
-      <div class="side-head"><h2 id="side-title">AgentFather</h2><button class="icon" id="close" aria-label="Close">✕</button></div>
-      <div class="side-body" id="side-body"></div>
-    </aside>
+        </div>
+      </section>
+
+      <aside class="side" id="side" hidden>
+        <div class="side-head"><h2 id="side-title">Details</h2><button class="icon" id="close" aria-label="Close">✕</button></div>
+        <div class="side-body" id="side-body"></div>
+      </aside>
+    </div>
   </main>
+
 <datalist id="company-domains">
   <option value="Travel agency"><option value="E-commerce"><option value="Restaurant"><option value="Real estate">
   <option value="Health clinic"><option value="Law firm"><option value="Accounting"><option value="Software / SaaS">
@@ -187,6 +398,15 @@
       <button type="submit" class="btn primary" id="edit-dlg-save">Save changes</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="cmd-search-dlg" class="cmd-dlg">
+  <div class="cmd-search-head">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="cmd-search-input" type="search" placeholder="Jump to view, agent, or saved chat…" autocomplete="off">
+    <button type="button" class="icon" id="cmd-search-close" aria-label="Close">Esc</button>
+  </div>
+  <div class="cmd-search-results" id="cmd-search-results"></div>
 </dialog>
 
 <div id="share-radial-layer" class="share-radial-layer" hidden></div>

@@ -51,7 +51,7 @@ const KIND_LABEL: Record<string, [string, string]> = {
   'agent.completed': ['✅', 'Replied'],
   'agent.failed': ['⚠️', 'Failed'],
 };
-const COLORS = ['#3b5bdb', '#e8590c', '#2b8a3e', '#ae3ec9', '#1098ad', '#d6336c', '#f08c00', '#5c7cfa', '#0ca678', '#862e9c', '#c92a2a', '#495057'];
+const COLORS = ['#5b9bf8', '#e8590c', '#2b8a3e', '#ae3ec9', '#1098ad', '#d6336c', '#f08c00', '#748ffc', '#0ca678', '#b159d6', '#e04f4f', '#9aa4b4'];
 const RUNTIME = (r: string) => (r === 'hermes' ? 'Hermes' : 'OpenClaw');
 
 // ---------------------------------------------------------------- small helpers
@@ -1316,7 +1316,7 @@ async function talkToFather(text: string): Promise<void> {
       `/agent-father/chats/${chat.id}/messages`, {message: text});
     const reply = [...out.messages].reverse().find((m) => m.role === 'assistant')?.content ?? '';
     me.say = {text: reply || 'Done.', kind: 'agent', until: performance.now() / 1000 + Math.min(30, 10 + reply.length / 22)};
-    logLine(`<b style="color:#b08d2e">Agent Father</b> ${rich(reply)}`, 'agent');
+    logLine(`<b style="color:#e9c46a">Agent Father</b> ${rich(reply)}`, 'agent');
     const waiting = out.proposals.filter((p) => p.status === 'pending').length;
     if (waiting || out.pending_question) {
       logLine(`<span class="muted">${waiting ? `${waiting} proposal(s) waiting for your confirmation` : 'He asked you a question'} — answer in the <a href="/">dashboard</a>.</span>`);
