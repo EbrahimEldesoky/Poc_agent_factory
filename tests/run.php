@@ -8,6 +8,7 @@ require_once __DIR__ . '/../api/src/agentfather.php';
 require_once __DIR__ . '/../api/src/agent_ops.php';
 require_once __DIR__ . '/../api/src/agentfather_hermes.php';
 require_once __DIR__ . '/../api/src/agentfather_channels.php';
+require_once __DIR__ . '/../api/src/connectors.php';
 require_once __DIR__ . '/../api/src/jobs.php';
 require_once __DIR__ . '/../api/src/security.php';
 require_once __DIR__ . '/../api/src/office.php';
@@ -1823,6 +1824,292 @@ test('any agent on the shared WhatsApp number: resolve by code, private/stopped 
     $rows = [['state' => 'inactive'] + $nova];
     assert_throws(HttpError::class, fn() => wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '1', 'text' => 'hi']), 409);
     set_broker_handler(null);
+});
+
+test('Agent Father chats omit initial greeting and strip legacy greeting from older sessions', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $u = ['id' => $uid, 'tenant_id' => $tid];
+    $chats = [];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$chats): array {
+        if (str_starts_with($sql, 'INSERT INTO agentfather_chats')) {
+            $chats[$params[0]] = [
+                'id' => $params[0], 'tenant_id' => $params[1], 'user_id' => $params[2],
+                'title' => $params[3], 'channel' => $params[4], 'external_chat_id' => $params[5],
+                'hermes_session_id' => $params[6], 'messages' => $params[7],
+                'pending_question' => null, 'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:00:00Z',
+            ];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_chats WHERE id=?')) {
+            return ['rows' => isset($chats[$params[0]]) ? [$chats[$params[0]]] : []];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, channel, messages, created_at, updated_at FROM agentfather_chats')) {
+            return ['rows' => array_values($chats)];
+        }
+        return ['rows' => []];
+    }));
+
+    $created = af_chat_create($u);
+    assert_eq([], json_decode($created['messages'], true), 'new chats start with empty messages');
+
+    $legacyRow = [
+        'id' => 'dddddddd-dddd-4ddd-8ddd-999999999999',
+        'tenant_id' => $tid,
+        'user_id' => $uid,
+        'title' => 'Legacy',
+        'channel' => 'web',
+        'messages' => json_encode([
+            ['role' => 'assistant', 'content' => AF_HERMES_LEGACY_GREETING],
+            ['role' => 'user', 'content' => 'Create a bot'],
+        ]),
+        'pending_question' => null,
+        'created_at' => '2026-01-01T00:00:00Z',
+        'updated_at' => '2026-01-01T00:00:00Z',
+    ];
+    $out = af_chat_out($legacyRow);
+    assert_eq(1, count($out['messages']));
+    assert_eq('Create a bot', $out['messages'][0]['content']);
+});
+
+test('Connect apps: GitHub & Email secret isolation, SSRF guard, redaction, and live operations', function () {
+    $ghPat = 'ghp_' . str_repeat('AbCd1234', 4);
+    $finePat = 'github_pat_' . str_repeat('XyZ98765', 3);
+    assert_true(!str_contains(redact("token=$ghPat $finePat"), 'AbCd1234'));
+    assert_true(!str_contains(broker_redact("token=$ghPat $finePat"), 'XyZ98765'));
+
+    // SSRF protection blocks loopback, RFC1918, metadata IPs, internal hostnames, and private DNS resolution
+    assert_throws(HttpError::class, fn() => connector_assert_public_host('127.0.0.1'), 422);
+    assert_throws(HttpError::class, fn() => connector_assert_public_host('169.254.169.254'), 422);
+    assert_throws(HttpError::class, fn() => connector_assert_public_host('localhost'), 422);
+    assert_throws(HttpError::class, fn() => connector_assert_public_host('broker'), 422);
+    assert_throws(HttpError::class, fn() => connector_assert_public_host('db.internal'), 422);
+    assert_throws(HttpError::class, fn() => connector_assert_public_host("smtp.gmail.com\r\n"), 422);
+    assert_throws(HttpError::class, fn() => connector_assert_public_host('evil.example.com', fn() => ['10.0.0.5']), 422);
+    assert_eq('smtp.gmail.com', connector_assert_public_host('smtp.gmail.com', fn() => ['142.250.10.109']));
+
+    $dir = sys_get_temp_dir() . '/af_test_conn_' . bin2hex(random_bytes(4));
+    mkdir($dir, 0700, true);
+    try {
+        assert_throws(HttpError::class, fn() => store_github_connector('not-a-token', null, $dir, ''), 422);
+
+        $ghSt = store_github_connector($ghPat, fn() => ['login' => 'octocat', 'name' => 'The Octocat'], $dir, '');
+        assert_eq(true, $ghSt['configured']);
+        assert_eq('@octocat', $ghSt['account']);
+        assert_eq(0600, fileperms(connector_file('github', $dir, '')) & 0777);
+
+        // Tenant isolation: another scope does not see owner's connector
+        $otherScope = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+        assert_eq(false, connectors_status($dir, $otherScope)['github']['configured']);
+        assert_true(!str_contains(json_encode(connectors_status($dir, '')), $ghPat), 'status never leaks token');
+
+        $repos = github_connector_action('list_repos', ['limit' => 5], $dir, '', function (string $tok, string $m, string $p) use ($ghPat): array {
+            assert_eq($ghPat, $tok);
+            assert_eq('GET', $m);
+            assert_true(str_starts_with($p, '/user/repos'));
+            return [200, [['full_name' => 'octocat/hello', 'private' => false, 'description' => 'Demo', 'default_branch' => 'main', 'open_issues_count' => 1, 'html_url' => 'https://github.com/octocat/hello', 'updated_at' => '2026-01-01']]];
+        });
+        assert_eq('octocat/hello', $repos['repos'][0]['full_name']);
+
+        $fileRes = github_connector_action('read_file', ['repo' => 'octocat/hello', 'path' => 'README.md'], $dir, '', fn() => [200, [
+            'type' => 'file', 'size' => 12, 'encoding' => 'base64', 'content' => base64_encode("hi $ghPat"), 'html_url' => 'https://github.com/octocat/hello/blob/main/README.md',
+        ]]);
+        assert_true(!str_contains($fileRes['content'], 'AbCd1234'), 'read_file redacts leaked tokens');
+        assert_throws(HttpError::class, fn() => github_connector_action('read_file', ['repo' => 'octocat/hello', 'path' => '../secret'], $dir, ''), 422);
+
+        delete_connector_secret('github', $dir, '');
+        assert_eq(false, connectors_status($dir, '')['github']['configured']);
+
+        // Email connector: validation, 0600 storage, IMAP list, SMTP send + CRLF block
+        $emInput = [
+            'email' => 'ops@tripcomposer.example',
+            'password' => 'app-pass-1234',
+            'smtp_host' => 'smtp.gmail.com',
+            'smtp_port' => 465,
+            'imap_host' => 'imap.gmail.com',
+            'imap_port' => 993,
+        ];
+        $emSt = store_email_connector($emInput, fn() => null, fn() => ['142.250.10.109'], $dir, '');
+        assert_eq(true, $emSt['configured']);
+        assert_eq('ops@tripcomposer.example', $emSt['account']);
+        assert_eq(0600, fileperms(connector_file('email', $dir, '')) & 0777);
+        assert_true(!str_contains(json_encode(connectors_status($dir, '')), 'app-pass-1234'), 'status never leaks email password');
+
+        $inbox = email_connector_list_recent(2, $dir, '', function (array $cred, string $path, ?string $req): string {
+            if ($req === 'SEARCH ALL') return "* SEARCH 10 11\r\n";
+            if (str_contains($path, 'MAILINDEX=11')) return "From: Alice <alice@example.com>\r\nSubject: Booking #42\r\nDate: Mon, 1 Jun 2026\r\n\r\n";
+            return "From: Bob <bob@example.com>\r\nSubject: Question\r\nDate: Sun, 31 May 2026\r\n\r\n";
+        });
+        assert_eq(2, count($inbox['messages']));
+        assert_eq(11, $inbox['messages'][0]['seq']);
+        assert_eq('Booking #42', $inbox['messages'][0]['subject']);
+
+        assert_throws(HttpError::class, fn() => email_connector_send(['to' => 'a@b.com', 'subject' => "Bad\r\nBcc: x@y.com", 'body' => 'hi'], $dir, ''), 422);
+        $sentRaw = '';
+        $sentRes = email_connector_send(['to' => 'client@example.com', 'subject' => 'Confirmation', 'body' => 'Your trip is ready.'], $dir, '', function ($c, $to, $raw) use (&$sentRaw) {
+            $sentRaw = (string)$raw;
+        });
+        assert_eq(true, $sentRes['sent']);
+        assert_true(str_contains($sentRaw, 'To: <client@example.com>'));
+        assert_true(str_contains($sentRaw, 'Your trip is ready.'));
+    } finally {
+        array_map('unlink', glob("$dir/*") ?: []);
+        @unlink("$dir/.secrets.lock");
+        @rmdir($dir);
+    }
+});
+
+test('Connect apps API & MCP tools: browser toggle, Coming soon catalog, and email_send Action Card', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $u = ['id' => $uid, 'tenant_id' => $tid, 'email' => 'owner@acme.test', 'role' => 'owner'];
+    $GLOBALS['af_key_scope'] = '';
+    $accountSkills = [];
+    $proposals = [];
+    $policies = [];
+    $brokerCalls = [];
+
+    set_pdo(new MockPdo(function (string $sql, array $params) use ($tid, &$accountSkills, &$proposals, &$policies): array {
+        if (str_contains($sql, 'FROM users WHERE email=')) {
+            return ['rows' => [['tenant_id' => $tid]]];
+        }
+        if (str_contains($sql, 'FROM agentfather_channels') && str_starts_with($sql, 'SELECT')) {
+            $k = $params[2];
+            return ['rows' => isset($policies[$k]) ? [$policies[$k]] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO agentfather_channels')) {
+            $k = $params[2];
+            if (!isset($policies[$k])) {
+                $policies[$k] = [
+                    'tenant_id' => $params[0], 'user_id' => $params[1], 'channel' => $k,
+                    'access_mode' => $params[3], 'allowed_users' => '[]', 'paired_users' => '[]',
+                    'pairing_token' => $params[4],
+                ];
+            }
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT skill_id, enabled FROM account_skills')) {
+            return ['rows' => array_values($accountSkills)];
+        }
+        if (str_starts_with($sql, 'INSERT INTO account_skills')) {
+            $accountSkills[$params[1]] = ['skill_id' => $params[1], 'enabled' => $params[2] === 'true'];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO agentfather_proposals')) {
+            $proposals[$params[0]] = [
+                'id' => $params[0], 'chat_id' => $params[1], 'tenant_id' => $params[2], 'user_id' => $params[3],
+                'agent_id' => $params[4], 'action_type' => $params[5], 'title' => $params[6], 'summary' => $params[7],
+                'payload' => $params[8], 'status' => 'pending', 'result_note' => null,
+                'created_at' => '2026-01-01T00:00:00Z', 'applied_at' => null,
+            ];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_proposals WHERE id=?')) {
+            return ['rows' => isset($proposals[$params[0]]) ? [$proposals[$params[0]]] : []];
+        }
+        if (str_starts_with($sql, "UPDATE agentfather_proposals SET status='applied'")) {
+            $proposals[$params[2]]['status'] = 'applied';
+            $proposals[$params[2]]['result_note'] = $params[1];
+            return ['rows' => [$proposals[$params[2]]]];
+        }
+        return ['rows' => []];
+    }));
+
+    $emailConfigured = false;
+    set_broker_handler(function (string $method, string $path, ?array $json) use (&$emailConfigured, &$brokerCalls): array {
+        $brokerCalls[] = [$method, $path, $json];
+        if ($method === 'GET' && $path === '/connectors') {
+            return [
+                'github' => ['id' => 'github', 'configured' => false, 'account' => null],
+                'email' => ['id' => 'email', 'configured' => $emailConfigured, 'account' => $emailConfigured ? 'team@acme.test' : null],
+            ];
+        }
+        if ($method === 'GET' && $path === '/agentfather/channels') {
+            return ['gateway_reachable' => true, 'telegram' => ['configured' => false, 'running' => false], 'whatsapp' => ['status' => 'disconnected', 'connected' => false]];
+        }
+        if ($method === 'POST' && $path === '/connectors/email/send') {
+            return ['sent' => true, 'from' => 'team@acme.test', 'to' => $json['to'], 'subject' => $json['subject']];
+        }
+        return [];
+    });
+
+    try {
+        $sum = connectors_set_browser($u, true);
+        assert_eq(true, $sum['browser']['enabled']);
+        assert_true(in_array('shopify', array_column($sum['coming_soon'], 'id'), true));
+        assert_true(in_array('gmail', array_column($sum['coming_soon'], 'id'), true));
+
+        $sumOff = connectors_set_browser($u, false);
+        assert_eq(false, $sumOff['browser']['enabled']);
+
+        $ctx = ['chat_id' => '11111111-1111-4111-8111-111111111111', 'tenant_id' => $tid, 'user_id' => $uid];
+        assert_throws(HttpError::class, fn() => mcp_call_tool('propose_send_email', [
+            'to' => 'user@example.com', 'subject' => 'Hi', 'body' => 'Test',
+        ], $ctx), 409);
+
+        $emailConfigured = true;
+        $appsRes = mcp_call_tool('list_connected_apps', [], $ctx);
+        assert_eq(true, $appsRes['email']['configured']);
+
+        $staged = mcp_call_tool('propose_send_email', [
+            'to' => 'user@example.com', 'subject' => 'Booking update', 'body' => 'Confirmed for Friday.',
+        ], $ctx);
+        assert_eq('pending_confirmation', $staged['status']);
+        assert_eq('email_send', $staged['action_type']);
+
+        $applied = af_apply_proposal($staged['proposal_id'], $u);
+        assert_eq('applied', $applied['proposal']['status']);
+        assert_true(str_contains((string)$applied['proposal']['result_note'], 'user@example.com'));
+    } finally {
+        set_broker_handler(null);
+        unset($GLOBALS['af_key_scope']);
+    }
+});
+
+test('Voice input transcription: validation, tenant isolation, Groq Whisper and Gemini Flash paths', function () {
+    $dir = sys_get_temp_dir() . '/af_test_voice_' . bin2hex(random_bytes(4));
+    mkdir($dir, 0700, true);
+    $audioB64 = base64_encode('RIFF....WAVEfmt ....');
+    try {
+        assert_throws(HttpError::class, fn() => voice_transcribe(['audio_base64' => '', 'mime_type' => 'audio/webm'], $dir, ''), 422);
+        assert_throws(HttpError::class, fn() => voice_transcribe(['audio_base64' => $audioB64, 'mime_type' => 'text/plain'], $dir, ''), 422);
+        assert_throws(HttpError::class, fn() => voice_transcribe(['audio_base64' => $audioB64, 'mime_type' => 'audio/webm'], $dir, ''), 409);
+
+        $groqKey = 'gsk_' . str_repeat('v', 30);
+        $gemKey = 'AIza' . str_repeat('v', 35);
+        file_put_contents(provider_file('groq', $dir, ''), json_encode(['kind' => 'api_key', 'value' => $groqKey]));
+        chmod(provider_file('groq', $dir, ''), 0600);
+
+        // Tenant isolation: another tenant cannot use owner's key
+        $otherScope = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+        assert_throws(HttpError::class, fn() => voice_transcribe(['audio_base64' => $audioB64, 'mime_type' => 'audio/webm'], $dir, $otherScope), 409);
+
+        $groqRes = voice_transcribe(['audio_base64' => $audioB64, 'mime_type' => 'audio/webm;codecs=opus'], $dir, '', function (string $prov, string $key, string $mime) use ($groqKey): array {
+            assert_eq('groq', $prov);
+            assert_eq($groqKey, $key);
+            assert_eq('audio/webm', $mime);
+            return [200, json_encode(['text' => "Create a support agent $groqKey"])];
+        });
+        assert_eq('groq', $groqRes['provider']);
+        assert_eq('whisper-large-v3-turbo', $groqRes['model']);
+        assert_true(!str_contains($groqRes['text'], $groqKey), 'voice_transcribe redacts leaked keys');
+
+        file_put_contents(provider_file('gemini', $dir, $otherScope), json_encode(['kind' => 'api_key', 'value' => $gemKey]));
+        chmod(provider_file('gemini', $dir, $otherScope), 0600);
+        $gemRes = voice_transcribe(['audio_base64' => $audioB64, 'mime_type' => 'audio/ogg'], $dir, $otherScope, function (string $prov, string $key, string $mime) use ($gemKey): array {
+            assert_eq('gemini', $prov);
+            assert_eq($gemKey, $key);
+            assert_eq('audio/ogg', $mime);
+            return [200, json_encode(['candidates' => [['content' => ['parts' => [['text' => 'مرحبا، أريد إنشاء وكيل جديد']]]]]])];
+        });
+        assert_eq('gemini', $gemRes['provider']);
+        assert_eq('gemini-2.5-flash', $gemRes['model']);
+        assert_eq('مرحبا، أريد إنشاء وكيل جديد', $gemRes['text']);
+    } finally {
+        array_map('unlink', glob("$dir/*") ?: []);
+        @unlink("$dir/.secrets.lock");
+        @rmdir($dir);
+    }
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

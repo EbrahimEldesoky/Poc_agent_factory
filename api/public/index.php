@@ -14,6 +14,7 @@ require_once __DIR__ . '/../src/agent_ops.php';
 require_once __DIR__ . '/../src/agentfather_hermes.php';
 require_once __DIR__ . '/../src/agentfather_channels.php';
 require_once __DIR__ . '/../src/company.php';
+require_once __DIR__ . '/../src/connectors.php';
 
 const COOKIE = 'af_session';
 const PROVIDER_IDS = ['anthropic', 'gemini', 'groq', 'tavily']; // tavily: web search key (Hermes agents)
@@ -49,19 +50,38 @@ function fail(int $code, string $detail): never
     throw new HttpError($detail, $code);
 }
 
-/** Request body as an array. Bad input never echoes submitted values back (they may hold a token). */
-function body(): array
+const DEFAULT_MAX_BODY_BYTES = 1048576; // 1 MB default JSON ceiling
+const VOICE_MAX_BODY_BYTES = 18874368; // 18 MB ceiling reserved for /api/voice/transcribe
+
+function read_raw_body(int $maxBytes = DEFAULT_MAX_BODY_BYTES): string
 {
-    $d = json_decode(file_get_contents('php://input') ?: '', true);
+    $lenHeader = $_SERVER['CONTENT_LENGTH'] ?? '';
+    if (is_string($lenHeader) && ctype_digit($lenHeader) && (int)$lenHeader > $maxBytes) {
+        fail(413, 'Request body is too large.');
+    }
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+    if ($raw === false) {
+        return '';
+    }
+    if (strlen($raw) > $maxBytes) {
+        fail(413, 'Request body is too large.');
+    }
+    return $raw;
+}
+
+/** Request body as an array. Bad input never echoes submitted values back (they may hold a token). */
+function body(int $maxBytes = DEFAULT_MAX_BODY_BYTES): array
+{
+    $d = json_decode(read_raw_body($maxBytes), true);
     if (!is_array($d)) {
         fail(422, 'Invalid request: body must be a JSON object');
     }
     return $d;
 }
 
-function optional_body(): array
+function optional_body(int $maxBytes = DEFAULT_MAX_BODY_BYTES): array
 {
-    $raw = trim(file_get_contents('php://input') ?: '');
+    $raw = trim(read_raw_body($maxBytes));
     if ($raw === '') {
         return [];
     }
@@ -452,6 +472,35 @@ if ($route('GET', '/api/skills/catalog')) {
     ]);
 }
 
+// ---------------------------------------------------------------- Connect apps (live connectors & Coming soon catalog)
+if ($route('GET', '/api/connectors')) {
+    json_out(connectors_summary($u));
+}
+
+if ($route('PUT', '/api/connectors/browser')) {
+    $b = body();
+    if (!is_bool($b['enabled'] ?? null)) {
+        fail(422, 'Send {"enabled": true|false}.');
+    }
+    json_out(connectors_set_browser($u, $b['enabled']));
+}
+
+if ($route('PUT', '/api/connectors/github')) {
+    json_out(connectors_connect_github($u, body()));
+}
+
+if ($route('DELETE', '/api/connectors/github')) {
+    json_out(connectors_disconnect_github($u));
+}
+
+if ($route('PUT', '/api/connectors/email')) {
+    json_out(connectors_connect_email($u, body()));
+}
+
+if ($route('DELETE', '/api/connectors/email')) {
+    json_out(connectors_disconnect_email($u));
+}
+
 // ---------------------------------------------------------------- Agent Father provider & Hermes workspace
 if ($route('GET', '/api/agent-father/provider')) {
     try {
@@ -524,6 +573,28 @@ if ($route('POST', '/api/agent-father/chats/([0-9a-f-]+)/messages')) {
     $b = body();
     $msg = is_string($b['message'] ?? null) ? $b['message'] : '';
     json_out(af_chat_send_message($m[1], $u, $msg));
+}
+
+if ($route('POST', '/api/voice/transcribe')) {
+    $ct = strtolower(trim((string)($_SERVER['CONTENT_TYPE'] ?? '')));
+    if (str_starts_with($ct, 'audio/')) {
+        $raw = read_raw_body(12 * 1024 * 1024);
+        $payload = [
+            'audio_base64' => base64_encode($raw),
+            'mime_type' => $ct,
+            'provider' => is_string($_GET['provider'] ?? null) ? $_GET['provider'] : 'auto',
+            'language' => is_string($_GET['language'] ?? null) ? $_GET['language'] : '',
+        ];
+    } else {
+        $b = body(VOICE_MAX_BODY_BYTES);
+        $payload = [
+            'audio_base64' => is_string($b['audio_base64'] ?? null) ? $b['audio_base64'] : '',
+            'mime_type' => is_string($b['mime_type'] ?? null) ? $b['mime_type'] : 'audio/webm',
+            'provider' => is_string($b['provider'] ?? null) ? $b['provider'] : 'auto',
+            'language' => is_string($b['language'] ?? null) ? $b['language'] : '',
+        ];
+    }
+    json_out(broker('POST', '/voice/transcribe', $payload, key_scope_query(), 45));
 }
 
 if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/apply')) {

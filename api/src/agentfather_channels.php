@@ -119,8 +119,19 @@ function af_channel_policy_row(array $u, string $channel): array
             $channel
         );
     }
-    $row['allowed_users'] = is_string($row['allowed_users']) ? (json_decode($row['allowed_users'], true) ?: []) : (array)$row['allowed_users'];
-    $row['paired_users'] = is_string($row['paired_users']) ? (json_decode($row['paired_users'], true) ?: []) : (array)$row['paired_users'];
+    if (!is_array($row)) {
+        $row = [
+            'tenant_id' => $u['tenant_id'],
+            'user_id' => $u['id'],
+            'channel' => $channel,
+            'access_mode' => $defaultMode,
+            'allowed_users' => [],
+            'paired_users' => [],
+            'pairing_token' => $pairingToken,
+        ];
+    }
+    $row['allowed_users'] = is_string($row['allowed_users'] ?? null) ? (json_decode($row['allowed_users'], true) ?: []) : (array)($row['allowed_users'] ?? []);
+    $row['paired_users'] = is_string($row['paired_users'] ?? null) ? (json_decode($row['paired_users'], true) ?: []) : (array)($row['paired_users'] ?? []);
     if ($channel === 'telegram' && empty($row['pairing_token'])) {
         $tok = bin2hex(random_bytes(16));
         q(

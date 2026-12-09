@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/connectors.php';
+
 const SECRETS_DIR = '/secrets';
 const STATE_DIR = '/home/node/.openclaw';
 const SOCK = '/var/run/docker.sock';
@@ -52,6 +54,7 @@ function broker_redact(string $text): string
     $text = preg_replace('/\b\d{5,15}:[A-Za-z0-9_-]{30,50}\b/', '[redacted]', $text) ?? $text;
     $text = preg_replace('/sk-[A-Za-z0-9_\-]{20,}/', '[redacted]', $text) ?? $text;
     $text = preg_replace('/\bAIza[A-Za-z0-9_\-]{20,}\b|\bgsk_[A-Za-z0-9_\-]{20,}\b/', '[redacted]', $text) ?? $text;
+    $text = preg_replace('/\b(?:gh[pous]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/', '[redacted]', $text) ?? $text;
     $bt = getenv('BROKER_TOKEN');
     if (is_string($bt) && strlen($bt) >= 8) {
         $text = str_replace($bt, '[redacted]', $text);
@@ -1712,12 +1715,15 @@ Whenever the user asks to create, edit, configure, or explore an agent (or sends
    - **Never ask the user to paste a Telegram bot token in normal conversation.** `propose_create_agent` shows a secure confirmation prompt where the token goes straight to the secrets store.
 
 ## What You Can Do
-1. **Inspect & Audit**: `get_company_profile`, `list_agents`, `get_agent`, `get_agent_logs`, `list_connected_providers`, `list_skill_catalog`.
+1. **Inspect & Audit**: `get_company_profile`, `list_agents`, `get_agent`, `get_agent_logs`, `list_connected_providers`, `list_skill_catalog`, `list_connected_apps`.
 2. **Create New Agents**: `propose_create_agent`.
 3. **Edit Existing Agents**: `propose_edit_agent` (name, job, instructions, prohibited tasks, model, runtime, allowed Telegram users).
 4. **Manage Skills**: `propose_manage_skills` (attach catalog skills or write custom `SKILL.md` skills, toggle, remove).
 5. **Manage Features**: `propose_manage_features` (`memory`, `web_search`, `reasoning`, `auto_escalate`, `response_style`, `welcome_message`).
 6. **Control Lifecycle**: `propose_switch_agent`, `propose_redeploy_agent`, `propose_delete_agent`.
+7. **Connected Apps (when connected in Connect apps)**:
+   - **GitHub**: `github_list_repos`, `github_list_issues`, `github_create_issue`, `github_read_file`.
+   - **Email (SMTP/IMAP)**: `email_list_recent` (read recent inbox headers), `propose_send_email` (always stage an Action Card for owner approval before sending any email).
 
 ## Talking to agents on WhatsApp
 Every agent answers on **Telegram** (its own bot) **and on WhatsApp**, through the platform's shared WhatsApp number, as soon as the owner has linked WhatsApp in Model providers. Never say WhatsApp is not supported.
@@ -1908,4 +1914,143 @@ function ensure_agentfather_runtime(
         sleep(1);
     }
     fail(504, 'Agent Father runtime did not become healthy within 60 seconds.');
+}
+
+/**
+ * Transcribes short voice notes using the account's Groq (Whisper) or Gemini (Flash) free-tier API key.
+ * Keys never leave broker; audio bytes are decoded and forwarded directly to the selected provider.
+ */
+function voice_transcribe(array $input, string $secretsDir = SECRETS_DIR, string $scope = '', ?callable $transport = null): array
+{
+    $b64 = is_string($input['audio_base64'] ?? null) ? trim($input['audio_base64']) : '';
+    $rawMime = is_string($input['mime_type'] ?? null) ? strtolower(trim($input['mime_type'])) : 'audio/webm';
+    $baseMime = strtolower(trim(explode(';', $rawMime)[0]));
+    $mimeExts = [
+        'audio/webm' => 'webm',
+        'audio/ogg' => 'ogg',
+        'audio/mp4' => 'm4a',
+        'audio/x-m4a' => 'm4a',
+        'audio/mpeg' => 'mp3',
+        'audio/mp3' => 'mp3',
+        'audio/wav' => 'wav',
+        'audio/x-wav' => 'wav',
+        'audio/flac' => 'flac',
+    ];
+    if (!isset($mimeExts[$baseMime])) {
+        fail(422, 'Unsupported audio format.');
+    }
+    if ($b64 === '') {
+        fail(422, 'Audio recording is empty.');
+    }
+    $bytes = base64_decode($b64, true);
+    if ($bytes === false || $bytes === '') {
+        fail(422, 'Invalid audio encoding.');
+    }
+    if (strlen($bytes) > 12 * 1024 * 1024) {
+        fail(413, 'Audio recording is too large (max 12 MB).');
+    }
+
+    $requested = is_string($input['provider'] ?? null) ? strtolower(trim($input['provider'])) : 'auto';
+    if (!in_array($requested, ['auto', 'groq', 'gemini'], true)) {
+        fail(422, 'Unsupported voice transcription provider.');
+    }
+    $lang = is_string($input['language'] ?? null) ? trim($input['language']) : '';
+    if ($lang !== '' && !preg_match('/^[a-z]{2}(?:-[A-Z]{2})?$/', $lang)) {
+        $lang = '';
+    }
+
+    $groqCred = provider_credential('groq', $secretsDir, $scope) ?? af_provider_credential('groq', $secretsDir, $scope);
+    $geminiCred = provider_credential('gemini', $secretsDir, $scope) ?? af_provider_credential('gemini', $secretsDir, $scope);
+    $chosen = match ($requested) {
+        'groq' => $groqCred !== null ? 'groq' : fail(409, 'Groq API key is not connected in Model providers.'),
+        'gemini' => $geminiCred !== null ? 'gemini' : fail(409, 'Gemini API key is not connected in Model providers.'),
+        default => $groqCred !== null ? 'groq' : ($geminiCred !== null ? 'gemini' : fail(409, 'Connect a free Groq or Gemini API key in Model providers to enable voice input.')),
+    };
+
+    if ($chosen === 'groq') {
+        $key = $groqCred['value'];
+        if ($transport !== null) {
+            [$code, $respBody] = $transport('groq', $key, $baseMime, $bytes, $lang);
+        } else {
+            $tmp = tempnam(sys_get_temp_dir(), 'af_stt_');
+            if ($tmp === false) {
+                fail(500, 'Could not allocate temporary audio buffer.');
+            }
+            $audioFile = $tmp . '.' . $mimeExts[$baseMime];
+            @rename($tmp, $audioFile);
+            try {
+                file_put_contents($audioFile, $bytes);
+                $postFields = [
+                    'file' => new CURLFile($audioFile, $baseMime, 'voice.' . $mimeExts[$baseMime]),
+                    'model' => 'whisper-large-v3-turbo',
+                    'response_format' => 'json',
+                ];
+                if ($lang !== '') {
+                    $postFields['language'] = $lang;
+                }
+                $ch = curl_init('https://api.groq.com/openai/v1/audio/transcriptions');
+                curl_setopt_array($ch, [
+                    CURLOPT_POST => true,
+                    CURLOPT_HTTPHEADER => ["Authorization: Bearer $key"],
+                    CURLOPT_POSTFIELDS => $postFields,
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT => 30,
+                    CURLOPT_CONNECTTIMEOUT => 8,
+                ]);
+                $respBody = (string)curl_exec($ch);
+                $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+                curl_close($ch);
+            } finally {
+                @unlink($audioFile);
+            }
+        }
+        if ($code < 200 || $code >= 300) {
+            fail($code === 401 || $code === 403 ? 422 : 502, 'Groq transcription failed. Check your Groq API key in Model providers.');
+        }
+        $data = json_decode((string)$respBody, true);
+        $text = is_string($data['text'] ?? null) ? trim($data['text']) : '';
+        return ['text' => broker_redact($text), 'provider' => 'groq', 'model' => 'whisper-large-v3-turbo'];
+    }
+
+    $key = $geminiCred['value'];
+    if ($transport !== null) {
+        [$code, $respBody] = $transport('gemini', $key, $baseMime, $bytes, $lang);
+    } else {
+        $prompt = 'Transcribe the spoken audio verbatim into plain text in its original language. Output only the transcription with no quotes, commentary, or timestamps.';
+        $payload = json_encode([
+            'contents' => [[
+                'parts' => [
+                    ['inline_data' => ['mime_type' => $baseMime, 'data' => base64_encode($bytes)]],
+                    ['text' => $prompt],
+                ],
+            ]],
+            'generationConfig' => ['temperature' => 0],
+        ], JSON_UNESCAPED_SLASHES);
+        $ch = curl_init('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json', "x-goog-api-key: $key"],
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 35,
+            CURLOPT_CONNECTTIMEOUT => 8,
+        ]);
+        $respBody = (string)curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+    }
+    if ($code < 200 || $code >= 300) {
+        fail($code === 401 || $code === 403 ? 422 : 502, 'Gemini transcription failed. Check your Gemini API key in Model providers.');
+    }
+    $data = json_decode((string)$respBody, true);
+    $parts = $data['candidates'][0]['content']['parts'] ?? [];
+    $text = '';
+    if (is_array($parts)) {
+        foreach ($parts as $p) {
+            if (is_string($p['text'] ?? null)) {
+                $text .= $p['text'];
+            }
+        }
+    }
+    return ['text' => broker_redact(trim($text)), 'provider' => 'gemini', 'model' => 'gemini-2.5-flash'];
 }

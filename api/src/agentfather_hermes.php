@@ -12,9 +12,11 @@ require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/agent_ops.php';
+require_once __DIR__ . '/connectors.php';
 
 /** Advisory lock class for Agent Father turns (the second key is the account). */
 const AF_TURN_LOCK_CLASS = 74_062_211;
+const AF_HERMES_LEGACY_GREETING = "Hi, I'm Agent Father. Tell me what kind of agent you'd like to build or update, and I'll walk through the options with you.";
 
 /** @internal Allows unit/contract tests to mock the isolated Hermes HTTP API server. */
 function set_hermes_handler(?callable $handler): void
@@ -209,8 +211,7 @@ function af_chat_create(array $u, string $channel = 'web', ?string $externalChat
 {
     $id = uuid4();
     $hermesSid = 'af_' . str_replace('-', '', $id);
-    $greeting = "Hi, I'm Agent Father. Tell me what kind of agent you'd like to build or update, and I'll walk through the options with you.";
-    $msgs = [['role' => 'assistant', 'content' => $greeting]];
+    $msgs = [];
     q(
         'INSERT INTO agentfather_chats(id, tenant_id, user_id, title, channel, external_chat_id, hermes_session_id, messages) VALUES (?,?,?,?,?,?,?,?::jsonb)',
         $id,
@@ -263,11 +264,18 @@ function af_chat_out(array $chat): array
         ? (is_string($chat['pending_question']) ? json_decode($chat['pending_question'], true) : $chat['pending_question'])
         : null;
     $sessions = af_chat_list(['id' => $chat['user_id'], 'tenant_id' => $chat['tenant_id']]);
+    $msgs = is_string($chat['messages']) ? json_decode($chat['messages'], true) : $chat['messages'];
+    if (!is_array($msgs)) {
+        $msgs = [];
+    }
+    if (($msgs[0]['role'] ?? '') === 'assistant' && ($msgs[0]['content'] ?? '') === AF_HERMES_LEGACY_GREETING) {
+        array_shift($msgs);
+    }
     return [
         'id' => $chat['id'],
         'title' => $chat['title'],
         'channel' => $chat['channel'] ?? 'web',
-        'messages' => is_string($chat['messages']) ? json_decode($chat['messages'], true) : $chat['messages'],
+        'messages' => array_values($msgs),
         'pending_question' => is_array($pendingQ) ? $pendingQ : null,
         'proposals' => array_map('af_proposal_out', $proposals),
         'sessions' => $sessions,
@@ -413,6 +421,10 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
             case 'delete':
                 $res = delete_agent_now((string)$p['agent_id'], $u);
                 $note = "Deletion queued for {$res['name']}.";
+                break;
+            case 'email_send':
+                $sent = connectors_email_send($u, $payload);
+                $note = "Email sent to {$sent['to']} from {$sent['from']}.";
                 break;
             default:
                 api_fail(422, 'Unsupported proposal action');
@@ -635,6 +647,79 @@ function af_mcp_tools(): array
                 'type' => 'object',
                 'properties' => ['agent' => ['type' => 'string', 'description' => 'Agent UUID or name']],
                 'required' => ['agent'],
+            ],
+        ],
+        [
+            'name' => 'list_connected_apps',
+            'description' => 'Inspect which external apps are connected in Connect apps (WhatsApp, Telegram, My Browser, Email SMTP/IMAP, GitHub) and which are Coming soon.',
+            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
+        ],
+        [
+            'name' => 'github_list_repos',
+            'description' => 'List repositories accessible to the connected GitHub account.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => ['limit' => ['type' => 'integer', 'description' => 'Max repositories (1-30, default 15)']],
+            ],
+        ],
+        [
+            'name' => 'github_list_issues',
+            'description' => 'List issues or pull requests in a GitHub repository (owner/repo).',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'repo' => ['type' => 'string', 'description' => 'Repository in owner/repo format'],
+                    'state' => ['type' => 'string', 'enum' => ['open', 'closed', 'all']],
+                    'limit' => ['type' => 'integer'],
+                ],
+                'required' => ['repo'],
+            ],
+        ],
+        [
+            'name' => 'github_create_issue',
+            'description' => 'Create a new issue in a connected GitHub repository.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'repo' => ['type' => 'string', 'description' => 'Repository in owner/repo format'],
+                    'title' => ['type' => 'string', 'description' => 'Issue title (1-250 chars)'],
+                    'body' => ['type' => 'string', 'description' => 'Optional Markdown issue description'],
+                ],
+                'required' => ['repo', 'title'],
+            ],
+        ],
+        [
+            'name' => 'github_read_file',
+            'description' => 'Read a file or directory listing from a connected GitHub repository.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'repo' => ['type' => 'string', 'description' => 'Repository in owner/repo format'],
+                    'path' => ['type' => 'string', 'description' => 'File or directory path'],
+                    'ref' => ['type' => 'string', 'description' => 'Optional branch or commit SHA'],
+                ],
+                'required' => ['repo', 'path'],
+            ],
+        ],
+        [
+            'name' => 'email_list_recent',
+            'description' => 'Fetch headers (From, Subject, Date) of recent messages from the connected Email (IMAP) inbox.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => ['limit' => ['type' => 'integer', 'description' => 'Number of recent emails (1-15, default 8)']],
+            ],
+        ],
+        [
+            'name' => 'propose_send_email',
+            'description' => 'Stage an Action Card proposal for owner approval to send an email via the connected Email (SMTP) account.',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'to' => ['type' => 'string', 'description' => 'Recipient email address'],
+                    'subject' => ['type' => 'string', 'description' => 'Single-line subject (1-200 chars)'],
+                    'body' => ['type' => 'string', 'description' => 'Plain-text email message body'],
+                ],
+                'required' => ['to', 'subject', 'body'],
             ],
         ],
     ];
@@ -965,6 +1050,59 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
             return mcp_create_proposal($ctx, $a['id'], 'delete', "Delete agent: {$a['name']}", "Permanently stop {$a['name']} ({$a['channel_account']}) and remove its container, volume, and bot token.", [
                 'agent_name' => $a['name'],
+            ]);
+
+        case 'list_connected_apps':
+            return connectors_summary($u);
+
+        case 'github_list_repos':
+            return connectors_github_action($u, 'list_repos', ['limit' => (int)($args['limit'] ?? 15)]);
+
+        case 'github_list_issues':
+            return connectors_github_action($u, 'list_issues', [
+                'repo' => (string)($args['repo'] ?? ''),
+                'state' => (string)($args['state'] ?? 'open'),
+                'limit' => (int)($args['limit'] ?? 15),
+            ]);
+
+        case 'github_create_issue':
+            return connectors_github_action($u, 'create_issue', [
+                'repo' => (string)($args['repo'] ?? ''),
+                'title' => (string)($args['title'] ?? ''),
+                'body' => (string)($args['body'] ?? ''),
+            ]);
+
+        case 'github_read_file':
+            return connectors_github_action($u, 'read_file', [
+                'repo' => (string)($args['repo'] ?? ''),
+                'path' => (string)($args['path'] ?? ''),
+                'ref' => (string)($args['ref'] ?? ''),
+            ]);
+
+        case 'email_list_recent':
+            return connectors_email_list($u, (int)($args['limit'] ?? 8));
+
+        case 'propose_send_email':
+            $to = trim((string)($args['to'] ?? ''));
+            $subject = trim((string)($args['subject'] ?? ''));
+            $emailBody = trim((string)($args['body'] ?? ''));
+            if ($to === '' || preg_match('/[\r\n\0]/', $to) || filter_var($to, FILTER_VALIDATE_EMAIL) === false) {
+                api_fail(422, 'Specify a valid recipient email address.');
+            }
+            if ($subject === '' || preg_match('/[\r\n\0]/', $subject) || mb_strlen($subject) > 200) {
+                api_fail(422, 'Subject must be 1–200 characters on a single line.');
+            }
+            if ($emailBody === '' || mb_strlen($emailBody) > 10000) {
+                api_fail(422, 'Email body must be 1–10000 characters.');
+            }
+            $summary = connectors_summary($u);
+            if (empty($summary['email']['configured'])) {
+                api_fail(409, 'Email is not connected yet. Open Connect apps to connect Email (SMTP/IMAP) first.');
+            }
+            return mcp_create_proposal($ctx, null, 'email_send', "Send email: $subject", "Send email from {$summary['email']['account']} to $to.", [
+                'to' => $to,
+                'subject' => $subject,
+                'body' => redact($emailBody),
             ]);
 
         default:

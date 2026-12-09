@@ -141,6 +141,7 @@ function redact(string $text): string
 {
     $text = preg_replace('/\b\d{5,15}:[A-Za-z0-9_-]{30,50}\b/', '[redacted secret]', $text); // Telegram bot token
     $text = preg_replace('/sk-[A-Za-z0-9_\-]{20,}/', '[redacted secret]', $text);              // provider keys
+    $text = preg_replace('/\b(?:gh[pous]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/', '[redacted secret]', $text); // GitHub PATs
     return preg_replace('/\bAIza[A-Za-z0-9_\-]{20,}\b|\bgsk_[A-Za-z0-9_\-]{20,}\b/', '[redacted secret]', $text);
 }
 
