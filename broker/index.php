@@ -48,9 +48,20 @@ if ($isInternalChannelCredRoute) {
     }
 }
 
-function body(): array
+const DEFAULT_BROKER_BODY_BYTES = 1048576; // 1 MB default JSON ceiling
+const VOICE_BROKER_BODY_BYTES = 18874368; // 18 MB ceiling for /voice/transcribe
+
+function body(int $maxBytes = DEFAULT_BROKER_BODY_BYTES): array
 {
-    $d = json_decode(file_get_contents('php://input') ?: '', true);
+    $lenHeader = $_SERVER['CONTENT_LENGTH'] ?? '';
+    if (is_string($lenHeader) && ctype_digit($lenHeader) && (int)$lenHeader > $maxBytes) {
+        fail(413, 'Request body is too large.');
+    }
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+    if ($raw !== false && strlen($raw) > $maxBytes) {
+        fail(413, 'Request body is too large.');
+    }
+    $d = json_decode($raw !== false ? $raw : '', true);
     if (!is_array($d)) {
         fail(400, 'body must be a JSON object');
     }
@@ -113,6 +124,55 @@ if ($route('DELETE', '/providers/([a-z]+)')) {
     delete_provider_credential($p, SECRETS_DIR, $scope);
     logline("provider $p disconnected from the page" . ($scope !== '' ? " (account $scope)" : ''));
     out(providers_status(SECRETS_DIR, $scope));
+}
+
+if ($route('GET', '/connectors')) {
+    out(connectors_status(SECRETS_DIR, $scope));
+}
+
+if ($route('PUT', '/connectors/github')) {
+    $b = body();
+    if (!is_string($b['token'] ?? null) || strlen($b['token']) > 400) {
+        fail(422, 'invalid GitHub token');
+    }
+    $st = store_github_connector($b['token'], null, SECRETS_DIR, $scope);
+    logline('github connector linked' . ($scope !== '' ? " (account $scope)" : ''));
+    out($st);
+}
+
+if ($route('DELETE', '/connectors/github')) {
+    delete_connector_secret('github', SECRETS_DIR, $scope);
+    logline('github connector disconnected' . ($scope !== '' ? " (account $scope)" : ''));
+    out(connectors_status(SECRETS_DIR, $scope)['github']);
+}
+
+if ($route('POST', '/connectors/github/action')) {
+    $b = body();
+    $action = is_string($b['action'] ?? null) ? $b['action'] : '';
+    $args = is_array($b['args'] ?? null) ? $b['args'] : [];
+    out(github_connector_action($action, $args, SECRETS_DIR, $scope));
+}
+
+if ($route('PUT', '/connectors/email')) {
+    $st = store_email_connector(body(), null, null, SECRETS_DIR, $scope);
+    logline('email connector linked' . ($scope !== '' ? " (account $scope)" : ''));
+    out($st);
+}
+
+if ($route('DELETE', '/connectors/email')) {
+    delete_connector_secret('email', SECRETS_DIR, $scope);
+    logline('email connector disconnected' . ($scope !== '' ? " (account $scope)" : ''));
+    out(connectors_status(SECRETS_DIR, $scope)['email']);
+}
+
+if ($route('POST', '/connectors/email/list')) {
+    $b = body();
+    $limit = (int)($b['limit'] ?? 8);
+    out(email_connector_list_recent($limit, SECRETS_DIR, $scope));
+}
+
+if ($route('POST', '/connectors/email/send')) {
+    out(email_connector_send(body(), SECRETS_DIR, $scope));
 }
 
 if ($route('GET', '/agentfather/provider')) {
@@ -477,6 +537,10 @@ if ($route('GET', '/agents/([0-9a-f-]+)/logs')) {
         fail(404, 'Container does not exist.');
     }
     out(['lines' => container_logs($cname, max(1, min(200, (int)($_GET['tail'] ?? 80))))]);
+}
+
+if ($route('POST', '/voice/transcribe')) {
+    out(voice_transcribe(body(VOICE_BROKER_BODY_BYTES), SECRETS_DIR, $scope));
 }
 
 fail(404, 'not found');

@@ -14,7 +14,7 @@
 
   <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
     <div class="side-head-row">
-      <a class="brand" href="#agent-father" id="brand-link" title="Agent Factory">
+      <a class="brand" href="#agent-father" id="brand-link" data-tooltip="Agent Factory — Workspace home">
         <span class="logo-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2.5L14.6 8.2L20.8 9.2L16.2 13.6L17.3 19.8L12 16.8L6.7 19.8L7.8 13.6L3.2 9.2L9.4 8.2L12 2.5Z"/>
@@ -24,24 +24,25 @@
         <span class="brand-text">Agent Factory</span>
       </a>
       <div class="side-head-btns">
-        <button class="rail-icon-btn" id="cmd-search-btn" type="button" title="Search workspace (⌘K / Ctrl+K)" aria-label="Search workspace">
+        <button class="rail-icon-btn" id="cmd-search-btn" type="button" data-tooltip="Search workspace (Ctrl+K)" aria-label="Search workspace">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
         </button>
-        <button class="rail-icon-btn" id="sidebar-toggle" type="button" title="Collapse sidebar" aria-label="Toggle sidebar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        <button class="rail-icon-btn" id="sidebar-toggle" type="button" data-tooltip="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="sidebar">
+          <svg class="ico-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+          <svg class="ico-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path d="M13 10l2.5 2-2.5 2"/></svg>
         </button>
       </div>
     </div>
 
-    <div class="side-scroll-area">
+    <div class="side-scroll-area" id="side-scroll-area">
       <div class="side-primary-group">
-        <button class="side-item side-action-item" id="side-new-chat" type="button" data-tooltip="New Father chat">
+        <button class="side-item side-action-item" id="side-new-chat" type="button" data-tooltip="New chat — Start a fresh conversation">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </span>
           <span class="side-lbl">New chat</span>
         </button>
-        <a class="side-item active" href="#agent-father" id="nav-agentfather" data-tooltip="Agent Father">
+        <a class="side-item side-nav-item active" href="#agent-father" id="nav-agentfather" data-tooltip="Agent Father" aria-current="page">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
           </span>
@@ -51,28 +52,28 @@
 
       <div class="side-divider" aria-hidden="true"></div>
 
-      <div class="side-group">
-        <div class="side-group-title">Workspace</div>
-        <a class="side-item" href="#agents" id="nav-agents" data-tooltip="Agents">
+      <div class="side-group" role="group" aria-labelledby="side-grp-workspace">
+        <div class="side-group-title" id="side-grp-workspace">Workspace</div>
+        <a class="side-item side-nav-item" href="#agents" id="nav-agents" data-tooltip="Agents">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>
           </span>
           <span class="side-lbl">Agents</span>
           <span class="side-count" id="nav-agents-count" hidden>0</span>
         </a>
-        <a class="side-item" href="#company" id="nav-company" data-tooltip="Company">
+        <a class="side-item side-nav-item" href="#company" id="nav-company" data-tooltip="Company profile">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 17h6"/></svg>
           </span>
           <span class="side-lbl">Company</span>
         </a>
-        <a class="side-item" href="#skills" id="nav-skills" data-tooltip="Skills">
+        <a class="side-item side-nav-item" href="#skills" id="nav-skills" data-tooltip="Skills & tools">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           </span>
           <span class="side-lbl">Skills</span>
         </a>
-        <a class="side-item" href="#providers" id="nav-providers" data-tooltip="Model providers">
+        <a class="side-item side-nav-item" href="#providers" id="nav-providers" data-tooltip="Model providers">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z"/></svg>
           </span>
@@ -82,9 +83,9 @@
 
       <div class="side-divider" aria-hidden="true"></div>
 
-      <div class="side-group">
-        <div class="side-group-title">Environment</div>
-        <a class="side-item" href="/office" id="nav-office" data-tooltip="3D Office">
+      <div class="side-group" role="group" aria-labelledby="side-grp-env">
+        <div class="side-group-title" id="side-grp-env">Environment</div>
+        <a class="side-item side-nav-item" href="/office" id="nav-office" data-tooltip="3D Office">
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
           </span>
@@ -93,24 +94,41 @@
         </a>
       </div>
 
-      <div class="side-group side-chats-group" id="side-chats-group">
-        <div class="side-group-title">Chats</div>
-        <div class="side-chats-list" id="af-chat-list"></div>
+      <button class="side-item side-chats-rail-btn" id="side-chats-rail-btn" type="button" data-tooltip="Saved chats" aria-label="Open saved chats" aria-haspopup="true" aria-expanded="false" aria-controls="rail-chats-popover">
+        <span class="side-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </span>
+        <span class="side-count" id="rail-chats-count" hidden>0</span>
+      </button>
+
+      <div class="side-group side-chats-group" id="side-chats-group" role="group" aria-labelledby="side-grp-chats">
+        <div class="side-group-head">
+          <div class="side-group-title" id="side-grp-chats">Chats</div>
+          <span class="side-group-count" id="side-chats-count" hidden>0</span>
+        </div>
+        <div class="side-chats-list" id="af-chat-list" role="list"></div>
       </div>
     </div>
 
     <div class="sidebar-foot">
-      <div class="user-card">
+      <button class="user-card-btn" id="account-menu-btn" type="button" data-tooltip="Account &amp; settings" aria-label="Account and settings" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover">
         <span class="user-avatar" id="me-avatar" aria-hidden="true">AF</span>
         <div class="user-meta">
-          <span class="user-line" id="me">Loading…</span>
+          <span class="user-line" id="me" dir="auto">Loading…</span>
+          <span class="user-sub" id="me-sub" dir="auto" hidden></span>
         </div>
-      </div>
+        <span class="user-caret" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>
+        </span>
+      </button>
       <div class="foot-actions">
-        <button class="rail-icon-btn foot-expand-btn" id="sidebar-expand-foot" type="button" title="Expand sidebar" aria-label="Expand sidebar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        <button class="rail-icon-btn" id="foot-settings-btn" type="button" data-tooltip="Account &amp; settings" aria-label="Account and settings" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
         </button>
-        <button class="rail-icon-btn" id="logout" type="button" title="Sign out" aria-label="Sign out">
+        <button class="rail-icon-btn foot-expand-btn" id="sidebar-expand-foot" type="button" data-tooltip="Expand sidebar" aria-label="Expand sidebar" aria-expanded="false" aria-controls="sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path d="M13 10l2.5 2-2.5 2"/></svg>
+        </button>
+        <button class="rail-icon-btn foot-logout-btn" id="logout" type="button" data-tooltip="Sign out" aria-label="Sign out">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
         </button>
       </div>
@@ -128,8 +146,6 @@
       <div class="topbar-right">
         <div class="af-head-controls" id="af-head-controls">
           <select id="af-session-select" aria-label="Saved chats"></select>
-          <button class="btn small ghost" id="af-del-chat" type="button" hidden title="Delete current chat">Delete</button>
-          <button class="btn small ghost" id="af-new-chat" type="button">+ New chat</button>
         </div>
       </div>
     </header>
@@ -235,6 +251,15 @@
               </div>
               <div id="af-prov-box"></div>
             </section>
+            <section class="af-prov-section" id="voice-prov-section">
+              <div class="af-prov-head">
+                <div>
+                  <h2>Voice-to-Text (Speech Input)</h2>
+                  <p class="page-sub">Free-tier API key used by the microphone button in Agent Father chat to transcribe voice notes into text.</p>
+                </div>
+              </div>
+              <div id="voice-prov-box"></div>
+            </section>
             <section class="af-prov-section" id="af-chan-section">
               <div class="af-prov-head">
                 <div>
@@ -302,39 +327,58 @@
               <div class="af-slash-menu" id="af-slash-menu" hidden></div>
               <div class="af-float-popover" id="af-plus-popover" hidden></div>
               <div class="af-float-popover af-connect-pop" id="af-connect-popover" hidden>
-                <div class="pop-title">Channels &amp; Workspace</div>
-                <div class="pop-actions-row">
-                  <div class="af-chan-launchers" id="af-chan-launchers">
-                    <span class="af-chan-wrap" id="af-wa-wrap" title="Connect WhatsApp QR in Model providers to activate">
-                      <button class="btn af-chan-btn af-chan-wa" id="af-btn-whatsapp" type="button" disabled>
-                        <span class="af-chan-ico" id="af-btn-wa-ico" aria-hidden="true"></span>
-                        <span class="af-chan-text">WhatsApp</span>
-                        <span class="af-chan-dot" aria-hidden="true"></span>
-                      </button>
-                    </span>
-                    <span class="af-chan-wrap" id="af-tg-wrap" title="Add Telegram bot token in Model providers to activate">
-                      <button class="btn af-chan-btn af-chan-tg" id="af-btn-telegram" type="button" disabled>
-                        <span class="af-chan-ico" id="af-btn-tg-ico" aria-hidden="true"></span>
-                        <span class="af-chan-text">Telegram</span>
-                        <span class="af-chan-dot" aria-hidden="true"></span>
-                      </button>
-                    </span>
+                <div class="conn-head">
+                  <div class="conn-head-title">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                    <span>Connect apps</span>
                   </div>
-                  <div class="top-status-pill" id="top-status-pill">
-                    <button type="button" class="top-seg" id="top-company-btn" title="Company profile">Company</button>
-                    <span class="top-seg-sep" aria-hidden="true"></span>
-                    <button type="button" class="top-seg accent" id="top-agents-btn" title="View all agents">0 agents</button>
+                  <div class="conn-head-icons" aria-hidden="true">
+                    <span class="conn-mini-stack" id="conn-mini-stack"></span>
+                    <span class="conn-count-pill" id="conn-count-pill">18</span>
                   </div>
                 </div>
-                <div class="pop-card" id="af-connect-summary"></div>
-                <button type="button" class="pop-link-btn" data-pop-goto="providers">
-                  <span>Open Model providers</span><span>→</span>
-                </button>
+                <div class="conn-notice" id="af-connect-notice" hidden></div>
+                <div class="conn-list" id="af-connect-list"></div>
+                <div class="conn-search-bar">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <input id="af-connect-search" type="search" placeholder="Search apps" autocomplete="off" aria-label="Search apps">
+                </div>
               </div>
             </div>
 
             <div class="af-composer-shell">
               <div class="af-question-dock" id="af-question-dock" hidden></div>
+              <div class="af-voice-dock" id="af-voice-dock" hidden>
+                <div class="voice-avatar-wrap" id="af-voice-avatar" aria-hidden="true">
+                  <span class="voice-orb-ring ring-outer"></span>
+                  <span class="voice-orb-ring ring-inner"></span>
+                  <span class="voice-avatar-orb">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="9" y="2.5" width="6" height="11" rx="3"/>
+                      <path d="M5 10.5a7 7 0 0 0 14 0"/>
+                      <path d="M12 17.5V21M8.5 21h7"/>
+                    </svg>
+                  </span>
+                </div>
+                <div class="voice-body">
+                  <div class="voice-top-row">
+                    <span class="voice-status" id="af-voice-status">Listening…</span>
+                    <span class="voice-timer" id="af-voice-timer">0:00</span>
+                    <span class="voice-prov-badge" id="af-voice-prov">Groq / Gemini</span>
+                  </div>
+                  <div class="voice-bars" id="af-voice-bars" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span>
+                    <span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+                <div class="voice-actions">
+                  <button type="button" class="voice-act-btn cancel" id="af-voice-cancel" title="Discard recording" aria-label="Cancel voice recording">Cancel</button>
+                  <button type="button" class="voice-act-btn done" id="af-voice-stop" title="Stop and transcribe" aria-label="Transcribe voice recording">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
+                    <span>Transcribe</span>
+                  </button>
+                </div>
+              </div>
               <form class="af-composer" id="af-form">
                 <textarea id="af-input" rows="2" dir="auto" placeholder="Assign a task to Agent Father or type / for commands…"></textarea>
 
@@ -343,13 +387,13 @@
                     <button type="button" class="comp-circle-btn" id="af-plus-btn" title="Agent blueprints &amp; quick tasks" aria-label="Agent blueprints">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
                     </button>
-                    <button type="button" class="comp-connect-btn" id="af-connect-btn" title="Connected providers &amp; channels" aria-label="Connected providers and channels">
+                    <button type="button" class="comp-connect-btn" id="af-connect-btn" title="Connect apps" aria-label="Connect apps">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                     </button>
                   </div>
                   <div class="af-comp-right">
-                    <button type="button" class="comp-tool-btn" id="af-refine-btn" title="Structure request into clear dimensions" aria-label="Structure prompt">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5"/></svg>
+                    <button type="button" class="comp-tool-btn comp-voice-btn" id="af-voice-btn" title="Voice input (Groq / Gemini)" aria-label="Start voice input">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 10.5a7 7 0 0 0 14 0"/><path d="M12 17.5V21M8.5 21h7"/></svg>
                     </button>
                     <button class="comp-send-btn" id="af-send" type="submit" title="Send message" aria-label="Send message">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
@@ -409,8 +453,73 @@
   <div class="cmd-search-results" id="cmd-search-results"></div>
 </dialog>
 
+<dialog id="connector-dlg" class="edit-dlg conn-dlg">
+  <div class="edit-dlg-head">
+    <div class="conn-dlg-title-wrap">
+      <span class="conn-dlg-ico" id="conn-dlg-ico" aria-hidden="true"></span>
+      <div>
+        <h3 id="conn-dlg-title">Connect app</h3>
+        <div class="muted small" id="conn-dlg-sub"></div>
+      </div>
+    </div>
+    <button type="button" class="icon" id="conn-dlg-close" aria-label="Close">✕</button>
+  </div>
+  <div class="edit-dlg-body" id="conn-dlg-body"></div>
+</dialog>
+
 <div id="share-radial-layer" class="share-radial-layer" hidden></div>
 <div id="share-toast" class="share-toast" role="status" aria-live="polite" hidden></div>
+
+<div id="sidebar-tooltip" class="sidebar-tooltip" role="tooltip" hidden></div>
+
+<div id="rail-chats-popover" class="rail-chats-popover" role="region" aria-label="Saved chats" hidden>
+  <div class="rail-pop-head">
+    <span class="rail-pop-title">Saved chats</span>
+    <button type="button" class="rail-pop-new" id="rail-pop-new-chat">+ New chat</button>
+  </div>
+  <div class="rail-pop-list" id="rail-pop-chat-list" role="list"></div>
+</div>
+
+<div id="account-popover" class="account-popover" role="menu" aria-label="Account and settings" hidden>
+  <div class="account-pop-head">
+    <span class="user-avatar" id="acc-pop-avatar" aria-hidden="true">AF</span>
+    <div class="account-pop-meta">
+      <div class="account-pop-name" id="acc-pop-name" dir="auto">Account</div>
+      <div class="account-pop-email" id="acc-pop-email" dir="auto"></div>
+    </div>
+  </div>
+  <div class="account-pop-sep" role="separator"></div>
+  <button type="button" class="account-pop-item" id="acc-company" role="menuitem">
+    <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 17h6"/></svg></span>
+    <span>Company settings</span>
+  </button>
+  <button type="button" class="account-pop-item" id="acc-providers" role="menuitem">
+    <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z"/></svg></span>
+    <span>Model providers</span>
+  </button>
+  <button type="button" class="account-pop-item" id="acc-connectors" role="menuitem">
+    <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
+    <span>Connect apps</span>
+  </button>
+  <button type="button" class="account-pop-item" id="acc-toggle-sidebar" role="menuitem">
+    <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></span>
+    <span id="acc-toggle-sidebar-lbl">Collapse sidebar</span>
+  </button>
+  <div class="account-pop-sep" role="separator"></div>
+  <button type="button" class="account-pop-item danger" id="acc-logout" role="menuitem">
+    <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></span>
+    <span>Sign out…</span>
+  </button>
+</div>
+
+<dialog id="confirm-logout" class="confirm-dlg" aria-labelledby="confirm-logout-title">
+  <h3 id="confirm-logout-title">Sign out?</h3>
+  <p class="muted small" style="margin:6px 0 0">You will need to sign in again to access your workspace and agents.</p>
+  <div class="row-btns" style="margin-top:16px">
+    <button type="button" class="btn" id="confirm-logout-cancel">Cancel</button>
+    <button type="button" class="btn danger" id="confirm-logout-ok">Sign out</button>
+  </div>
+</dialog>
 
 <script src="/qrcode.js"></script>
 <script src="/app.js"></script>

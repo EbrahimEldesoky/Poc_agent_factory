@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS agentfather_proposals (
   tenant_id uuid NOT NULL,
   user_id uuid NOT NULL,
   agent_id uuid,
-  action_type text NOT NULL CHECK (action_type IN ('create','edit','skills','features','switch','redeploy','delete')),
+  action_type text NOT NULL CHECK (action_type IN ('create','edit','skills','features','switch','redeploy','delete','email_send')),
   title text NOT NULL,
   summary text NOT NULL,
   payload jsonb NOT NULL,
@@ -120,6 +120,14 @@ DO $$ BEGIN
     ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_type_check;
     ALTER TABLE jobs ADD CONSTRAINT jobs_type_check
       CHECK (type IN ('create','enable','disable','delete','reconfigure'));
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agentfather_proposals_action_type_check'
+                 AND pg_get_constraintdef(oid) LIKE '%email_send%') THEN
+    ALTER TABLE agentfather_proposals DROP CONSTRAINT IF EXISTS agentfather_proposals_action_type_check;
+    ALTER TABLE agentfather_proposals ADD CONSTRAINT agentfather_proposals_action_type_check
+      CHECK (action_type IN ('create','edit','skills','features','switch','redeploy','delete','email_send'));
   END IF;
 END $$;
 -- Company profile per account (tenant): every agent of the company is told who it works for.

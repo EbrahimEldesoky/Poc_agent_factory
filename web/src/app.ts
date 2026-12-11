@@ -126,7 +126,7 @@ interface AfProposal {
   id: string;
   chat_id: string;
   agent_id: string | null;
-  action_type: 'create' | 'edit' | 'skills' | 'features' | 'switch' | 'redeploy' | 'delete';
+  action_type: 'create' | 'edit' | 'skills' | 'features' | 'switch' | 'redeploy' | 'delete' | 'email_send';
   title: string;
   summary: string;
   payload: Record<string, unknown>;
@@ -209,6 +209,26 @@ interface AfChannelsStatus {
   whatsapp: AfWhatsappChannelStatus;
 }
 
+interface ConnectorsSummary {
+  browser: {id: 'browser'; enabled: boolean};
+  whatsapp: {available: boolean; active: boolean; status: string; phone: string | null; deep_link: string | null};
+  telegram: {available: boolean; active: boolean; configured: boolean; bot_username: string | null; deep_link: string | null};
+  github: {id: 'github'; configured: boolean; account: string | null; name?: string | null; connected_at?: string | null};
+  email: {
+    id: 'email';
+    configured: boolean;
+    account: string | null;
+    smtp_host?: string | null;
+    smtp_port?: number | null;
+    imap_host?: string | null;
+    imap_port?: number | null;
+    connected_at?: string | null;
+  };
+  coming_soon: Array<{id: string; name: string; badge: string | null; hint: string}>;
+}
+
+type LiveConnectorId = 'whatsapp' | 'telegram' | 'email' | 'github';
+
 const AF_CHAT_KEY = 'af_active_chat_id';
 
 interface CatalogResponse {
@@ -252,6 +272,27 @@ const SHARE_ICON_TG = `<svg viewBox="0 0 24 24" aria-hidden="true">
 const SHARE_ICON_EMAIL = `<svg viewBox="0 0 24 24" aria-hidden="true">
   <rect x="3.2" y="5.5" width="17.6" height="13" rx="2.4" fill="none" stroke="currentColor" stroke-width="2"/>
   <path d="M4.2 7 L12 13 L19.8 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+const CONN_ICONS: Record<string, string> = {
+  whatsapp: ICON_WHATSAPP_SM,
+  telegram: ICON_TELEGRAM_SM,
+  browser: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="#a1a1aa" stroke-width="1.7"/><path d="M2.8 12h18.4M12 2.5a13 13 0 0 1 0 19M12 2.5a13 13 0 0 0 0 19" fill="none" stroke="#a1a1aa" stroke-width="1.5"/></svg>`,
+  email: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="#d4d4d8" stroke-width="1.8"/><path d="M4 6.5L12 12.5L20 6.5" fill="none" stroke="#d4d4d8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  github: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#18181b"/><path d="M12 4.5a7.5 7.5 0 0 0-2.37 14.62c.38.07.52-.16.52-.36v-1.26c-2.1.46-2.54-.89-2.54-.89-.34-.87-.84-1.1-.84-1.1-.68-.47.05-.46.05-.46.76.05 1.15.78 1.15.78.67 1.15 1.76.82 2.19.62.07-.48.26-.82.48-1.01-1.68-.19-3.44-.84-3.44-3.73 0-.82.3-1.5.78-2.03-.08-.19-.34-.96.07-2 0 0 .64-.2 2.08.78a7.2 7.2 0 0 1 3.78 0c1.44-.98 2.08-.78 2.08-.78.41 1.04.15 1.81.07 2 .49.53.78 1.21.78 2.03 0 2.9-1.77 3.54-3.45 3.72.27.24.51.7.51 1.42v2.1c0 .2.14.44.52.36A7.5 7.5 0 0 0 12 4.5Z" fill="#fff"/></svg>`,
+  ticketmaster: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" fill="#026cdf"/><path d="M9.5 7.5h4.2l-.5 2h2l-.4 1.8h-2l-.7 3.2c-.1.5.1.8.7.8h1l-.4 1.8h-1.6c-1.8 0-2.6-1-2.2-2.8l.7-3H8.8l.4-1.8h1.5l.4-2Z" fill="#fff"/></svg>`,
+  phone: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke="#a1a1aa" stroke-width="1.8"/><path d="M10.5 18h3" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  gmail: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="#fff"/><path d="M3 7.5V17a1.5 1.5 0 0 0 1.5 1.5H7V11l5 3.7L17 11v7.5h2.5A1.5 1.5 0 0 0 21 17V7.5l-9 6.5-9-6.5Z" fill="#ea4335"/><path d="M3 7.5l9 6.5V11L4.5 5.5A1.5 1.5 0 0 0 3 7.5Z" fill="#4285f4"/><path d="M21 7.5l-9 6.5V11l7.5-5.5A1.5 1.5 0 0 1 21 7.5Z" fill="#34a853"/></svg>`,
+  'google-calendar': `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" fill="#fff"/><path d="M3 7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v2H3V7Z" fill="#4285f4"/><text x="12" y="17.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#1f2937" font-family="sans-serif">31</text></svg>`,
+  instagram: `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#feda75"/><stop offset=".35" stop-color="#fa7e1e"/><stop offset=".7" stop-color="#d62976"/><stop offset="1" stop-color="#4f5bd5"/></linearGradient></defs><rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff" stroke-width="1.9"/><circle cx="17.2" cy="6.8" r="1.1" fill="#fff"/></svg>`,
+  'outlook-mail': `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4" width="13" height="16" rx="2" fill="#0f6cbd"/><rect x="2.5" y="6.5" width="11" height="11" rx="2" fill="#1b88e5"/><circle cx="8" cy="12" r="2.8" fill="none" stroke="#fff" stroke-width="1.7"/></svg>`,
+  'google-workspace': `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 4h7l5.5 9.5-3.5 6H6.5L3 13.5 8.5 4Z" fill="#0f9d58"/><path d="M15.5 4L21 13.5h-7L8.5 4h7Z" fill="#ffba00"/><path d="M3 13.5L6.5 19.5h11l3.5-6H3Z" fill="#4285f4"/></svg>`,
+  'meta-ads-manager': `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 16c-2.2 0-3.5-1.7-3.5-4s1.5-4.5 3.6-4.5c2 0 3.3 1.7 4.4 3.8 1.1-2.1 2.4-3.8 4.4-3.8 2.1 0 3.6 2.2 3.6 4.5s-1.3 4-3.5 4c-1.8 0-3-1.2-4.5-3.5-1.5 2.3-2.7 3.5-4.5 3.5Z" fill="none" stroke="#1877f2" stroke-width="2.1" stroke-linejoin="round"/></svg>`,
+  'instagram-creator': `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff" stroke-width="1.9"/><circle cx="17.2" cy="6.8" r="1.1" fill="#fff"/></svg>`,
+  'outlook-calendar': `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3.5" width="18" height="17" rx="3" fill="#0078d4"/><path d="M3 8.5h18" stroke="#50b0ff" stroke-width="1.4"/><rect x="6.5" y="11" width="3.5" height="3" rx=".6" fill="#fff"/><rect x="12" y="11" width="3.5" height="3" rx=".6" fill="#9fd5ff"/></svg>`,
+  shopify: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 6.4c-.1-.5-.5-.8-.9-.8h-1c-.2-1.4-1.3-2.5-2.9-2.5S9.3 4.2 9.1 5.6h-1c-.4 0-.8.3-.9.8L5.3 19.2c-.1.5.3 1 .8 1h11.8c.5 0 .9-.5.8-1L16.8 6.4Z" fill="#5e8e3e"/><path d="M12 4.5c.8 0 1.4.5 1.6 1.1h-3.2c.2-.6.8-1.1 1.6-1.1Z" fill="#95bf47"/><path d="M13.5 11.4c-.4-.2-.9-.3-1.4-.3-.9 0-1.5.5-1.5 1.2 0 .8.6 1.1 1.4 1.4.6.2.8.4.8.7s-.3.5-.8.5c-.6 0-1.1-.2-1.5-.5l-.4 1.2c.4.3 1.1.5 1.8.5 1.2 0 2-.6 2-1.4 0-.8-.5-1.2-1.5-1.5-.6-.2-.8-.3-.8-.6 0-.3.3-.5.7-.5.4 0 .8.1 1.1.3l.5-1Z" fill="#fff"/></svg>`,
+  trip: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#2563eb"/><text x="12" y="15.3" text-anchor="middle" font-size="8" font-weight="700" fill="#fff" font-family="sans-serif">Trip</text></svg>`,
+  'google-analytics': `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="15.5" y="4" width="4" height="16" rx="2" fill="#f9ab00"/><rect x="10" y="9.5" width="4" height="10.5" rx="2" fill="#e37400"/><circle cx="6.5" cy="18" r="2" fill="#e37400"/></svg>`,
+};
 
 const PROVIDERS: Record<ProviderId, {name: string; by: string; icon: string; models: string; placeholder: string; help: string}> = {
   anthropic: {
@@ -351,26 +392,71 @@ let catalogCache: CatalogResponse | null = null;
 let currentView: ViewName = 'agentfather';
 let agentsSearchQuery = '';
 let slashSelectedIdx = 0;
-let afThinkingText = 'Thinking through your request & company context…';
+let afThinkingText = 'Thinking…';
+let connectors: ConnectorsSummary | null = null;
+let connectSearchQuery = '';
+let connectNotice: string | null = null;
+let activeConnectorModal: LiveConnectorId | null = null;
+let connectorModalBusy = false;
+let connectorModalError: string | null = null;
+let afChannelsAllowed = true;
+let userEmail = '';
 
 const SIDEBAR_COLLAPSED_KEY = 'af_sidebar_collapsed';
+const AF_LEGACY_GREETING = "Hi, I'm Agent Father. Tell me what kind of agent you'd like to build or update, and I'll walk through the options with you.";
 
 /** The account's company profile (every agent of the account is told about it). */
 let company: Company | null = null;
+
+function hideSidebarTooltip(): void {
+  const tip = $('#sidebar-tooltip');
+  tip.hidden = true;
+}
+
+function closeSidebarPopovers(): void {
+  $('#rail-chats-popover').hidden = true;
+  $('#side-chats-rail-btn').setAttribute('aria-expanded', 'false');
+  $('#account-popover').hidden = true;
+  $('#account-menu-btn').setAttribute('aria-expanded', 'false');
+  $('#foot-settings-btn').setAttribute('aria-expanded', 'false');
+  hideSidebarTooltip();
+}
 
 function closeTopAndComposerPopovers(): void {
   $('#af-slash-menu').hidden = true;
   $('#af-plus-popover').hidden = true;
   $('#af-connect-popover').hidden = true;
+  closeSidebarPopovers();
 }
 
 function setMobileSidebarOpen(open: boolean): void {
-  $('#shell').classList.toggle('mobile-open', open);
+  const shell = $('#shell');
+  const wasOpen = shell.classList.contains('mobile-open');
+  shell.classList.toggle('mobile-open', open);
   $('#sidebar-scrim').hidden = !open;
+  $('#mobile-menu-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!open) {
+    closeSidebarPopovers();
+    if (wasOpen && $('#sidebar').contains(document.activeElement)) {
+      $('#mobile-menu-btn').focus();
+    }
+  } else {
+    $('#side-new-chat').focus();
+  }
 }
 
 function setSidebarCollapsed(collapsed: boolean): void {
   $('#shell').classList.toggle('is-collapsed', collapsed);
+  closeSidebarPopovers();
+  const toggleBtn = $('#sidebar-toggle');
+  const expandBtn = $('#sidebar-expand-foot');
+  const accLbl = $('#acc-toggle-sidebar-lbl');
+  const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  toggleBtn.setAttribute('aria-label', label);
+  toggleBtn.dataset.tooltip = label;
+  expandBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  accLbl.textContent = label;
   try {
     localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
   } catch {
@@ -378,38 +464,70 @@ function setSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
-function renderTopStatusPill(): void {
-  const compBtn = $('#top-company-btn');
-  const agentsBtn = $('#top-agents-btn');
-  compBtn.textContent = company?.name?.trim() || 'Set company';
-  const activeCount = agents.filter((a) => a.state === 'active').length;
-  agentsBtn.textContent = agents.length
-    ? `${activeCount} active`
-    : '0 agents';
+function renderSidebarUser(): void {
+  const nameEl = $('#me');
+  const subEl = $('#me-sub');
+  const avEl = $('#me-avatar');
+  const popName = $('#acc-pop-name');
+  const popEmail = $('#acc-pop-email');
+  const popAv = $('#acc-pop-avatar');
+  const companyName = company?.name?.trim() || '';
+  if (companyName) {
+    nameEl.textContent = companyName;
+    subEl.textContent = userEmail;
+    subEl.hidden = !userEmail;
+    popName.textContent = companyName;
+    popEmail.textContent = userEmail;
+  } else {
+    nameEl.textContent = userEmail || 'Not connected';
+    subEl.textContent = '';
+    subEl.hidden = true;
+    popName.textContent = userEmail || 'Account';
+    popEmail.textContent = userEmail ? 'Signed in' : 'Not connected';
+  }
+  const avatarSource = (companyName || userEmail || 'AF').trim();
+  const avatarParts = avatarSource.split(/[\s@._-]+/).filter(Boolean);
+  const initials = ((avatarParts[0]?.[0] ?? 'A') + (avatarParts[1]?.[0] ?? avatarParts[0]?.[1] ?? 'F')).toUpperCase();
+  avEl.textContent = initials;
+  popAv.textContent = initials;
+}
+
+function renderSidebarBadges(): void {
   const navCount = $('#nav-agents-count');
-  navCount.textContent = String(agents.length);
-  navCount.hidden = agents.length === 0;
+  const n = agents.length;
+  navCount.textContent = String(n);
+  navCount.hidden = n === 0;
+  navCount.setAttribute('aria-label', `${n} ${n === 1 ? 'agent' : 'agents'} in workspace`);
+  $('#nav-agents').dataset.tooltip = n > 0 ? `Agents (${n})` : 'Agents';
+}
+
+function syncNavActiveState(el: HTMLElement, active: boolean): void {
+  el.classList.toggle('active', active);
+  if (active) el.setAttribute('aria-current', 'page');
+  else el.removeAttribute('aria-current');
 }
 
 /** Tabs: Agents, Company, Skills, Model providers, and Agent Father. */
 function showView(view: ViewName): void {
+  const prevView = currentView;
   currentView = view;
   closeShareMenu();
   closeTopAndComposerPopovers();
   setMobileSidebarOpen(false);
   $('#view-agents').hidden = view !== 'agents';
   $('#view-company').hidden = view !== 'company';
-  $('#nav-company').classList.toggle('active', view === 'company');
+  syncNavActiveState($('#nav-company'), view === 'company');
   $('#view-skills').hidden = view !== 'skills';
-  $('#nav-skills').classList.toggle('active', view === 'skills');
+  syncNavActiveState($('#nav-skills'), view === 'skills');
   $('#view-providers').hidden = view !== 'providers';
   $('#view-agentfather').hidden = view !== 'agentfather';
   $('#af-head-controls').hidden = view !== 'agentfather';
-  $('#nav-agents').classList.toggle('active', view === 'agents');
-  $('#nav-providers').classList.toggle('active', view === 'providers');
-  $('#nav-agentfather').classList.toggle('active', view === 'agentfather');
+  syncNavActiveState($('#nav-agents'), view === 'agents');
+  syncNavActiveState($('#nav-providers'), view === 'providers');
+  syncNavActiveState($('#nav-agentfather'), view === 'agentfather');
+  if (prevView !== view) renderAfSessions();
   if (view !== 'agents' && side) closeSide();
-  if (view !== 'providers') stopWaPoll();
+  if (view !== 'providers' && activeConnectorModal !== 'whatsapp') stopWaPoll();
   else syncWaPoll();
   const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : '#agents';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
@@ -443,31 +561,25 @@ async function loadAfChannels(): Promise<AfChannelsStatus> {
   return afChannels;
 }
 
+async function loadConnectors(): Promise<ConnectorsSummary | null> {
+  try {
+    connectors = await api<ConnectorsSummary>('/connectors');
+  } catch {
+    // Preserve previous state if offline or transient error.
+  }
+  if (!$('#af-connect-popover').hidden) {
+    renderConnectPopover();
+  }
+  return connectors;
+}
+
 function renderAfChannelButtons(): void {
-  const waBtn = $<HTMLButtonElement>('#af-btn-whatsapp');
-  const tgBtn = $<HTMLButtonElement>('#af-btn-telegram');
-  const waWrap = $('#af-wa-wrap');
-  const tgWrap = $('#af-tg-wrap');
-  const waIco = $('#af-btn-wa-ico');
-  const tgIco = $('#af-btn-tg-ico');
-  if (!waIco.innerHTML) waIco.innerHTML = ICON_WHATSAPP_SM;
-  if (!tgIco.innerHTML) tgIco.innerHTML = ICON_TELEGRAM_SM;
-
-  const wa = afChannels?.whatsapp;
-  const waActive = Boolean(wa?.active && wa?.deep_link);
-  waBtn.disabled = !waActive;
-  waBtn.classList.toggle('is-active', waActive);
-  waWrap.title = waActive && wa?.phone
-    ? `Open Agent Father on WhatsApp (+${wa.phone})`
-    : 'Scan WhatsApp QR in Model providers to activate';
-
-  const tg = afChannels?.telegram;
-  const tgActive = Boolean(tg?.active && tg?.deep_link);
-  tgBtn.disabled = !tgActive;
-  tgBtn.classList.toggle('is-active', tgActive);
-  tgWrap.title = tgActive && tg?.bot_username
-    ? `Open Agent Father on Telegram (@${tg.bot_username})`
-    : 'Add Telegram bot token in Model providers to activate';
+  if (!$('#af-connect-popover').hidden) {
+    renderConnectPopover();
+  }
+  if (activeConnectorModal === 'whatsapp' || activeConnectorModal === 'telegram') {
+    renderConnectorDialog();
+  }
 }
 
 function providerBadge(p: {configured: boolean; kind: string | null; source: string | null}): string {
@@ -523,6 +635,55 @@ function renderAfProvider(): void {
   </div>`;
 }
 
+const voiceProvState: {selected: 'groq' | 'gemini'; busy: boolean; error: string | null} = {
+  selected: 'groq',
+  busy: false,
+  error: null,
+};
+
+function renderVoiceProviderCard(): void {
+  const box = $('#voice-prov-box');
+  const groqProv = providers.find((p) => p.id === 'groq');
+  const gemProv = providers.find((p) => p.id === 'gemini');
+  const activeProv = groqProv?.configured ? groqProv : gemProv?.configured ? gemProv : null;
+  const sel = voiceProvState.selected;
+  const selProv = sel === 'groq' ? groqProv : gemProv;
+  const busy = voiceProvState.busy;
+  const placeholder = sel === 'groq' ? 'gsk_…' : 'AIza…';
+  const help = sel === 'groq'
+    ? 'Free tier at console.groq.com/keys · Uses whisper-large-v3-turbo (Arabic & English).'
+    : 'Free tier at aistudio.google.com/apikey · Uses gemini-2.5-flash audio transcription.';
+  const err = voiceProvState.error ? `<p class="error">${esc(voiceProvState.error)}</p>` : '';
+  const micIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 10.5a7 7 0 0 0 14 0"/><path d="M12 17.5V21M8.5 21h7"/></svg>';
+  const badge = activeProv
+    ? `<span class="badge active">Ready · ${activeProv.id === 'groq' ? 'Groq Whisper' : 'Gemini Flash'}</span>`
+    : '<span class="badge inactive">Not connected</span>';
+
+  box.innerHTML = `<div class="prov-card af-prov-card ${activeProv ? 'on' : ''}">
+    <div class="prov-head">
+      <span class="prov-icon">${micIcon}</span>
+      <div class="prov-title"><b>Microphone Speech-to-Text</b><span class="muted">Groq Whisper or Gemini Flash</span></div>
+      ${badge}
+    </div>
+    <div class="af-prov-selects">
+      <label class="af-prov-field">
+        <span class="af-prov-lbl">Speech provider</span>
+        <select id="voice-prov-select" ${busy ? 'disabled' : ''}>
+          <option value="groq" ${sel === 'groq' ? 'selected' : ''}>Groq — whisper-large-v3-turbo (Free tier)${groqProv?.configured ? ' ✓' : ''}</option>
+          <option value="gemini" ${sel === 'gemini' ? 'selected' : ''}>Google Gemini — gemini-2.5-flash (Free tier)${gemProv?.configured ? ' ✓' : ''}</option>
+        </select>
+      </label>
+    </div>
+    <form class="prov-form" id="voice-prov-form">
+      <input id="voice-prov-key" type="password" autocomplete="off" spellcheck="false" placeholder="${placeholder}" ${busy ? 'disabled' : ''}>
+      <button class="btn primary small" type="submit" ${busy ? 'disabled' : ''}>${busy ? 'Checking…' : selProv?.configured ? 'Replace' : 'Add'}</button>
+    </form>
+    <p class="muted small">${help}</p>
+    ${err}
+    ${selProv?.configured ? `<button class="btn small danger-outline" id="voice-prov-remove" type="button" ${busy ? 'disabled' : ''}>Remove ${sel === 'groq' ? 'Groq' : 'Gemini'} key</button>` : ''}
+  </div>`;
+}
+
 function renderProviders(): void {
   const st = provState;
   const cards = providers.map((p) => {
@@ -549,6 +710,7 @@ function renderProviders(): void {
   $('#prov-notice').hidden = !st.notice;
   $('#prov-grid').innerHTML = cards;
   renderAfProvider();
+  renderVoiceProviderCard();
   renderAfChannelCards();
 }
 
@@ -561,7 +723,8 @@ function stopWaPoll(): void {
 
 function syncWaPoll(): void {
   const st = afChannels?.whatsapp.status;
-  const shouldPoll = currentView === 'providers' && (st === 'pairing' || st === 'connecting');
+  const inWaFlow = currentView === 'providers' || activeConnectorModal === 'whatsapp';
+  const shouldPoll = inWaFlow && (st === 'pairing' || st === 'connecting');
   if (!shouldPoll) {
     stopWaPoll();
     return;
@@ -573,7 +736,7 @@ function syncWaPoll(): void {
 }
 
 async function pollWhatsappStatus(): Promise<void> {
-  if (currentView !== 'providers') {
+  if (currentView !== 'providers' && activeConnectorModal !== 'whatsapp') {
     stopWaPoll();
     return;
   }
@@ -583,12 +746,20 @@ async function pollWhatsappStatus(): Promise<void> {
   } catch {
     return;
   }
-  renderAfWhatsappCard();
+  if (currentView === 'providers') {
+    renderAfWhatsappCard();
+  }
+  if (activeConnectorModal === 'whatsapp') {
+    renderConnectorDialog();
+  }
   syncWaPoll();
   if (!wasConnected && afChannels?.whatsapp.connected) {
-    provState.notice = 'WhatsApp connected! The WhatsApp button on the Agent Father page is now active.';
-    $('#prov-notice').textContent = provState.notice;
-    $('#prov-notice').hidden = false;
+    void loadConnectors();
+    if (currentView === 'providers') {
+      provState.notice = 'WhatsApp connected! Agent Father WhatsApp is now active.';
+      $('#prov-notice').textContent = provState.notice;
+      $('#prov-notice').hidden = false;
+    }
   }
 }
 
@@ -830,7 +1001,8 @@ function parseCsvField(selector: string, allowSpacesInsideItem = false): string[
 
 async function saveAfTelegram(token?: string): Promise<void> {
   const mode = (document.querySelector<HTMLSelectElement>('#af-tg-mode')?.value as AfTelegramAccessMode) || afChanState.tgMode;
-  const allowed_users = parseCsvField('#af-tg-allowed');
+  const tgField = document.querySelector<HTMLInputElement>('#af-tg-allowed');
+  const allowed_users = tgField ? parseCsvField('#af-tg-allowed') : (afChannels?.telegram.allowed_users ?? []);
   afChanState.tgMode = mode;
   afChanState.tgBusy = true;
   afChanState.tgError = null;
@@ -903,7 +1075,8 @@ async function disconnectAfTelegram(): Promise<void> {
 
 async function connectAfWhatsapp(): Promise<void> {
   const mode = (document.querySelector<HTMLSelectElement>('#af-wa-mode')?.value as AfWhatsappAccessMode) || afChanState.waMode;
-  const allowed_users = parseCsvField('#af-wa-allowed', true);
+  const waField = document.querySelector<HTMLInputElement>('#af-wa-allowed');
+  const allowed_users = waField ? parseCsvField('#af-wa-allowed', true) : (afChannels?.whatsapp.allowed_users ?? []);
   afChanState.waMode = mode;
   afChanState.waBusy = true;
   afChanState.waError = null;
@@ -1477,7 +1650,7 @@ function featureTags(f?: AgentFeatures): string[] {
 }
 
 function renderAgents(): void {
-  renderTopStatusPill();
+  renderSidebarBadges();
   const q = agentsSearchQuery.trim().toLowerCase();
   const filtered = q
     ? agents.filter((a) =>
@@ -1617,6 +1790,10 @@ function renderProposalDetails(p: AfProposal): string {
     for (const [k, v] of Object.entries(feats)) {
       rows.push([k, String(v)]);
     }
+  } else if (p.action_type === 'email_send') {
+    if (pay.to) rows.push(['To', String(pay.to)]);
+    if (pay.subject) rows.push(['Subject', String(pay.subject)]);
+    if (pay.body) rows.push(['Message', String(pay.body)]);
   }
   if (!rows.length) return '';
   return `<dl class="af-prop-details">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
@@ -1648,7 +1825,7 @@ function renderProposalCard(p: AfProposal): string {
   const buttons = p.status === 'pending'
     ? `<div class="row-btns">
         <button class="btn small" type="button" data-prop-reject="${p.id}" ${applying ? 'disabled' : ''}>Dismiss</button>
-        <button class="btn small ${p.action_type === 'delete' ? 'danger' : 'primary'}" type="button" data-prop-apply="${p.id}" ${applying ? 'disabled' : ''}>${applying ? 'Applying…' : 'Approve & Apply'}</button>
+        <button class="btn small ${p.action_type === 'delete' ? 'danger' : 'primary'}" type="button" data-prop-apply="${p.id}" ${applying ? 'disabled' : ''}>${applying ? 'Applying…' : p.action_type === 'email_send' ? 'Approve & Send' : 'Approve & Apply'}</button>
       </div>`
     : `${p.result_note ? `<p class="muted small">${esc(p.result_note)}</p>` : ''}${shareAction}`;
   return `<div class="af-proposal-card ${p.status}">
@@ -1691,9 +1868,11 @@ function renderAfSetupNotice(): void {
   el.textContent = '';
 }
 
+const AF_DEFAULT_THINKING = 'Thinking through your request & company context…';
+
 function describeAfThinking(detail?: string | null): string {
   const d = (detail ?? '').toLowerCase();
-  if (!d || d === 'answering you') return 'Thinking through your request & company context…';
+  if (!d || d === 'answering you') return AF_DEFAULT_THINKING;
   if (d.includes('company profile')) return 'Reading your company profile & domain…';
   if (d.includes('connected providers')) return 'Checking connected AI models…';
   if (d.includes('list agents') || d.includes('get agent')) return 'Inspecting your agent fleet…';
@@ -1826,11 +2005,38 @@ function setAfChat(chat: AfChat): void {
   if (chat.id) saveActiveAfChatId(chat.id);
 }
 
+function renderChatRowsHtml(sessions: AfChatSummary[]): string {
+  if (!sessions.length) {
+    return '<div class="muted small" style="padding:6px 10px">No chats yet</div>';
+  }
+  const trashIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>`;
+  return sessions.map((s) => {
+    const isCurrent = s.id === afChat?.id;
+    const isActive = isCurrent && currentView === 'agentfather';
+    const rowCls = isActive ? 'active' : isCurrent ? 'is-current-thread' : '';
+    const chanBadge = s.channel === 'telegram'
+      ? '<span class="side-chat-chan tg" title="Telegram conversation" aria-label="Telegram">TG</span>'
+      : s.channel === 'whatsapp'
+        ? '<span class="side-chat-chan wa" title="WhatsApp conversation" aria-label="WhatsApp">WA</span>'
+        : '<span class="side-chat-dot" aria-hidden="true"></span>';
+    const canDel = sessions.length > 1 && !afBusy;
+    const chanSuffix = s.channel === 'telegram' ? ' · Telegram' : s.channel === 'whatsapp' ? ' · WhatsApp' : '';
+    return `<div class="side-chat-row ${rowCls}" role="listitem">
+      <button type="button" class="side-chat-btn" data-chat-id="${esc(s.id)}" data-tooltip="${esc(s.title + chanSuffix)}" title="${esc(s.title)}" ${isActive ? 'aria-current="true"' : ''}>
+        ${chanBadge}
+        <span class="side-chat-title" dir="auto">${esc(s.title)}</span>
+      </button>
+      ${canDel ? `<button type="button" class="side-chat-del" data-del-chat="${esc(s.id)}" title="Delete chat" aria-label="Delete ${esc(s.title)}">${trashIcon}</button>` : ''}
+    </div>`;
+  }).join('');
+}
+
 function renderAfSessions(): void {
   const sel = $<HTMLSelectElement>('#af-session-select');
-  const delBtn = $<HTMLButtonElement>('#af-del-chat');
-  const newBtn = $<HTMLButtonElement>('#af-new-chat');
   const listEl = $('#af-chat-list');
+  const railListEl = $('#rail-pop-chat-list');
+  const countEl = $('#side-chats-count');
+  const railCountEl = $('#rail-chats-count');
   const sessions = afChat?.sessions ?? (afChat
     ? [{id: afChat.id, title: afChat.title, channel: afChat.channel, message_count: afChat.messages.length, created_at: afChat.created_at, updated_at: afChat.updated_at}]
     : []);
@@ -1841,33 +2047,27 @@ function renderAfSessions(): void {
       }).join('')
     : '<option value="">No saved chats</option>';
   sel.disabled = afBusy || !sessions.length;
-  delBtn.hidden = sessions.length <= 1;
-  delBtn.disabled = afBusy;
-  newBtn.disabled = afBusy;
 
-  listEl.innerHTML = sessions.length
-    ? sessions.map((s) => {
-        const isActive = s.id === afChat?.id;
-        const chanBadge = s.channel === 'telegram'
-          ? '<span class="side-chat-chan tg">TG</span>'
-          : s.channel === 'whatsapp'
-            ? '<span class="side-chat-chan wa">WA</span>'
-            : '';
-        const canDel = sessions.length > 1 && !afBusy;
-        return `<div class="side-chat-row ${isActive ? 'active' : ''}">
-          <button type="button" class="side-chat-btn" data-chat-id="${esc(s.id)}" title="${esc(s.title)}">
-            ${chanBadge}
-            <span class="side-chat-title" dir="auto">${esc(s.title)}</span>
-          </button>
-          ${canDel ? `<button type="button" class="side-chat-del" data-del-chat="${esc(s.id)}" title="Delete chat" aria-label="Delete ${esc(s.title)}">✕</button>` : ''}
-        </div>`;
-      }).join('')
-    : '<div class="muted small" style="padding:6px 10px">No chats yet</div>';
+  countEl.textContent = String(sessions.length);
+  countEl.hidden = sessions.length === 0;
+  railCountEl.textContent = String(sessions.length);
+  railCountEl.hidden = sessions.length === 0;
+  $('#side-chats-rail-btn').dataset.tooltip = sessions.length ? `Saved chats (${sessions.length})` : 'Saved chats';
+
+  const html = renderChatRowsHtml(sessions);
+  listEl.innerHTML = html;
+  railListEl.innerHTML = html;
+}
+
+function visibleAfMessages(chat: AfChat | null): ChatMessage[] {
+  if (!chat) return [];
+  return chat.messages.filter((m, idx) => !(idx === 0 && m.role === 'assistant' && m.content === AF_LEGACY_GREETING));
 }
 
 function afChatHasActivity(chat: AfChat | null): boolean {
   if (!chat) return false;
-  return chat.messages.some((m) => m.role === 'user')
+  const msgs = visibleAfMessages(chat);
+  return msgs.length > 0
     || chat.proposals.length > 0
     || Boolean(chat.pending_question)
     || afBusy
@@ -1912,12 +2112,12 @@ function renderAfChat(): void {
   $('#af-head-controls').hidden = currentView !== 'agentfather' || (!active && window.innerWidth > 900);
 
   if (active) {
-    let html = afChat.messages.map((m) => {
+    const msgs = visibleAfMessages(afChat);
+    let html = msgs.map((m) => {
       if (m.role === 'user') {
         return `<div class="af-msg user"><div class="af-msg-bubble" dir="auto">${esc(m.content)}</div></div>`;
       }
       return `<div class="af-msg assistant">
-        <div class="af-msg-role"><span class="bolt">⚡</span><span>Agent Father</span></div>
         <div class="af-md">${formatChatText(m.content)}</div>
       </div>`;
     }).join('');
@@ -1925,7 +2125,10 @@ function renderAfChat(): void {
       html += afChat.proposals.map(renderProposalCard).join('');
     }
     if (afBusy) {
-      html += `<div class="af-thinking-row"><span class="think-pulse"></span><span class="af-thinking-label">${esc(afThinkingText)}</span></div>`;
+      const stepHint = afThinkingText && afThinkingText !== AF_DEFAULT_THINKING
+        ? `<span class="af-think-step">${esc(afThinkingText)}</span>`
+        : '';
+      html += `<div class="af-thinking-row" title="${esc(afThinkingText)}" aria-label="Thinking"><span>Thinking</span><span class="af-think-dots" aria-hidden="true"><i></i><i></i><i></i></span>${stepHint}</div>`;
     }
     if (afChatError) {
       html += `<p class="error">${esc(afChatError)}</p>`;
@@ -2045,60 +2248,515 @@ function renderPlusPopover(): void {
   pop.hidden = false;
 }
 
-function renderConnectPopover(): void {
+const COMING_SOON_APPS_FALLBACK: Array<{id: string; name: string; badge: string | null; hint: string}> = [
+  {id: 'ticketmaster', name: 'Ticketmaster', badge: null, hint: 'Requires Ticketmaster Partner API approval'},
+  {id: 'phone', name: 'Phone', badge: null, hint: 'Requires telephony/SIP carrier provisioning'},
+  {id: 'gmail', name: 'Gmail', badge: null, hint: 'Google OAuth app verification required — use Email (SMTP/IMAP) with a Gmail App Password today'},
+  {id: 'google-calendar', name: 'Google Calendar', badge: null, hint: 'Google OAuth app verification required'},
+  {id: 'instagram', name: 'Instagram', badge: 'Beta', hint: 'Meta App Review & Business verification required'},
+  {id: 'outlook-mail', name: 'Outlook Mail', badge: null, hint: 'Microsoft Entra OAuth app consent required — use Email (SMTP/IMAP) today'},
+  {id: 'google-workspace', name: 'Google Workspace', badge: null, hint: 'Google Workspace domain OAuth verification required'},
+  {id: 'meta-ads-manager', name: 'Meta Ads Manager', badge: 'Beta', hint: 'Meta Marketing API business verification required'},
+  {id: 'instagram-creator', name: 'Instagram Creator Studio', badge: 'Beta', hint: 'Meta Creator Graph API review required'},
+  {id: 'outlook-calendar', name: 'Outlook Calendar', badge: null, hint: 'Microsoft Graph OAuth app consent required'},
+  {id: 'shopify', name: 'Shopify', badge: 'Beta', hint: 'Shopify Partner / Dev Dashboard OAuth setup required'},
+  {id: 'trip', name: 'Trip', badge: null, hint: 'Trip.com commercial affiliate API approval required'},
+  {id: 'google-analytics', name: 'Google Analytics', badge: null, hint: 'Google OAuth app verification required'},
+];
+
+const EMAIL_PRESETS: Record<string, {label: string; smtpHost: string; smtpPort: number; imapHost: string; imapPort: number; tip: string}> = {
+  gmail: {
+    label: 'Gmail (App Password)',
+    smtpHost: 'smtp.gmail.com', smtpPort: 465,
+    imapHost: 'imap.gmail.com', imapPort: 993,
+    tip: 'Use a 16-character Google App Password (Account → Security → 2-Step Verification → App passwords).',
+  },
+  outlook: {
+    label: 'Outlook / 365',
+    smtpHost: 'smtp.office365.com', smtpPort: 587,
+    imapHost: 'outlook.office365.com', imapPort: 993,
+    tip: 'Use your Microsoft 365 / Outlook address and SMTP-enabled password or app password.',
+  },
+  yahoo: {
+    label: 'Yahoo Mail',
+    smtpHost: 'smtp.mail.yahoo.com', smtpPort: 465,
+    imapHost: 'imap.mail.yahoo.com', imapPort: 993,
+    tip: 'Generate a Yahoo App Password under Account Security settings.',
+  },
+  custom: {
+    label: 'Custom SMTP / IMAP',
+    smtpHost: '', smtpPort: 465,
+    imapHost: '', imapPort: 993,
+    tip: 'Enter your mail provider public SMTP & IMAP hosts and credentials.',
+  },
+};
+
+function renderConnectPopover(keepNotice = false): void {
   const pop = $('#af-connect-popover');
-  const summary = $('#af-connect-summary');
-  closeTopAndComposerPopovers();
-  renderTopStatusPill();
-  renderAfChannelButtons();
-  const activeProvs = providers.filter((p) => p.configured).map((p) => PROVIDERS[p.id].name);
-  const waOn = Boolean(afChannels?.whatsapp.active);
-  const tgOn = Boolean(afChannels?.telegram.active);
-  const afModel = afRuntime?.configured
-    ? `${afRuntime.model ?? 'Connected'}${afRuntime.running && afRuntime.health === 'healthy' ? ' · Healthy' : afRuntime.running ? ' · Starting' : ''}`
-    : 'Not configured';
-  summary.innerHTML = `
-    <div class="pop-row"><span class="muted">Agent models</span><span>${activeProvs.length ? esc(activeProvs.join(', ')) : 'None connected'}</span></div>
-    <div class="pop-row"><span class="muted">Agent Father</span><span>${esc(afModel)}</span></div>
-    <div class="pop-row"><span class="muted">WhatsApp</span><span>${waOn ? 'Connected' : 'Not linked'}</span></div>
-    <div class="pop-row"><span class="muted">Telegram</span><span>${tgOn ? 'Connected' : 'Not linked'}</span></div>
-  `;
+  const listEl = $('#af-connect-list');
+  const noticeEl = $('#af-connect-notice');
+  const stackEl = $('#conn-mini-stack');
+  const countEl = $('#conn-count-pill');
+
+  if (!keepNotice) connectNotice = null;
+  noticeEl.textContent = connectNotice ?? '';
+  noticeEl.hidden = !connectNotice;
+
+  const stackIds = ['email', 'github', afChannelsAllowed ? 'whatsapp' : 'browser'];
+  stackEl.innerHTML = stackIds.map((id) => `<span class="conn-mini-ico">${CONN_ICONS[id] ?? ''}</span>`).join('');
+
+  const q = connectSearchQuery.trim().toLowerCase();
+  const browserOn = connectors?.browser.enabled ?? false;
+  const emailSt = connectors?.email;
+  const ghSt = connectors?.github;
+  const waOn = Boolean(afChannels?.whatsapp.active || connectors?.whatsapp.active);
+  const waPhone = afChannels?.whatsapp.phone ?? connectors?.whatsapp.phone;
+  const tgOn = Boolean(afChannels?.telegram.active || connectors?.telegram.active);
+  const tgUser = afChannels?.telegram.bot_username ?? connectors?.telegram.bot_username;
+
+  interface ReadyRow { id: string; name: string; sub?: string; kind: 'toggle' | 'modal'; connected?: boolean; on?: boolean }
+  const readyRows: ReadyRow[] = [];
+  if (afChannelsAllowed) {
+    readyRows.push({id: 'whatsapp', name: 'WhatsApp', sub: waOn && waPhone ? `+${waPhone}` : 'QR link · Ready now', kind: 'modal', connected: waOn});
+    readyRows.push({id: 'telegram', name: 'Telegram', sub: tgOn && tgUser ? `@${tgUser}` : '@BotFather token · Ready now', kind: 'modal', connected: tgOn});
+  }
+  readyRows.push({id: 'browser', name: 'My Browser', sub: browserOn ? 'Web browser & pages enabled' : 'Chromium + web pages', kind: 'toggle', on: browserOn});
+  readyRows.push({id: 'email', name: 'Email', sub: emailSt?.configured && emailSt.account ? emailSt.account : 'SMTP / IMAP · Ready now', kind: 'modal', connected: Boolean(emailSt?.configured)});
+  readyRows.push({id: 'github', name: 'GitHub', sub: ghSt?.configured && ghSt.account ? ghSt.account : 'Personal Access Token', kind: 'modal', connected: Boolean(ghSt?.configured)});
+
+  const soonRows = connectors?.coming_soon ?? COMING_SOON_APPS_FALLBACK;
+  countEl.textContent = `+${readyRows.length + soonRows.length}`;
+
+  const matchReady = readyRows.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.sub ?? '').toLowerCase().includes(q));
+  const matchSoon = soonRows.filter((r) => !q || r.name.toLowerCase().includes(q));
+
+  const chunks: string[] = [];
+  if (matchReady.length) {
+    if (!q) chunks.push('<div class="conn-group-lbl">Ready to connect</div>');
+    for (const r of matchReady) {
+      const right = r.kind === 'toggle'
+        ? `<button class="switch" type="button" role="switch" aria-checked="${r.on ? 'true' : 'false'}" aria-label="${esc(r.name)}" data-conn-toggle="browser"></button>`
+        : r.connected
+          ? `<span class="conn-connected-pill">Connected</span><span class="conn-action">›</span>`
+          : `<span class="conn-action">${r.id === 'email' ? '›' : 'Connect'}</span>`;
+      const rowTag = r.kind === 'toggle' ? 'div' : 'button';
+      const attr = r.kind === 'toggle' ? '' : `type="button" data-conn-open="${esc(r.id)}"`;
+      chunks.push(`<${rowTag} class="conn-row" ${attr}>
+        <span class="conn-row-left">
+          <span class="conn-ico">${CONN_ICONS[r.id] ?? ''}</span>
+          <span class="conn-meta">
+            <span class="conn-name-row"><span class="conn-name">${esc(r.name)}</span></span>
+            ${r.sub ? `<span class="conn-sub">${esc(r.sub)}</span>` : ''}
+          </span>
+        </span>
+        <span class="conn-row-right">${right}</span>
+      </${rowTag}>`);
+    }
+  }
+  if (matchSoon.length) {
+    if (!q) chunks.push('<div class="conn-group-lbl">More apps</div>');
+    for (const r of matchSoon) {
+      chunks.push(`<button type="button" class="conn-row is-soon" data-conn-soon="${esc(r.id)}">
+        <span class="conn-row-left">
+          <span class="conn-ico">${CONN_ICONS[r.id] ?? ''}</span>
+          <span class="conn-meta">
+            <span class="conn-name-row">
+              <span class="conn-name">${esc(r.name)}</span>
+              ${r.badge ? `<span class="conn-beta">${esc(r.badge)}</span>` : ''}
+            </span>
+          </span>
+        </span>
+        <span class="conn-row-right"><span class="conn-soon-badge">Coming soon</span></span>
+      </button>`);
+    }
+  }
+  listEl.innerHTML = chunks.join('') || '<div class="conn-empty">No matching apps found.</div>';
   pop.hidden = false;
 }
 
-function refineComposerPrompt(): void {
-  const inp = $<HTMLTextAreaElement>('#af-input');
-  const raw = inp.value.trim();
-  const isArabic = /[\u0600-\u06FF]/.test(raw);
-  if (!raw) {
-    setComposerText(
-      'Create an AI agent for our company:\n- Role & primary job: \n- Target audience: \n- Language & tone: \n- Strictly prohibited tasks (red lines): ',
-      true,
-    );
+function openConnectPopover(): void {
+  closeTopAndComposerPopovers();
+  connectSearchQuery = '';
+  const searchInp = document.querySelector<HTMLInputElement>('#af-connect-search');
+  if (searchInp) searchInp.value = '';
+  renderConnectPopover(false);
+  void loadConnectors();
+}
+
+async function toggleBrowserConnector(): Promise<void> {
+  const next = !(connectors?.browser.enabled ?? false);
+  if (connectors) connectors = {...connectors, browser: {id: 'browser', enabled: next}};
+  renderConnectPopover(true);
+  try {
+    connectors = await api<ConnectorsSummary>('/connectors/browser', {method: 'PUT', body: {enabled: next}});
+    catalogCache = null;
+    connectNotice = next
+      ? 'My Browser enabled — web browser & page reading tools are active in your workspace.'
+      : 'My Browser turned off.';
+  } catch (e) {
+    if (connectors) connectors = {...connectors, browser: {id: 'browser', enabled: !next}};
+    connectNotice = (e as Error).message;
+  }
+  if (!$('#af-connect-popover').hidden) renderConnectPopover(true);
+}
+
+function openConnectorDialog(id: LiveConnectorId): void {
+  activeConnectorModal = id;
+  connectorModalBusy = false;
+  connectorModalError = null;
+  closeTopAndComposerPopovers();
+  renderConnectorDialog();
+  const dlg = $<HTMLDialogElement>('#connector-dlg');
+  if (!dlg.open) dlg.showModal();
+  if (id === 'whatsapp') syncWaPoll();
+}
+
+function closeConnectorDialog(): void {
+  activeConnectorModal = null;
+  connectorModalBusy = false;
+  connectorModalError = null;
+  syncWaPoll();
+  const dlg = $<HTMLDialogElement>('#connector-dlg');
+  if (dlg.open) dlg.close();
+}
+
+function renderConnectorDialog(): void {
+  const id = activeConnectorModal;
+  if (!id) return;
+  const icoEl = $('#conn-dlg-ico');
+  const titleEl = $('#conn-dlg-title');
+  const subEl = $('#conn-dlg-sub');
+  const bodyEl = $('#conn-dlg-body');
+  icoEl.innerHTML = CONN_ICONS[id] ?? '';
+  const busy = connectorModalBusy;
+  const errHtml = connectorModalError ? `<p class="error">${esc(connectorModalError)}</p>` : '';
+
+  if (id === 'email') {
+    const st = connectors?.email;
+    titleEl.textContent = 'Connect Email (SMTP / IMAP)';
+    subEl.textContent = 'Read inbox headers and stage email replies with Agent Father';
+    bodyEl.innerHTML = `
+      ${st?.configured ? `<div class="conn-status-box">
+        <div><b>${esc(st.account ?? '')}</b><div class="muted small">${esc(st.smtp_host ?? '')}:${st.smtp_port ?? 465}${st.imap_host ? ` · ${esc(st.imap_host)}:${st.imap_port ?? 993}` : ''}</div></div>
+        <span class="conn-connected-pill">Connected</span>
+      </div>` : ''}
+      <div class="conn-presets">
+        ${Object.entries(EMAIL_PRESETS).map(([k, p]) => `<button type="button" class="conn-preset-btn" data-email-preset="${k}">${esc(p.label)}</button>`).join('')}
+      </div>
+      <p class="muted small" id="conn-email-tip">${esc(EMAIL_PRESETS.gmail.tip)}</p>
+      <form class="conn-dlg-form" id="conn-email-form">
+        <label class="edit-field">Email address<input name="email" type="email" required value="${esc(st?.account ?? '')}" placeholder="you@gmail.com" ${busy ? 'disabled' : ''}></label>
+        <label class="edit-field">App Password / Password<input name="password" type="password" required autocomplete="off" placeholder="16-char App Password" ${busy ? 'disabled' : ''}></label>
+        <div class="edit-grid">
+          <label class="edit-field">SMTP host<input name="smtp_host" required value="${esc(st?.smtp_host ?? 'smtp.gmail.com')}" placeholder="smtp.gmail.com" ${busy ? 'disabled' : ''}></label>
+          <label class="edit-field">SMTP port<select name="smtp_port" ${busy ? 'disabled' : ''}>
+            <option value="465" ${(st?.smtp_port ?? 465) === 465 ? 'selected' : ''}>465 (SSL/TLS)</option>
+            <option value="587" ${st?.smtp_port === 587 ? 'selected' : ''}>587 (STARTTLS)</option>
+          </select></label>
+        </div>
+        <div class="edit-grid">
+          <label class="edit-field">IMAP host <small class="muted">(optional for inbox)</small><input name="imap_host" value="${esc(st?.imap_host ?? 'imap.gmail.com')}" placeholder="imap.gmail.com" ${busy ? 'disabled' : ''}></label>
+          <label class="edit-field">IMAP port<select name="imap_port" ${busy ? 'disabled' : ''}>
+            <option value="993" ${(st?.imap_port ?? 993) === 993 ? 'selected' : ''}>993 (SSL/TLS)</option>
+            <option value="143" ${st?.imap_port === 143 ? 'selected' : ''}>143 (STARTTLS)</option>
+          </select></label>
+        </div>
+        ${errHtml}
+        <div class="row-btns">
+          ${st?.configured ? `<button type="button" class="btn small danger-outline" id="conn-email-disconnect" ${busy ? 'disabled' : ''}>Disconnect</button>` : ''}
+          <button type="submit" class="btn primary small" ${busy ? 'disabled' : ''}>${busy ? 'Verifying…' : st?.configured ? 'Update & Verify' : 'Connect & Verify'}</button>
+        </div>
+      </form>`;
     return;
   }
-  if (raw.includes('\n- ') || raw.length > 260) {
-    inp.focus();
+
+  if (id === 'github') {
+    const st = connectors?.github;
+    titleEl.textContent = 'Connect GitHub';
+    subEl.textContent = 'Inspect repositories, read files, and manage issues';
+    bodyEl.innerHTML = `
+      ${st?.configured ? `<div class="conn-status-box">
+        <div><b>${esc(st.account ?? '')}</b>${st.name ? `<div class="muted small">${esc(st.name)}</div>` : ''}</div>
+        <span class="conn-connected-pill">Connected</span>
+      </div>` : ''}
+      <p class="muted small">Create a Personal Access Token at <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">github.com/settings/tokens</a> (e.g. <code>repo</code>, <code>read:user</code>) and paste it below.</p>
+      <form class="conn-dlg-form" id="conn-github-form">
+        <label class="edit-field">Personal Access Token<input name="token" type="password" required autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…" ${busy ? 'disabled' : ''}></label>
+        ${errHtml}
+        <div class="row-btns">
+          ${st?.configured ? `<button type="button" class="btn small danger-outline" id="conn-github-disconnect" ${busy ? 'disabled' : ''}>Disconnect</button>` : ''}
+          <button type="submit" class="btn primary small" ${busy ? 'disabled' : ''}>${busy ? 'Verifying…' : st?.configured ? 'Replace Token' : 'Connect & Verify'}</button>
+        </div>
+      </form>`;
     return;
   }
-  if (isArabic) {
-    setComposerText(
-      `الهدف المطلوب: ${raw}\n`
-      + '- الدور الدقيق وسير العمل المطلوب: \n'
-      + '- الجمهور المستهدف واللغة/اللهجة: \n'
-      + '- الحدود الممنوعة وقواعد التصعيد البشري: \n'
-      + 'اقترح أفضل هيكل وإعدادات واسألني الأبعاد المفتوحة خطوة بخطوة.',
-      true,
-    );
+
+  if (id === 'telegram') {
+    const tg = afChannels?.telegram;
+    titleEl.textContent = 'Connect Telegram';
+    subEl.textContent = 'Command Agent Father remotely from Telegram';
+    bodyEl.innerHTML = `
+      ${tg?.configured ? `<div class="conn-status-box">
+        <div><b>${esc(tg.account ?? '@bot')}</b><div class="muted small">${tg.active ? 'Bot online & listening' : 'Configured'}</div></div>
+        <span class="conn-connected-pill">${tg.active ? 'Connected' : 'Configured'}</span>
+      </div>` : ''}
+      ${tg?.active && tg.deep_link ? `<div class="row-btns" style="justify-content:flex-start;margin-top:0">
+        <a class="btn primary small" href="${esc(tg.deep_link)}" target="_blank" rel="noopener">Open in Telegram</a>
+      </div>` : ''}
+      <div class="helper">${qrSvg('https://t.me/BotFather')}<span>Create a dedicated bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> (<code>/newbot</code>) and paste its token below.</span></div>
+      <form class="conn-dlg-form" id="conn-tg-form">
+        <label class="edit-field">Telegram bot token<input name="token" type="password" required autocomplete="off" spellcheck="false" placeholder="123456789:AA…" ${busy ? 'disabled' : ''}></label>
+        ${errHtml}
+        <div class="row-btns">
+          ${tg?.configured ? `<button type="button" class="btn small danger-outline" id="conn-tg-disconnect" ${busy ? 'disabled' : ''}>Disconnect</button>` : ''}
+          <button type="submit" class="btn primary small" ${busy ? 'disabled' : ''}>${busy ? 'Connecting…' : tg?.configured ? 'Replace Bot' : 'Connect Bot'}</button>
+        </div>
+      </form>`;
+    return;
+  }
+
+  const wa = afChannels?.whatsapp;
+  titleEl.textContent = 'Connect WhatsApp';
+  subEl.textContent = 'Link WhatsApp Web for Agent Father & shared agent access';
+  const qrHtml = wa?.qr && !wa.connected
+    ? `<div class="af-wa-qr">${qrSvg(wa.qr)}<p class="small">Open <b>WhatsApp → Linked devices → Link a device</b> and scan this QR code.</p></div>`
+    : '';
+  bodyEl.innerHTML = `
+    ${wa?.connected ? `<div class="conn-status-box">
+      <div><b>+${esc(wa.phone ?? '')}</b>${wa.name ? `<div class="muted small">${esc(wa.name)}</div>` : ''}</div>
+      <span class="conn-connected-pill">Connected</span>
+    </div>` : ''}
+    ${wa?.active && wa.deep_link ? `<div class="row-btns" style="justify-content:flex-start;margin-top:0">
+      <a class="btn primary small" href="${esc(wa.deep_link)}" target="_blank" rel="noopener">Open in WhatsApp</a>
+    </div>` : ''}
+    ${qrHtml}
+    ${!wa?.connected && !wa?.qr ? '<p class="muted small">Click <b>Generate QR code</b> below to link your WhatsApp account via WhatsApp Web.</p>' : ''}
+    ${errHtml}
+    <div class="row-btns">
+      ${wa?.connected || wa?.status === 'pairing' ? `<button type="button" class="btn small danger-outline" id="conn-wa-disconnect" ${busy ? 'disabled' : ''}>Disconnect</button>` : ''}
+      ${!wa?.connected ? `<button type="button" class="btn primary small" id="conn-wa-connect" ${busy ? 'disabled' : ''}>${busy ? 'Starting…' : wa?.qr ? 'Refresh QR' : 'Generate QR code'}</button>` : ''}
+    </div>`;
+}
+
+let voiceRecorder: MediaRecorder | null = null;
+let voiceStream: MediaStream | null = null;
+let voiceCtx: AudioContext | null = null;
+let voiceAnalyser: AnalyserNode | null = null;
+let voiceRafId = 0;
+let voiceTimerId = 0;
+let voiceStartMs = 0;
+let voiceChunks: BlobPart[] = [];
+let voiceCancelRequested = false;
+let voiceBusy = false;
+
+function voiceProviderBadgeText(): string {
+  const hasGroq = providers.some((p) => p.id === 'groq' && p.configured) || Boolean(afProvider?.providers?.includes('groq'));
+  const hasGemini = providers.some((p) => p.id === 'gemini' && p.configured) || Boolean(afProvider?.providers?.includes('gemini'));
+  if (hasGroq) return 'Groq Whisper';
+  if (hasGemini) return 'Gemini Flash';
+  return 'Groq / Gemini';
+}
+
+function cleanupVoiceAudio(): void {
+  if (voiceRafId) {
+    cancelAnimationFrame(voiceRafId);
+    voiceRafId = 0;
+  }
+  if (voiceTimerId) {
+    window.clearInterval(voiceTimerId);
+    voiceTimerId = 0;
+  }
+  if (voiceStream) {
+    voiceStream.getTracks().forEach((t) => t.stop());
+    voiceStream = null;
+  }
+  if (voiceCtx) {
+    void voiceCtx.close().catch(() => undefined);
+    voiceCtx = null;
+  }
+  voiceAnalyser = null;
+  voiceRecorder = null;
+}
+
+function resetVoiceDockUi(): void {
+  const dock = $('#af-voice-dock');
+  dock.hidden = true;
+  dock.classList.remove('is-transcribing');
+  dock.style.setProperty('--voice-level', '0.08');
+  $('#af-voice-btn').classList.remove('is-recording');
+  $<HTMLButtonElement>('#af-voice-stop').disabled = false;
+  $<HTMLButtonElement>('#af-voice-cancel').disabled = false;
+  document.querySelectorAll<HTMLElement>('#af-voice-bars span').forEach((bar) => {
+    bar.style.height = '4px';
+  });
+}
+
+function renderVoiceMeterFrame(): void {
+  if (!voiceAnalyser || !voiceRecorder || voiceRecorder.state !== 'recording') return;
+  const bins = new Uint8Array(voiceAnalyser.frequencyBinCount);
+  voiceAnalyser.getByteFrequencyData(bins);
+  let sum = 0;
+  const useful = Math.min(bins.length, 32);
+  for (let i = 0; i < useful; i += 1) sum += bins[i];
+  const avg = useful > 0 ? sum / (useful * 255) : 0;
+  const level = Math.min(1, Math.max(0.05, avg * 2.2));
+  $('#af-voice-dock').style.setProperty('--voice-level', level.toFixed(3));
+
+  const bars = document.querySelectorAll<HTMLElement>('#af-voice-bars span');
+  const mid = (bars.length - 1) / 2;
+  bars.forEach((bar, idx) => {
+    const bin = bins[Math.min(bins.length - 1, 1 + idx * 2)] ?? 0;
+    const distBias = 1 - Math.abs(idx - mid) / (mid + 1.5) * 0.35;
+    const h = Math.round(4 + (bin / 255) * 18 * distBias);
+    bar.style.height = `${Math.max(4, Math.min(22, h))}px`;
+  });
+  voiceRafId = requestAnimationFrame(renderVoiceMeterFrame);
+}
+
+async function transcribeRecordedAudio(blob: Blob): Promise<void> {
+  const dock = $('#af-voice-dock');
+  dock.classList.add('is-transcribing');
+  $('#af-voice-status').textContent = `Transcribing via ${voiceProviderBadgeText()}…`;
+  $<HTMLButtonElement>('#af-voice-stop').disabled = true;
+  $<HTMLButtonElement>('#af-voice-cancel').disabled = true;
+  voiceBusy = true;
+
+  try {
+    const mimeType = blob.type || 'audio/webm';
+    const headers: Record<string, string> = {'Content-Type': mimeType};
+    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+    const r = await fetch('/api/voice/transcribe?provider=auto', {method: 'POST', headers, body: blob});
+    if (r.status === 401) {
+      location.href = '/login';
+      return;
+    }
+    const raw = await r.text();
+    let parsed: {text?: string; detail?: string} | null = null;
+    try {
+      parsed = raw.trim() ? (JSON.parse(raw) as {text?: string; detail?: string}) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!r.ok) {
+      throw new Error(parsed?.detail || `Transcription failed (${r.status})`);
+    }
+    const text = (parsed?.text || '').trim();
+    if (!text) {
+      afChatError = 'No speech was detected in the recording. Please try again.';
+      renderAfChat();
+      return;
+    }
+    const inp = $<HTMLTextAreaElement>('#af-input');
+    const existing = inp.value.trim();
+    setComposerText(existing ? `${existing} ${text}` : text, true);
+    afChatError = null;
+    renderAfChat();
+  } catch (err) {
+    afChatError = (err as Error).message;
+    renderAfChat();
+  } finally {
+    voiceBusy = false;
+    resetVoiceDockUi();
+  }
+}
+
+async function startVoiceRecording(): Promise<void> {
+  if (afBusy || voiceBusy) return;
+  if (voiceRecorder && voiceRecorder.state === 'recording') {
+    stopAndTranscribeVoice();
+    return;
+  }
+  if (!window.isSecureContext) {
+    afChatError = 'Microphone input requires HTTPS or localhost. Open the app over HTTPS to record voice.';
+    renderAfChat();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    afChatError = 'Voice recording is not supported in this browser.';
+    renderAfChat();
+    return;
+  }
+  afChatError = null;
+  voiceCancelRequested = false;
+  voiceChunks = [];
+
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({audio: true});
+    const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+    if (AudioCtx) {
+      voiceCtx = new AudioCtx();
+      const source = voiceCtx.createMediaStreamSource(voiceStream);
+      voiceAnalyser = voiceCtx.createAnalyser();
+      voiceAnalyser.fftSize = 128;
+      voiceAnalyser.smoothingTimeConstant = 0.72;
+      source.connect(voiceAnalyser);
+    }
+
+    const preferredMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    const chosenMime = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    voiceRecorder = chosenMime ? new MediaRecorder(voiceStream, {mimeType: chosenMime}) : new MediaRecorder(voiceStream);
+    voiceRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) voiceChunks.push(ev.data);
+    };
+    voiceRecorder.onstop = () => {
+      const canceled = voiceCancelRequested;
+      const mime = voiceRecorder?.mimeType || chosenMime || 'audio/webm';
+      const chunks = voiceChunks.slice();
+      voiceChunks = [];
+      cleanupVoiceAudio();
+      if (canceled || !chunks.length) {
+        resetVoiceDockUi();
+        return;
+      }
+      const blob = new Blob(chunks, {type: mime});
+      if (blob.size < 256) {
+        resetVoiceDockUi();
+        return;
+      }
+      void transcribeRecordedAudio(blob);
+    };
+
+    const dock = $('#af-voice-dock');
+    dock.hidden = false;
+    dock.classList.remove('is-transcribing');
+    $('#af-voice-btn').classList.add('is-recording');
+    $('#af-voice-status').textContent = 'Listening…';
+    $('#af-voice-prov').textContent = voiceProviderBadgeText();
+    voiceStartMs = Date.now();
+    $('#af-voice-timer').textContent = '0:00';
+    voiceTimerId = window.setInterval(() => {
+      const sec = Math.floor((Date.now() - voiceStartMs) / 1000);
+      const mins = Math.floor(sec / 60);
+      const rem = sec % 60;
+      $('#af-voice-timer').textContent = `${mins}:${String(rem).padStart(2, '0')}`;
+      if (sec >= 90) stopAndTranscribeVoice();
+    }, 250);
+
+    voiceRecorder.start(200);
+    renderVoiceMeterFrame();
+  } catch (err) {
+    cleanupVoiceAudio();
+    resetVoiceDockUi();
+    afChatError = (err as Error).name === 'NotAllowedError'
+      ? 'Microphone permission was denied. Allow microphone access in your browser to use voice input.'
+      : `Could not start microphone: ${(err as Error).message}`;
+    renderAfChat();
+  }
+}
+
+function stopAndTranscribeVoice(): void {
+  if (!voiceRecorder || voiceRecorder.state !== 'recording') return;
+  voiceCancelRequested = false;
+  voiceRecorder.stop();
+}
+
+function cancelVoiceRecording(): void {
+  if (voiceRecorder && voiceRecorder.state === 'recording') {
+    voiceCancelRequested = true;
+    voiceRecorder.stop();
   } else {
-    setComposerText(
-      `Goal: ${raw}\n`
-      + '- Core workflow & customer journey: \n'
-      + '- Target audience, language & tone: \n'
-      + '- Prohibited tasks & escalation rules: \n'
-      + 'Analyze the company context and ask me any open design dimensions step by step.',
-      true,
-    );
+    cleanupVoiceAudio();
+    resetVoiceDockUi();
   }
 }
 
@@ -2133,6 +2791,7 @@ async function openAgentFather(): Promise<void> {
       api<AfRuntimeStatus>('/agent-father/runtime'),
       fetchChat(),
       loadAfChannels().catch(() => null),
+      loadConnectors().catch(() => null),
     ]);
     afRuntime = rt;
     setAfChat(chat);
@@ -2202,11 +2861,6 @@ async function deleteAfChatById(targetId: string): Promise<void> {
   renderAfChat();
 }
 
-async function deleteAfChat(): Promise<void> {
-  if (!afChat || afBusy) return;
-  await deleteAfChatById(afChat.id);
-}
-
 async function sendAfMessage(text: string): Promise<void> {
   if (!afChat || afBusy || !text.trim()) return;
   closeTopAndComposerPopovers();
@@ -2226,8 +2880,21 @@ async function sendAfMessage(text: string): Promise<void> {
         const next = describeAfThinking(snap?.agent_father?.status_detail);
         if (next !== afThinkingText) {
           afThinkingText = next;
-          const lbl = document.querySelector<HTMLElement>('.af-thinking-label');
-          if (lbl) lbl.textContent = next;
+          const row = document.querySelector<HTMLElement>('.af-thinking-row');
+          if (row) {
+            row.title = next;
+            let stepEl = row.querySelector<HTMLElement>('.af-think-step');
+            if (next !== AF_DEFAULT_THINKING) {
+              if (!stepEl) {
+                stepEl = document.createElement('span');
+                stepEl.className = 'af-think-step';
+                row.appendChild(stepEl);
+              }
+              stepEl.textContent = next;
+            } else if (stepEl) {
+              stepEl.remove();
+            }
+          }
         }
       })
       .catch(() => undefined);
@@ -2618,8 +3285,8 @@ async function saveCompany(): Promise<void> {
       apply_to_agents: data.get('apply_to_agents') === 'on',
     }});
     company = res.company;
-    $('#me').textContent = `${$('#me').textContent?.split(' · ')[0] ?? ''} · ${company.name}`;
-    renderTopStatusPill();
+    renderSidebarUser();
+    renderSidebarBadges();
     $('#company-ok').textContent = res.agents_updating
       ? `Saved. ${res.agents_updating} running agent${res.agents_updating > 1 ? 's are' : ' is'} being updated.`
       : 'Saved. New agents will know your company.';
@@ -2692,6 +3359,82 @@ function openCmdSearch(): void {
   inp.focus();
 }
 
+function handleSidebarChatListClick(e: Event): void {
+  const el = e.target as HTMLElement;
+  const delId = el.closest<HTMLElement>('[data-del-chat]')?.dataset.delChat;
+  if (delId) {
+    e.stopPropagation();
+    void deleteAfChatById(delId);
+    return;
+  }
+  const chatId = el.closest<HTMLElement>('[data-chat-id]')?.dataset.chatId;
+  if (chatId) {
+    closeSidebarPopovers();
+    setMobileSidebarOpen(false);
+    void switchAfChat(chatId);
+  }
+}
+
+function showSidebarTooltipFor(target: HTMLElement): void {
+  const text = target.dataset.tooltip?.trim();
+  if (!text) return;
+  const collapsed = $('#shell').classList.contains('is-collapsed') && window.innerWidth > 900;
+  if (!collapsed) {
+    const titleSpan = target.querySelector<HTMLElement>('.side-chat-title');
+    if (!titleSpan || titleSpan.scrollWidth <= titleSpan.clientWidth + 1) return;
+  }
+  const tip = $('#sidebar-tooltip');
+  tip.textContent = text;
+  tip.hidden = false;
+  const rect = target.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  const isRtl = getComputedStyle(document.documentElement).direction === 'rtl';
+  let left = isRtl ? rect.left - tipRect.width - 10 : rect.right + 10;
+  if (left + tipRect.width > window.innerWidth - 8) {
+    left = rect.left - tipRect.width - 10;
+  }
+  if (left < 8) {
+    left = Math.min(rect.right + 10, window.innerWidth - tipRect.width - 8);
+  }
+  const top = Math.max(8, Math.min(rect.top + (rect.height - tipRect.height) / 2, window.innerHeight - tipRect.height - 8));
+  tip.style.left = `${Math.round(Math.max(8, left))}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function positionSidebarPopover(popover: HTMLElement, anchor: HTMLElement, preferAbove: boolean): void {
+  popover.hidden = false;
+  const aRect = anchor.getBoundingClientRect();
+  const pRect = popover.getBoundingClientRect();
+  const isRtl = getComputedStyle(document.documentElement).direction === 'rtl';
+  const collapsed = $('#shell').classList.contains('is-collapsed') && window.innerWidth > 900;
+
+  let left: number;
+  if (collapsed || !preferAbove) {
+    left = isRtl ? aRect.left - pRect.width - 10 : aRect.right + 10;
+    if (left + pRect.width > window.innerWidth - 8) left = aRect.left - pRect.width - 10;
+    if (left < 8) left = 8;
+  } else {
+    left = isRtl ? aRect.right - pRect.width : aRect.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - pRect.width - 8));
+  }
+
+  let top = preferAbove && !collapsed
+    ? aRect.top - pRect.height - 8
+    : collapsed && preferAbove
+      ? aRect.bottom - pRect.height
+      : aRect.top;
+  top = Math.max(8, Math.min(top, window.innerHeight - pRect.height - 8));
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+}
+
+function requestSignOut(): void {
+  closeSidebarPopovers();
+  const dlg = $<HTMLDialogElement>('#confirm-logout');
+  if (!dlg.open) dlg.showModal();
+  $('#confirm-logout-cancel').focus();
+}
+
 // ---------------------------------------------------------------- events
 $('#sidebar-toggle').addEventListener('click', () => {
   const shell = $('#shell');
@@ -2712,20 +3455,76 @@ $('#side-new-chat').addEventListener('click', () => {
   setMobileSidebarOpen(false);
   smartNewChat();
 });
-$('#af-chat-list').addEventListener('click', (e) => {
-  const el = e.target as HTMLElement;
-  const delId = el.closest<HTMLElement>('[data-del-chat]')?.dataset.delChat;
-  if (delId) {
-    e.stopPropagation();
-    void deleteAfChatById(delId);
-    return;
-  }
-  const chatId = el.closest<HTMLElement>('[data-chat-id]')?.dataset.chatId;
-  if (chatId) {
-    setMobileSidebarOpen(false);
-    void switchAfChat(chatId);
+$('#af-chat-list').addEventListener('click', handleSidebarChatListClick);
+$('#rail-pop-chat-list').addEventListener('click', handleSidebarChatListClick);
+$('#rail-pop-new-chat').addEventListener('click', () => {
+  closeSidebarPopovers();
+  smartNewChat();
+});
+$('#side-chats-rail-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('#rail-chats-popover');
+  const willOpen = pop.hidden;
+  closeSidebarPopovers();
+  if (willOpen) {
+    positionSidebarPopover(pop, $('#side-chats-rail-btn'), false);
+    $('#side-chats-rail-btn').setAttribute('aria-expanded', 'true');
   }
 });
+
+function toggleAccountPopover(anchor: HTMLElement): void {
+  const pop = $('#account-popover');
+  const willOpen = pop.hidden;
+  closeSidebarPopovers();
+  if (willOpen) {
+    positionSidebarPopover(pop, anchor, true);
+    $('#account-menu-btn').setAttribute('aria-expanded', 'true');
+    $('#foot-settings-btn').setAttribute('aria-expanded', 'true');
+  }
+}
+
+$('#account-menu-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleAccountPopover($('#account-menu-btn'));
+});
+$('#foot-settings-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleAccountPopover($('#foot-settings-btn'));
+});
+$('#acc-company').addEventListener('click', () => {
+  closeSidebarPopovers();
+  openCompany();
+});
+$('#acc-providers').addEventListener('click', () => {
+  closeSidebarPopovers();
+  void openProviders();
+});
+$('#acc-connectors').addEventListener('click', () => {
+  closeSidebarPopovers();
+  void openAgentFather().then(() => {
+    void loadConnectors().catch(() => null);
+    $('#af-connect-popover').hidden = false;
+  });
+});
+$('#acc-toggle-sidebar').addEventListener('click', () => {
+  closeSidebarPopovers();
+  setSidebarCollapsed(!$('#shell').classList.contains('is-collapsed'));
+});
+$('#acc-logout').addEventListener('click', requestSignOut);
+
+$('#sidebar').addEventListener('pointerenter', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tooltip]');
+  if (el) showSidebarTooltipFor(el);
+}, true);
+$('#sidebar').addEventListener('pointerleave', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tooltip]');
+  if (el) hideSidebarTooltip();
+}, true);
+$('#sidebar').addEventListener('focusin', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tooltip]');
+  if (el) showSidebarTooltipFor(el);
+});
+$('#sidebar').addEventListener('focusout', () => hideSidebarTooltip());
 
 $('#cmd-search-btn').addEventListener('click', openCmdSearch);
 $('#cmd-search-close').addEventListener('click', () => $<HTMLDialogElement>('#cmd-search-dlg').close());
@@ -2760,9 +3559,6 @@ $('#cmd-search-results').addEventListener('click', (e) => {
     void switchAfChat(act.slice(5));
   }
 });
-
-$('#top-company-btn').addEventListener('click', () => openCompany());
-$('#top-agents-btn').addEventListener('click', () => showView('agents'));
 
 $('#agents-search').addEventListener('input', (e) => {
   agentsSearchQuery = (e.target as HTMLInputElement).value;
@@ -2875,6 +3671,55 @@ $('#af-prov-box').addEventListener('click', (e) => {
   }
 });
 
+$('#voice-prov-box').addEventListener('change', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'voice-prov-select') {
+    voiceProvState.selected = (el as HTMLSelectElement).value as 'groq' | 'gemini';
+    voiceProvState.error = null;
+    renderVoiceProviderCard();
+  }
+});
+$('#voice-prov-box').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = $<HTMLInputElement>('#voice-prov-key');
+  const key = input.value.trim();
+  if (!key) return;
+  input.value = '';
+  const pid = voiceProvState.selected;
+  voiceProvState.busy = true;
+  voiceProvState.error = null;
+  renderVoiceProviderCard();
+  try {
+    await api(`/providers/${pid}`, {method: 'PUT', body: {key}});
+    await loadProviders();
+    provState.notice = `Voice-to-Text (${pid === 'groq' ? 'Groq Whisper' : 'Gemini Flash'}) is connected and ready.`;
+    renderProviders();
+  } catch (err) {
+    voiceProvState.error = (err as Error).message;
+  } finally {
+    voiceProvState.busy = false;
+    renderVoiceProviderCard();
+  }
+});
+$('#voice-prov-box').addEventListener('click', async (e) => {
+  if ((e.target as HTMLElement).id !== 'voice-prov-remove') return;
+  const pid = voiceProvState.selected;
+  voiceProvState.busy = true;
+  voiceProvState.error = null;
+  renderVoiceProviderCard();
+  try {
+    await api(`/providers/${pid}`, {method: 'DELETE'});
+    await loadProviders();
+    provState.notice = `Removed ${pid === 'groq' ? 'Groq' : 'Gemini'} key.`;
+    renderProviders();
+  } catch (err) {
+    voiceProvState.error = (err as Error).message;
+  } finally {
+    voiceProvState.busy = false;
+    renderVoiceProviderCard();
+  }
+});
+
 $('#af-tg-slot').addEventListener('submit', (e) => {
   if ((e.target as HTMLElement).id !== 'af-tg-form') return;
   e.preventDefault();
@@ -2913,23 +3758,6 @@ $('#af-wa-slot').addEventListener('click', (e) => {
   else if (el.id === 'af-wa-disconnect') void disconnectAfWhatsapp();
 });
 
-$('#af-btn-whatsapp').addEventListener('click', () => {
-  const wa = afChannels?.whatsapp;
-  if (wa?.active && wa.deep_link) {
-    closeTopAndComposerPopovers();
-    window.open(wa.deep_link, '_blank', 'noopener,noreferrer');
-  }
-});
-$('#af-btn-telegram').addEventListener('click', () => {
-  const tg = afChannels?.telegram;
-  if (tg?.active && tg.deep_link) {
-    closeTopAndComposerPopovers();
-    window.open(tg.deep_link, '_blank', 'noopener,noreferrer');
-  }
-});
-
-$('#af-new-chat').addEventListener('click', () => void startNewAfChat());
-$('#af-del-chat').addEventListener('click', () => void deleteAfChat());
 $('#af-session-select').addEventListener('change', (e) => {
   void switchAfChat((e.target as HTMLSelectElement).value);
 });
@@ -3044,16 +3872,167 @@ $('#af-connect-btn').addEventListener('click', (e) => {
   const pop = $('#af-connect-popover');
   const wasHidden = pop.hidden;
   closeTopAndComposerPopovers();
-  if (wasHidden) renderConnectPopover();
+  if (wasHidden) openConnectPopover();
+});
+$('#af-connect-search').addEventListener('input', (e) => {
+  connectSearchQuery = (e.target as HTMLInputElement).value;
+  renderConnectPopover(true);
 });
 $('#af-connect-popover').addEventListener('click', (e) => {
-  const target = (e.target as HTMLElement).closest<HTMLElement>('[data-pop-goto]')?.dataset.popGoto;
-  if (!target) return;
-  closeTopAndComposerPopovers();
-  syncRoute('#' + target);
+  const el = e.target as HTMLElement;
+  if (el.closest('[data-conn-toggle="browser"]')) {
+    void toggleBrowserConnector();
+    return;
+  }
+  const openId = el.closest<HTMLElement>('[data-conn-open]')?.dataset.connOpen as LiveConnectorId | undefined;
+  if (openId) {
+    openConnectorDialog(openId);
+    return;
+  }
+  const soonId = el.closest<HTMLElement>('[data-conn-soon]')?.dataset.connSoon;
+  if (soonId) {
+    const item = (connectors?.coming_soon ?? COMING_SOON_APPS_FALLBACK).find((x) => x.id === soonId);
+    connectNotice = item ? `${item.name} — Coming soon. ${item.hint}.` : 'Coming soon.';
+    renderConnectPopover(true);
+  }
 });
 
-$('#af-refine-btn').addEventListener('click', () => refineComposerPrompt());
+$('#conn-dlg-close').addEventListener('click', closeConnectorDialog);
+$('#connector-dlg').addEventListener('close', () => {
+  activeConnectorModal = null;
+  connectorModalBusy = false;
+  connectorModalError = null;
+  syncWaPoll();
+});
+$('#conn-dlg-body').addEventListener('click', async (e) => {
+  const el = e.target as HTMLElement;
+  const presetKey = el.closest<HTMLElement>('[data-email-preset]')?.dataset.emailPreset;
+  if (presetKey && EMAIL_PRESETS[presetKey]) {
+    const p = EMAIL_PRESETS[presetKey];
+    const form = document.querySelector<HTMLFormElement>('#conn-email-form');
+    if (form) {
+      (form.elements.namedItem('smtp_host') as HTMLInputElement).value = p.smtpHost;
+      (form.elements.namedItem('smtp_port') as HTMLSelectElement).value = String(p.smtpPort);
+      (form.elements.namedItem('imap_host') as HTMLInputElement).value = p.imapHost;
+      (form.elements.namedItem('imap_port') as HTMLSelectElement).value = String(p.imapPort);
+    }
+    document.querySelectorAll('.conn-preset-btn').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.emailPreset === presetKey));
+    const tip = document.querySelector<HTMLElement>('#conn-email-tip');
+    if (tip) tip.textContent = p.tip;
+    return;
+  }
+  if (el.id === 'conn-email-disconnect') {
+    if (!confirm('Disconnect Email (SMTP/IMAP)?')) return;
+    connectorModalBusy = true;
+    connectorModalError = null;
+    renderConnectorDialog();
+    try {
+      connectors = await api<ConnectorsSummary>('/connectors/email', {method: 'DELETE'});
+      closeConnectorDialog();
+    } catch (err) {
+      connectorModalError = (err as Error).message;
+      connectorModalBusy = false;
+      renderConnectorDialog();
+    }
+    return;
+  }
+  if (el.id === 'conn-github-disconnect') {
+    if (!confirm('Disconnect GitHub?')) return;
+    connectorModalBusy = true;
+    connectorModalError = null;
+    renderConnectorDialog();
+    try {
+      connectors = await api<ConnectorsSummary>('/connectors/github', {method: 'DELETE'});
+      closeConnectorDialog();
+    } catch (err) {
+      connectorModalError = (err as Error).message;
+      connectorModalBusy = false;
+      renderConnectorDialog();
+    }
+    return;
+  }
+  if (el.id === 'conn-tg-disconnect') {
+    await disconnectAfTelegram();
+    void loadConnectors();
+    connectorModalError = afChanState.tgError;
+    renderConnectorDialog();
+    return;
+  }
+  if (el.id === 'conn-wa-connect') {
+    connectorModalBusy = true;
+    connectorModalError = null;
+    renderConnectorDialog();
+    await connectAfWhatsapp();
+    connectorModalBusy = false;
+    connectorModalError = afChanState.waError;
+    renderConnectorDialog();
+    return;
+  }
+  if (el.id === 'conn-wa-disconnect') {
+    connectorModalBusy = true;
+    renderConnectorDialog();
+    await disconnectAfWhatsapp();
+    void loadConnectors();
+    connectorModalBusy = false;
+    connectorModalError = afChanState.waError;
+    renderConnectorDialog();
+  }
+});
+$('#conn-dlg-body').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target as HTMLFormElement;
+  const data = new FormData(form);
+  connectorModalBusy = true;
+  connectorModalError = null;
+  renderConnectorDialog();
+  try {
+    if (form.id === 'conn-email-form') {
+      connectors = await api<ConnectorsSummary>('/connectors/email', {
+        method: 'PUT',
+        body: {
+          email: String(data.get('email') ?? ''),
+          password: String(data.get('password') ?? ''),
+          smtp_host: String(data.get('smtp_host') ?? ''),
+          smtp_port: Number(data.get('smtp_port') ?? 465),
+          imap_host: String(data.get('imap_host') ?? ''),
+          imap_port: Number(data.get('imap_port') ?? 993),
+        },
+      });
+      closeConnectorDialog();
+      return;
+    }
+    if (form.id === 'conn-github-form') {
+      connectors = await api<ConnectorsSummary>('/connectors/github', {
+        method: 'PUT',
+        body: {token: String(data.get('token') ?? '')},
+      });
+      closeConnectorDialog();
+      return;
+    }
+    if (form.id === 'conn-tg-form') {
+      const tok = String(data.get('token') ?? '').trim();
+      await saveAfTelegram(tok);
+      void loadConnectors();
+      if (afChanState.tgError) {
+        connectorModalError = afChanState.tgError;
+      } else {
+        connectorModalBusy = false;
+        renderConnectorDialog();
+        return;
+      }
+    }
+  } catch (err) {
+    connectorModalError = (err as Error).message;
+  }
+  connectorModalBusy = false;
+  renderConnectorDialog();
+});
+
+$('#af-voice-btn').addEventListener('click', () => {
+  void startVoiceRecording();
+});
+$('#af-voice-stop').addEventListener('click', stopAndTranscribeVoice);
+$('#af-voice-cancel').addEventListener('click', cancelVoiceRecording);
 
 $('#af-slash-menu').addEventListener('click', (e) => {
   const cmd = (e.target as HTMLElement).closest<HTMLElement>('[data-slash-cmd]')?.dataset.slashCmd;
@@ -3179,9 +4158,17 @@ $('#edit-dlg-body').addEventListener('change', (e) => {
 });
 
 $('#close').addEventListener('click', closeSide);
-$('#logout').addEventListener('click', async () => {
-  await api('/logout', {method: 'POST'});
-  location.href = '/login';
+$('#logout').addEventListener('click', requestSignOut);
+$('#confirm-logout-cancel').addEventListener('click', () => $<HTMLDialogElement>('#confirm-logout').close());
+$('#confirm-logout-ok').addEventListener('click', async () => {
+  const okBtn = $<HTMLButtonElement>('#confirm-logout-ok');
+  okBtn.disabled = true;
+  try {
+    await api('/logout', {method: 'POST'});
+    location.href = '/login';
+  } finally {
+    okBtn.disabled = false;
+  }
 });
 $('#share-radial-layer').addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
@@ -3214,7 +4201,12 @@ $('#share-toast').addEventListener('click', (e) => {
 document.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
   if (!target.closest('.af-composer-dock')) {
-    closeTopAndComposerPopovers();
+    $('#af-slash-menu').hidden = true;
+    $('#af-plus-popover').hidden = true;
+    $('#af-connect-popover').hidden = true;
+  }
+  if (!target.closest('#rail-chats-popover') && !target.closest('#account-popover') && !target.closest('#sidebar')) {
+    closeSidebarPopovers();
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -3225,6 +4217,9 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     closeTopAndComposerPopovers();
+    if ($('#shell').classList.contains('mobile-open')) {
+      setMobileSidebarOpen(false);
+    }
     if (shareMenu) {
       e.preventDefault();
       closeShareMenu(true);
@@ -3233,9 +4228,11 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('resize', () => {
   if (shareMenu) closeShareMenu();
+  closeSidebarPopovers();
 });
 window.addEventListener('scroll', () => {
   if (shareMenu) closeShareMenu();
+  hideSidebarTooltip();
 }, {capture: true, passive: true});
 $('#rows').addEventListener('click', async (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act]');
@@ -3299,7 +4296,7 @@ window.addEventListener('hashchange', () => syncRoute(location.hash));
 void (async () => {
   try {
     if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1' && window.innerWidth > 900) {
-      $('#shell').classList.add('is-collapsed');
+      setSidebarCollapsed(true);
     }
   } catch {
     // Ignore storage restrictions.
@@ -3314,27 +4311,25 @@ void (async () => {
     backendNotice = null;
     whatsappNumber = me.whatsapp_number && /^\d{7,15}$/.test(me.whatsapp_number) ? me.whatsapp_number : null;
     // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
-    const channelsOn = me.af_channels !== false;
-    $('#af-chan-section').hidden = !channelsOn;
-    $('#af-chan-launchers').hidden = !channelsOn;
+    afChannelsAllowed = me.af_channels !== false;
+    $('#af-chan-section').hidden = !afChannelsAllowed;
     csrfToken = me.csrf_token ?? '';
     company = me.company ?? null;
-    $('#me').textContent = company ? `${me.email} · ${company.name}` : me.email;
-    const avatarSource = (company?.name || me.email || 'AF').trim();
-    const avatarParts = avatarSource.split(/[\s@._-]+/).filter(Boolean);
-    $('#me-avatar').textContent = ((avatarParts[0]?.[0] ?? 'A') + (avatarParts[1]?.[0] ?? avatarParts[0]?.[1] ?? 'F')).toUpperCase();
+    userEmail = me.email ?? '';
+    renderSidebarUser();
   } catch (err) {
     backendNotice = (err as Error).message;
-    $('#me').textContent = 'Not connected';
-    $('#me-avatar').textContent = 'AF';
+    userEmail = '';
+    renderSidebarUser();
   }
-  renderTopStatusPill();
+  renderSidebarBadges();
   renderAfChannelButtons();
   await Promise.all([
     refresh(),
     loadProviders().catch(() => [] as ProviderStatus[]),
     loadAfProvider().catch(() => null),
     loadAfChannels().catch(() => null),
+    loadConnectors().catch(() => null),
   ]);
   // Always land on Agent Father after sign in / login unless another section hash was explicitly requested.
   syncRoute(initialHash);

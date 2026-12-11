@@ -9,6 +9,14 @@ import {makePerson, FATHER_AVATAR} from './office-people.js';
 import {NavGrid} from './office-nav.js';
 import {environment, upgradeMaterials, dressOffice, makeComposer, disposeComposer, refreshAOCache} from './office-env.js';
 import {Atmosphere, type Mood} from './office-atmo.js';
+import {
+  applyMentionInsertion,
+  filterMentionCandidates,
+  findMentionTrigger,
+  parseMentionRouting,
+  type MentionCandidate,
+  type MentionTrigger,
+} from './office-mentions.js';
 import type {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 
 /** A simple character (instant) or a realistic person (once its files are loaded): same interface. */
@@ -1292,17 +1300,18 @@ const mentionsFather = (text: string) => FATHER_RX.test(norm(text));
 const FATHER_FIRST = /^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfather)\b/;
 
 /** "Agent Father, …": orders stay visual (he keeps his office), anything else goes to his real chat. */
-function handleFather(text: string): void {
+function handleFather(text: string, extraTargets: Seat[] = []): void {
   if (!father) return;
   // "Agent Father, …" names who the order is for: it is not the destination.
   const body = text.replace(/^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfather)\b[\s,:;!-]*/i, '');
   const order = parseOrder(body);
   if (order) {
-    const others = addresseesNamed(text);
-    applyOrder([father.seat, ...others], order);
+    const others = extraTargets.length ? extraTargets : addresseesNamed(text);
+    applyOrder([father.seat, ...others.filter((x) => x !== father?.seat)], order);
     return;
   }
-  void talkToFather(text.replace(FATHER_RX, '').replace(/^[\s,:;-]+/, '') || text);
+  const clean = text.replace(/@?(agent ?father|agentfather)\b/gi, '').replace(/^[\s,:;-]+/, '').trim() || body.trim() || text;
+  void talkToFather(clean);
 }
 
 async function talkToFather(text: string): Promise<void> {
@@ -2044,40 +2053,281 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return data as T;
 }
 
+let mentionTrigger: MentionTrigger | null = null;
+let mentionMatches: MentionCandidate[] = [];
+let mentionSelectedIdx = 0;
+
+function mentionCandidates(): MentionCandidate[] {
+  const seatList = [...seats.values()];
+  const activeCount = seatList.filter((s) => ['active', 'unhealthy'].includes(s.agent.state)).length;
+  const list: MentionCandidate[] = [];
+  if (seatList.length > 0) {
+    list.push({
+      id: '__everyone__',
+      insert: 'everyone',
+      label: '@everyone',
+      kind: 'everyone',
+      status: activeCount > 0 ? 'active' : 'off',
+      statusLabel: `${activeCount}/${seatList.length} running`,
+      color: '#60a5fa',
+      sub: 'All agents in the office',
+      active: activeCount > 0,
+      aliases: ['everyone', 'all', 'tous', 'everybody'],
+    });
+  }
+  for (const s of seatList) {
+    const running = ['active', 'unhealthy'].includes(s.agent.state);
+    const busy = BUSY.includes(s.agent.status);
+    list.push({
+      id: s.agent.id,
+      insert: s.agent.name,
+      label: `@${s.agent.name}`,
+      kind: 'agent',
+      status: !running ? 'off' : busy ? 'busy' : 'active',
+      statusLabel: STATUS_LABEL[s.agent.status],
+      color: s.color,
+      sub: s.agent.job,
+      active: running,
+    });
+  }
+  if (father) {
+    const st = father.state?.status ?? 'waiting';
+    list.push({
+      id: FATHER,
+      insert: 'Agent Father',
+      label: '@Agent Father',
+      kind: 'father',
+      status: BUSY.includes(st) ? 'busy' : 'active',
+      statusLabel: STATUS_LABEL[st],
+      color: '#e9c46a',
+      sub: 'Creates & manages your agents',
+      active: true,
+      aliases: ['agent father', 'agentfather', 'father'],
+    });
+  }
+  return list;
+}
+
+function closeMentionMenu(): void {
+  mentionTrigger = null;
+  mentionMatches = [];
+  mentionSelectedIdx = 0;
+  $('#mention-menu').hidden = true;
+}
+
+function renderMentionMenu(): void {
+  const input = $<HTMLInputElement>('#cmd-input');
+  const menu = $('#mention-menu');
+  const all = mentionCandidates();
+  const cursor = input.selectionStart ?? input.value.length;
+  const trigger = findMentionTrigger(input.value, cursor, all);
+  if (!trigger || !all.length) {
+    closeMentionMenu();
+    return;
+  }
+  mentionTrigger = trigger;
+  mentionMatches = filterMentionCandidates(all, trigger.query);
+  if (mentionSelectedIdx >= mentionMatches.length) mentionSelectedIdx = 0;
+  if (!mentionMatches.length) {
+    menu.innerHTML = '<div class="mention-empty">No matching agent found</div>';
+    menu.hidden = false;
+    return;
+  }
+  menu.innerHTML = mentionMatches.map((c, idx) => `
+    <button type="button" role="option" aria-selected="${idx === mentionSelectedIdx}" class="mention-item ${idx === mentionSelectedIdx ? 'is-active' : ''} ${c.active ? '' : 'is-off'}" data-mention-idx="${idx}">
+      <span class="mention-item-left">
+        <span class="mention-swatch ${c.kind === 'everyone' ? 'is-all' : ''}" ${c.kind === 'everyone' ? '' : `style="background:${c.color}"`}></span>
+        <span class="mention-text">
+          <span class="mention-name">${esc(c.label)}</span>
+          <span class="mention-sub">${esc(c.sub)}</span>
+        </span>
+      </span>
+      <span class="mention-status s-${c.status}"><i></i>${esc(c.statusLabel)}</span>
+    </button>
+  `).join('');
+  menu.hidden = false;
+  menu.querySelector<HTMLElement>('.mention-item.is-active')?.scrollIntoView({block: 'nearest'});
+}
+
+function pickMentionAt(idx: number): void {
+  const chosen = mentionMatches[idx];
+  if (!chosen || !mentionTrigger) return;
+  const input = $<HTMLInputElement>('#cmd-input');
+  const applied = applyMentionInsertion(input.value, mentionTrigger, chosen.insert);
+  input.value = applied.text;
+  input.focus();
+  input.setSelectionRange(applied.cursor, applied.cursor);
+  closeMentionMenu();
+}
+
+function formatMentionsHtml(raw: string): string {
+  const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokenMap = new Map<string, string>();
+  tokenMap.set('everyone', '#60a5fa');
+  tokenMap.set('all', '#60a5fa');
+  tokenMap.set('agent father', '#e9c46a');
+  tokenMap.set('agentfather', '#e9c46a');
+  for (const s of seats.values()) {
+    tokenMap.set(s.agent.name.toLowerCase(), s.color);
+  }
+  const names = [...tokenMap.keys()].sort((a, b) => b.length - a.length);
+  const rx = new RegExp(`@(?:${names.map(escRe).join('|')})(?=$|[\\s,.:;!?()\\[\\]{}"'،؛/])`, 'gi');
+  let out = '';
+  let last = 0;
+  for (const m of raw.matchAll(rx)) {
+    const idx = m.index ?? 0;
+    if (idx > 0 && !/[\s"'([{،]/.test(raw[idx - 1])) continue;
+    out += esc(raw.slice(last, idx));
+    const color = tokenMap.get(m[0].slice(1).toLowerCase()) ?? '#6aa7ff';
+    out += `<span class="mention-tag" style="--mc:${color}">${esc(m[0])}</span>`;
+    last = idx + m[0].length;
+  }
+  return out + esc(raw.slice(last));
+}
+
 $('#cmd').addEventListener('submit', (e) => {
   e.preventDefault();
+  closeMentionMenu();
   const input = $<HTMLInputElement>('#cmd-input');
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
-  logLine(`<span class="you">You</span> ${esc(text)}`, 'you');
-  const named = addresseesNamed(text);
-  const toFather = named.length === 0
-    ? mentionsFather(text) || selected === FATHER
-    : FATHER_FIRST.test(norm(text)); // "Agent Father, ask Alex…" vs "Alex, go to Agent Father's office"
+  logLine(`<span class="you">You</span> ${formatMentionsHtml(text)}`, 'you');
+
+  const seatEntries = [...seats.values()].map((s) => ({seat: s, name: s.agent.name}));
+  const routed = parseMentionRouting(text, seatEntries);
+  const explicitAgents = routed.mentionedAgents.map((x) => x.seat);
+  const named = explicitAgents.length ? explicitAgents : addresseesNamed(text);
+
+  const toFather = routed.mentionsFather
+    ? (routed.fatherFirst || (!routed.mentionsEveryone && named.length === 0))
+    : named.length === 0
+      ? mentionsFather(text) || selected === FATHER
+      : FATHER_FIRST.test(norm(text)); // "Agent Father, ask Alex…" vs "Alex, go to Agent Father's office"
+
   if (toFather) {
-    handleFather(text);
+    handleFather(routed.cleanedMessage || text, named);
     return;
   }
-  const who = addressees(text);
+
+  const who = routed.mentionsEveryone
+    ? [...seats.values()]
+    : explicitAgents.length
+      ? explicitAgents
+      : addressees(text);
+
   if (!who.length) {
-    logLine('Who is it for? Start with an agent\'s name (“Alex, …”), say “everyone”, or click an agent first.', 'err');
+    logLine('Who is it for? Use <b>@</b> to mention an agent, say “@everyone”, or click an agent first.', 'err');
     return;
   }
-  if (who.length >= 2 && COFFEE_TOGETHER.test(norm(text))) {
+
+  const cleanText = routed.cleanedMessage || stripNames(text, who);
+  const hasExplicitMention = routed.mentionsEveryone || explicitAgents.length > 0;
+  const activePool = who.filter((s) => ['active', 'unhealthy'].includes(s.agent.state));
+
+  if (who.length >= 2 && COFFEE_TOGETHER.test(norm(cleanText || text))) {
+    const pair = routed.mentionsEveryone && activePool.length >= 2 ? activePool : who;
     if (coffee) logLine('A coffee break is already going on.', 'err');
-    else void coffeeChat(who[0], who[1]);
+    else void coffeeChat(pair[0], pair[1]);
     return;
   }
-  if (isDiscussion(text, who)) {
-    void runDiscussion(who, text);
+
+  if (isDiscussion(cleanText || text, who)) {
+    const team = routed.mentionsEveryone ? activePool : who;
+    if (routed.mentionsEveryone && team.length < 2) {
+      logLine('Need at least 2 running agents for a team meeting.', 'err');
+      return;
+    }
+    void runDiscussion(team, cleanText || text);
     return;
   }
-  const order = parseOrder(text);
-  if (order) applyOrder(who, order);
-  else {
-    const msg = stripNames(text, who);
-    for (const s of who) void talkTo(s, msg);
+
+  const order = parseOrder(cleanText || text);
+  if (order) {
+    applyOrder(who, order);
+    return;
+  }
+
+  if (hasExplicitMention && !routed.cleanedMessage) {
+    logLine('Add a message or order after the @mention (e.g. “@everyone introduce yourselves”).', 'err');
+    return;
+  }
+
+  const msg = hasExplicitMention ? routed.cleanedMessage : stripNames(text, who);
+  if (routed.mentionsEveryone) {
+    if (!activePool.length) {
+      logLine('No running agents right now: switch at least one agent on first.', 'err');
+      return;
+    }
+    for (const s of activePool) void talkTo(s, msg);
+    const skipped = who.filter((s) => !['active', 'unhealthy'].includes(s.agent.state));
+    if (skipped.length) {
+      logLine(`<span class="muted">Skipped paused/stopped agent(s): ${skipped.map((s) => esc(s.agent.name)).join(', ')}.</span>`);
+    }
+    return;
+  }
+
+  for (const s of who) void talkTo(s, msg);
+});
+$('#cmd-input').addEventListener('input', () => {
+  mentionSelectedIdx = 0;
+  renderMentionMenu();
+});
+$('#cmd-input').addEventListener('click', () => {
+  renderMentionMenu();
+});
+$('#cmd-input').addEventListener('keydown', (e) => {
+  if ($('#mention-menu').hidden) return;
+  if (e.key === 'ArrowDown' && mentionMatches.length) {
+    e.preventDefault();
+    mentionSelectedIdx = (mentionSelectedIdx + 1) % mentionMatches.length;
+    renderMentionMenu();
+    return;
+  }
+  if (e.key === 'ArrowUp' && mentionMatches.length) {
+    e.preventDefault();
+    mentionSelectedIdx = (mentionSelectedIdx - 1 + mentionMatches.length) % mentionMatches.length;
+    renderMentionMenu();
+    return;
+  }
+  if ((e.key === 'Enter' || e.key === 'Tab') && mentionMatches[mentionSelectedIdx]) {
+    e.preventDefault();
+    pickMentionAt(mentionSelectedIdx);
+    return;
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMentionMenu();
+  }
+});
+$('#cmd-mention').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('#mention-menu');
+  const input = $<HTMLInputElement>('#cmd-input');
+  if (!menu.hidden && mentionTrigger) {
+    closeMentionMenu();
+    input.focus();
+    return;
+  }
+  const pos = input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, pos);
+  const after = input.value.slice(pos);
+  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+  const insert = `${needsLeadingSpace ? ' ' : ''}@`;
+  input.value = before + insert + after;
+  const nextPos = before.length + insert.length;
+  input.focus();
+  input.setSelectionRange(nextPos, nextPos);
+  mentionSelectedIdx = 0;
+  renderMentionMenu();
+});
+$('#mention-menu').addEventListener('click', (e) => {
+  const idx = (e.target as HTMLElement).closest<HTMLElement>('[data-mention-idx]')?.dataset.mentionIdx;
+  if (idx !== undefined) pickMentionAt(Number(idx));
+});
+document.addEventListener('click', (e) => {
+  if (!(e.target as HTMLElement).closest('.talk')) {
+    closeMentionMenu();
   }
 });
 $('#cmd-help').addEventListener('click', () => {
