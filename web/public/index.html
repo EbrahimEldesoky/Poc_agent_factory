@@ -42,12 +42,6 @@
           </span>
           <span class="side-lbl">New chat</span>
         </button>
-        <a class="side-item side-nav-item active" href="#agent-father" id="nav-agentfather" data-tooltip="Agent Father" aria-current="page">
-          <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
-          </span>
-          <span class="side-lbl">Agent Father</span>
-        </a>
       </div>
 
       <div class="side-divider" aria-hidden="true"></div>
@@ -78,6 +72,18 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z"/></svg>
           </span>
           <span class="side-lbl">Model providers</span>
+        </a>
+        <a class="side-item side-nav-item" href="#knowledge" id="nav-knowledge" data-tooltip="Knowledge">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.4"/><circle cx="18" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="M8.3 7.6h7.4M7.2 9.1l3.6 6.8M16.8 9.1l-3.6 6.8"/></svg>
+          </span>
+          <span class="side-lbl">Knowledge</span>
+        </a>
+        <a class="side-item side-nav-item" href="#team" id="nav-team" data-tooltip="Team" hidden>
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.9-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="17" cy="9" r="2.4"/><path d="M15.6 14.4c2.3.1 4.2 1.6 4.9 4.1"/></svg>
+          </span>
+          <span class="side-lbl">Team</span>
         </a>
       </div>
 
@@ -164,6 +170,7 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
                   <input id="agents-search" type="search" placeholder="Filter agents…" aria-label="Filter agents">
                 </div>
+                <select id="agents-owner-filter" class="owner-filter" aria-label="Show agents of" hidden></select>
                 <button class="btn primary" id="open-af" type="button">⚡ Agent Father</button>
               </div>
             </header>
@@ -229,6 +236,66 @@
               <p class="error" id="company-err" hidden></p>
               <div class="row-btns"><button class="btn primary" type="submit" id="company-save">Save company</button><span class="muted small" id="company-ok" hidden></span></div>
             </form>
+          </div>
+        </div>
+
+        <div id="view-team" class="page-scroll" hidden>
+          <div class="page-inner">
+            <header class="page-head">
+              <div>
+                <h1 class="page-title">Team</h1>
+                <p class="page-sub">The people of your company. <b>Managers</b> see and manage every agent and the company settings; <b>employees</b> only see and manage the agents assigned to them.</p>
+              </div>
+            </header>
+            <form class="panel team-form" id="team-form">
+              <h3>Create an account</h3>
+              <div class="team-form-row">
+                <label>Email<input name="email" type="email" required maxlength="160" placeholder="john@company.com" autocomplete="off"></label>
+                <label>Name <small class="muted">(optional)</small><input name="name" maxlength="80" placeholder="John" autocomplete="off"></label>
+                <label>Role<select name="role"><option value="employee">Employee</option><option value="manager">Manager</option></select></label>
+                <button class="btn primary" type="submit" id="team-create">Create account</button>
+              </div>
+              <label class="tog team-invite-tog"><input type="checkbox" name="invite" checked>
+                <span>Send an invitation email <small class="muted" id="team-invite-hint"></small>
+                  <button type="button" class="link-btn" id="team-connect-email" hidden>Connect an email account</button></span></label>
+              <p class="error" id="team-err" hidden></p>
+            </form>
+            <div class="panel team-secret" id="team-secret" hidden></div>
+            <div class="panel table-panel">
+              <table class="agents team-table">
+                <thead><tr><th>Person</th><th>Role</th><th>Agents</th><th>Actions</th></tr></thead>
+                <tbody id="team-rows"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="view-knowledge" class="page-scroll" hidden>
+          <div class="page-inner">
+            <header class="page-head">
+              <div>
+                <h1 class="page-title">Knowledge</h1>
+                <p class="page-sub">Give your agents files to learn from, and group them into <b>circles</b>: agents in a circle share what they know and know each other, so each one can send a customer to the teammate who handles it.</p>
+              </div>
+              <button class="btn primary" id="kn-new-circle" type="button" hidden>+ New circle</button>
+            </header>
+            <div class="kn-sync" id="kn-sync" hidden></div>
+            <p class="error" id="kn-err" hidden></p>
+            <form class="panel kn-circle-form" id="kn-circle-form" hidden></form>
+            <section class="panel kn-map-panel" id="kn-map-panel">
+              <div class="kn-map-head">
+                <h2>Knowledge map</h2>
+                <p class="muted small">Each dot is an agent (bigger = knows more). A coloured line means two agents share knowledge in that circle.</p>
+              </div>
+              <svg class="kn-map" id="kn-map" role="img" aria-label="Knowledge map of your agents"></svg>
+              <div class="kn-legend" id="kn-legend"></div>
+            </section>
+            <h2 class="kn-section-title">Circles</h2>
+            <div class="kn-grid" id="kn-circles"></div>
+            <h2 class="kn-section-title">Each agent's own files</h2>
+            <p class="muted small kn-section-sub">Files only this agent learns, unless it is in a circle that shares members' files.</p>
+            <div class="kn-grid" id="kn-agents"></div>
+            <input type="file" id="kn-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm">
           </div>
         </div>
 
@@ -480,6 +547,22 @@
   <div class="rail-pop-list" id="rail-pop-chat-list" role="list"></div>
 </div>
 
+<dialog id="kn-doc-dialog" class="pw-dialog kn-doc-dialog" aria-labelledby="kn-doc-title">
+  <div class="kn-doc-head"><h3 id="kn-doc-title">File</h3><button class="btn small" type="button" id="kn-doc-close">Close</button></div>
+  <p class="muted small" id="kn-doc-meta"></p>
+  <pre class="kn-doc-body" id="kn-doc-body"></pre>
+</dialog>
+<dialog id="pw-dialog" class="pw-dialog" aria-labelledby="pw-title">
+  <form id="pw-form" method="dialog">
+    <h3 id="pw-title">Change your password</h3>
+    <p class="muted small" id="pw-hint" hidden>You signed in with a temporary password: choose your own.</p>
+    <label>Current password<input name="current_password" type="password" required autocomplete="current-password"></label>
+    <label>New password <small class="muted">(at least 10 characters)</small><input name="new_password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"></label>
+    <p class="error" id="pw-err" hidden></p>
+    <div class="row-btns"><button class="btn primary" type="submit" id="pw-save">Save password</button><button class="btn" type="button" id="pw-cancel">Cancel</button></div>
+  </form>
+</dialog>
+
 <div id="account-popover" class="account-popover" role="menu" aria-label="Account and settings" hidden>
   <div class="account-pop-head">
     <span class="user-avatar" id="acc-pop-avatar" aria-hidden="true">AF</span>
@@ -500,6 +583,10 @@
   <button type="button" class="account-pop-item" id="acc-connectors" role="menuitem">
     <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
     <span>Connect apps</span>
+  </button>
+  <button type="button" class="account-pop-item" id="acc-password" role="menuitem">
+    <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>
+    <span>Change password</span>
   </button>
   <button type="button" class="account-pop-item" id="acc-toggle-sidebar" role="menuitem">
     <span class="account-pop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></span>

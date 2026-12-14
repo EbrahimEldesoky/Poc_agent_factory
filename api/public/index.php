@@ -14,6 +14,8 @@ require_once __DIR__ . '/../src/agent_ops.php';
 require_once __DIR__ . '/../src/agentfather_hermes.php';
 require_once __DIR__ . '/../src/agentfather_channels.php';
 require_once __DIR__ . '/../src/company.php';
+require_once __DIR__ . '/../src/team.php';
+require_once __DIR__ . '/../src/knowledge.php';
 require_once __DIR__ . '/../src/connectors.php';
 
 const COOKIE = 'af_session';
@@ -101,7 +103,10 @@ set_exception_handler(function (Throwable $e) {
         $httpCode = ($code >= 400 && $code < 600) ? $code : 502;
         json_out(['detail' => redact($e->getMessage())], $httpCode);
     }
-    error_log('api error: ' . get_class($e) . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
+    // SQLSTATE and the calling line help debugging; the message itself may quote data, so it is not logged.
+    $caller = $e->getTrace()[1] ?? [];
+    error_log('api error: ' . get_class($e) . ($e instanceof PDOException ? ' SQLSTATE ' . $e->getCode() : '') . ' at ' . basename($e->getFile()) . ':' . $e->getLine()
+        . (isset($caller['file']) ? ' from ' . basename((string)$caller['file']) . ':' . ($caller['line'] ?? '?') : ''));
     json_out(['detail' => 'Internal error'], 500);
 });
 
@@ -138,7 +143,7 @@ function current_user(): array
     if ($exp < time() || !is_uuid($uid)) {
         fail(401, 'Not signed in');
     }
-    $u = q1('SELECT id, tenant_id, email, role FROM users WHERE id=?', $uid);
+    $u = q1('SELECT id, tenant_id, email, role, display_name, must_change_password FROM users WHERE id=?', $uid);
     if (!$u) {
         fail(401, 'Not signed in');
     }
@@ -152,8 +157,8 @@ function get_agent(string $id, array $u): array
     if (!is_uuid($id)) {
         fail(404, 'Agent not found');
     }
-    return q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $id, $u['tenant_id'])
-        ?? fail(404, 'Agent not found');
+    // Managers reach every agent of their company; employees only the agents assigned to them.
+    return assert_agent_access(q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $id, $u['tenant_id']), $u);
 }
 
 function get_session(string $sid, array $u): array
@@ -252,6 +257,22 @@ if ($route('POST', '/api/signup')) {
     ], 201);
 }
 
+// Invitation links (public: the token in the link is the proof). The invited person chooses a
+// password and is signed in right away.
+if ($route('GET', '/api/invite/([0-9a-f]{48})')) {
+    json_out(invitation_info($m[1]));
+}
+if ($route('POST', '/api/invite/([0-9a-f]{48})')) {
+    $uid = invitation_accept($m[1], body());
+    $nu = q1('SELECT id, email FROM users WHERE id=?', $uid);
+    $exp = time() + 12 * 3600;
+    setcookie(COOKIE, sign($nu['id'] . ':' . $exp), cookie_options($exp, $secureCookie));
+    json_out([
+        'email' => $nu['email'],
+        'csrf_token' => csrf_token_for_session($nu['id'], $exp, (string)getenv('SESSION_SECRET')),
+    ]);
+}
+
 if ($route('POST', '/api/logout')) {
     // A signed-in user can only be logged out with their CSRF token (no cross-site logout).
     // Without a valid session there is nothing to protect, so the cookie is simply cleared.
@@ -332,9 +353,17 @@ if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
     }
 }
 
+// Company settings (profile, model keys, skills library, connectors, channels, team) are the managers'.
+if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)
+    && preg_match('#^/api/(company|providers|skills|connectors|agent-father/provider|agent-father/channels|team)(/|$)#', (string)$path)) {
+    require_manager($u, 'change company settings');
+}
+
 if ($route('GET', '/api/me')) {
     json_out([
-        'email' => $u['email'], 'role' => $u['role'], 'csrf_token' => $u['csrf_token'],
+        'email' => $u['email'], 'role' => is_manager($u) ? 'manager' : 'employee', 'csrf_token' => $u['csrf_token'],
+        'id' => $u['id'], 'name' => (string)($u['display_name'] ?? ''),
+        'must_change_password' => in_array($u['must_change_password'] ?? false, [true, 't', 'true', 1, '1'], true),
         'company' => company_profile($u['tenant_id']),
         'af_channels' => key_scope_for($u['tenant_id']) === '',
         // The platform's WhatsApp number: every agent can be reached on it with its code.
@@ -405,8 +434,78 @@ if (str_starts_with((string)$path, '/api/agentfather/') || str_starts_with((stri
 }
 
 if ($route('GET', '/api/agents')) {
-    $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' ORDER BY created_at DESC", $u['tenant_id']);
-    json_out(array_map(fn($a) => public_agent($a, active_job($a['id'], $u['tenant_id'])), $rows));
+    [$ownSql, $ownArgs] = agent_owner_filter($u);
+    $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted'$ownSql ORDER BY created_at DESC", $u['tenant_id'], ...$ownArgs);
+    // Managers see who each agent is assigned to.
+    $membersOf = is_manager($u) ? agent_member_ids($u['tenant_id'], array_column($rows, 'id')) : [];
+    json_out(array_map(fn($a) => public_agent($a, active_job($a['id'], $u['tenant_id']))
+        + (is_manager($u) ? ['member_ids' => $membersOf[$a['id']] ?? []] : []), $rows));
+}
+
+// ---------------------------------------------------------------- team (roles inside the company)
+if ($route('PUT', '/api/me/password')) {
+    json_out(change_own_password($u, body()));
+}
+if ($route('GET', '/api/team')) {
+    json_out(team_list($u));
+}
+if ($route('POST', '/api/team')) {
+    json_out(team_create($u, body()), 201);
+}
+if ($route('PATCH', '/api/team/([0-9a-f-]+)')) {
+    json_out(team_update($u, $m[1], body()));
+}
+if ($route('POST', '/api/team/([0-9a-f-]+)/invite')) {
+    json_out(team_reinvite($u, $m[1], (body()['send_email'] ?? true) !== false));
+}
+if ($route('POST', '/api/team/([0-9a-f-]+)/reset-password')) {
+    json_out(team_reset_password($u, $m[1]));
+}
+if ($route('DELETE', '/api/team/([0-9a-f-]+)')) {
+    json_out(team_delete($u, $m[1]));
+}
+// The people an agent is assigned to (managers only): {"members": [user ids or emails]}.
+if ($route('PUT', '/api/agents/([0-9a-f-]+)/members')) {
+    $list = body()['members'] ?? null;
+    if (!is_array($list)) {
+        fail(422, 'members: a list of team members');
+    }
+    json_out(set_agent_members($u, $m[1], array_map('strval', $list)));
+}
+
+// ---------------------------------------------------------------- knowledge (files + circles)
+if ($route('GET', '/api/knowledge')) {
+    json_out(knowledge_overview($u));
+}
+if ($route('POST', '/api/agents/([0-9a-f-]+)/knowledge')) {
+    json_out(knowledge_add_doc($u, $m[1], null, body(KNOWLEDGE_MAX_BODY_BYTES)), 201);
+}
+if ($route('POST', '/api/knowledge/circles/([0-9a-f-]+)/docs')) {
+    json_out(knowledge_add_doc($u, null, $m[1], body(KNOWLEDGE_MAX_BODY_BYTES)), 201);
+}
+if ($route('GET', '/api/knowledge/docs/([0-9a-f-]+)')) {
+    json_out(knowledge_doc_get($u, $m[1]));
+}
+if ($route('DELETE', '/api/knowledge/docs/([0-9a-f-]+)')) {
+    json_out(knowledge_delete_doc($u, $m[1]));
+}
+if ($route('POST', '/api/knowledge/circles')) {
+    json_out(knowledge_circle_create($u, body()), 201);
+}
+if ($route('PATCH', '/api/knowledge/circles/([0-9a-f-]+)')) {
+    json_out(knowledge_circle_update($u, $m[1], body()));
+}
+if ($route('DELETE', '/api/knowledge/circles/([0-9a-f-]+)')) {
+    json_out(knowledge_circle_delete($u, $m[1]));
+}
+if ($route('POST', '/api/knowledge/circles/([0-9a-f-]+)/memories')) {
+    json_out(knowledge_memory_add_manual($u, $m[1], body()), 201);
+}
+if ($route('DELETE', '/api/knowledge/memories/([0-9a-f-]+)')) {
+    json_out(knowledge_memory_forget($u, $m[1]));
+}
+if ($route('POST', '/api/knowledge/sync')) {
+    json_out(knowledge_sync($u));
 }
 
 if ($route('GET', '/api/agents/([0-9a-f-]+)')) {
@@ -647,13 +746,13 @@ if ($route('DELETE', '/api/agent-father/channels/whatsapp')) {
 // ---------------------------------------------------------------- 3D office (real activity only)
 if ($route('GET', '/api/office')) {
     $after = (int)($_GET['after'] ?? 0);
-    $snap = office_snapshot($u['tenant_id'], max(0, $after));
+    $snap = office_snapshot($u['tenant_id'], max(0, $after), $u);
     $snap['agent_father'] = office_agentfather($u, max(0, (int)($_GET['after_af'] ?? 0)));
     json_out($snap);
 }
 
 if ($route('GET', '/api/office/agent-father/activity')) {
-    json_out(office_agentfather_history($u['tenant_id']));
+    json_out(office_agentfather_history($u['tenant_id'], 120, $u));
 }
 
 if ($route('GET', '/api/agents/([0-9a-f-]+)/activity')) {

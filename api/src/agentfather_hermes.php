@@ -393,7 +393,9 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
                     $payload['config'],
                     $token,
                     $payload['skills'] ?? [],
-                    $payload['features'] ?? []
+                    $payload['features'] ?? [],
+                    null,
+                    $payload['member_ids'] ?? (isset($payload['owner_user_id']) ? (string)$payload['owner_user_id'] : null)
                 );
                 $targetAgentId = $agent['id'];
                 $note = "Created agent {$agent['name']} ({$agent['channel_account']}). Deployment started.";
@@ -481,8 +483,13 @@ function af_mcp_tools(): array
             'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
         ],
         [
+            'name' => 'list_team',
+            'description' => "Managers only: the people of the user's company (email, name, role manager/employee, number of agents). Use it to create an agent for an employee (propose_create_agent.for_member).",
+            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
+        ],
+        [
             'name' => 'list_agents',
-            'description' => 'List all non-deleted AI agents in Agent Factory with their state, runtime, model, skills, features, and channel.',
+            'description' => "List the non-deleted AI agents this user may manage (a manager: every agent of the company, with its owner; an employee: only their own) with state, runtime, model, skills, features, channel, and (for a manager) the people it is assigned to.",
             'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
         ],
         [
@@ -531,6 +538,7 @@ function af_mcp_tools(): array
                     'allowed_users' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional numeric Telegram user IDs (empty = anyone)'],
                     'skills' => ['type' => 'array', 'items' => ['type' => 'object']],
                     'features' => ['type' => 'object'],
+                    'for_members' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Managers only: emails of the team members this agent is for (one or more, from list_team). Omit to create it for the current user.'],
                 ],
                 'required' => ['name', 'job', 'instructions', 'runtime', 'model'],
             ],
@@ -725,17 +733,22 @@ function af_mcp_tools(): array
     ];
 }
 
-function mcp_resolve_agent(string $ref, string $tenantId): array
+/** An agent of the user's company that this user may see (employees: only their own). */
+function mcp_resolve_agent(string $ref, array $u): array
 {
     $needle = trim($ref);
     if ($needle === '') {
         api_fail(422, 'Specify an agent name or ID.');
     }
     if (is_uuid($needle)) {
-        return q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $needle, $tenantId)
-            ?? api_fail(404, "Agent '$needle' not found.");
+        return assert_agent_access(
+            q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $needle, $u['tenant_id']),
+            $u,
+            "Agent '$needle' not found."
+        );
     }
-    $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' AND LOWER(name)=LOWER(?)", $tenantId, $needle);
+    [$ownSql, $ownArgs] = agent_owner_filter($u);
+    $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' AND LOWER(name)=LOWER(?)$ownSql", $u['tenant_id'], $needle, ...$ownArgs);
     if (count($rows) === 1) {
         return $rows[0];
     }
@@ -844,24 +857,31 @@ function mcp_active_context(?string $tenantId = null): array
 function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): array
 {
     $ctx = $ctxOverride ?? mcp_active_context();
-    $u = ['id' => $ctx['user_id'], 'tenant_id' => $ctx['tenant_id']];
+    $u = ['id' => $ctx['user_id'], 'tenant_id' => $ctx['tenant_id']] + (isset($ctx['role']) ? ['role' => $ctx['role']] : []);
     $enabledProviders = $GLOBALS['af_enabled_providers'] ?? [];
 
     switch ($name) {
+        case 'list_team':
+            return team_list($u) + ['you' => $u['id']];
+
         case 'list_agents':
-            $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted' ORDER BY created_at DESC", $u['tenant_id']);
+            [$ownSql, $ownArgs] = agent_owner_filter($u);
+            $rows = q("SELECT * FROM agents WHERE tenant_id=? AND state <> 'deleted'$ownSql ORDER BY created_at DESC", $u['tenant_id'], ...$ownArgs);
+            $owners = array_column(q('SELECT id, email FROM users WHERE tenant_id=?', $u['tenant_id']), 'email', 'id');
+            $membersOf = agent_member_ids($u['tenant_id'], array_column($rows, 'id'));
             $waNumber = $rows ? platform_whatsapp_number() : null;
             return array_map(fn($a) => public_agent($a, active_job($a['id'], $u['tenant_id'])) + [
                 'skills' => decode_agent_skills($a),
                 'whatsapp' => wa_agent_access($a, $waNumber),
+                'assigned_to' => array_values(array_filter(array_map(fn($id) => $owners[$id] ?? null, $membersOf[$a['id']] ?? []))),
             ], $rows);
 
         case 'get_agent':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             return agent_detail_payload($a, $u) + ['whatsapp' => wa_agent_access($a, platform_whatsapp_number())];
 
         case 'get_agent_logs':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             $limit = max(1, min(40, (int)($args['limit'] ?? 20)));
             $events = q(
                 "SELECT timestamp, type, state, result, duration_ms FROM events WHERE agent_id=? AND tenant_id=? ORDER BY id DESC LIMIT $limit",
@@ -948,16 +968,21 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
                 api_fail(422, $ftErr ?? 'Invalid features');
             }
             assert_tools_allowed($u['tenant_id'], $cleanFeatures);
+            // A manager may create the agent for one or more members of the company (it appears in their lists).
+            $memberIds = resolve_agent_members($u, $args['for_members'] ?? (string)($args['for_member'] ?? ''));
+            $forEmails = $memberIds === [$u['id']] ? [] : array_map(fn($id) => team_member($u, $id)['email'] ?? $id, $memberIds);
             $summary = "Create {$validCfg['name']} ({$validCfg['runtime']} · {$validCfg['model']}) on Telegram"
-                . ($skills ? ' with ' . count($skills) . ' skill(s)' : '') . '.';
+                . ($skills ? ' with ' . count($skills) . ' skill(s)' : '')
+                . ($forEmails ? ' for ' . implode(', ', $forEmails) : '') . '.';
             return mcp_create_proposal($ctx, null, 'create', "Create agent: {$validCfg['name']}", $summary, [
                 'config' => $validCfg,
                 'skills' => $skills,
                 'features' => (object)$cleanFeatures,
+                'member_ids' => $memberIds,
             ]);
 
         case 'propose_edit_agent':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             $patch = [];
             foreach (['name', 'job', 'instructions', 'prohibited_tasks', 'runtime', 'model', 'allowed_users'] as $k) {
                 if (array_key_exists($k, $args)) {
@@ -992,7 +1017,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             ]);
 
         case 'propose_manage_skills':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             $op = (string)($args['operation'] ?? '');
             $nextSkills = apply_skill_operation(decode_agent_skills($a), $op, $args, $u['tenant_id']);
             $names = array_map(fn($s) => $s['name'] . (($s['enabled'] ?? true) ? '' : ' (off)'), $nextSkills);
@@ -1004,7 +1029,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             ]);
 
         case 'propose_manage_features':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             $incoming = $args['features'] ?? null;
             if (!is_array($incoming) || $incoming === []) {
                 api_fail(422, 'Provide features to update.');
@@ -1025,7 +1050,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             ]);
 
         case 'propose_switch_agent':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             $on = $args['enabled'] ?? null;
             if (!is_bool($on)) {
                 api_fail(422, 'enabled must be boolean.');
@@ -1041,13 +1066,13 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             ]);
 
         case 'propose_redeploy_agent':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             return mcp_create_proposal($ctx, $a['id'], 'redeploy', "Redeploy: {$a['name']}", "Rebuild and restart {$a['name']} keeping its data volume.", [
                 'agent_name' => $a['name'],
             ]);
 
         case 'propose_delete_agent':
-            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u['tenant_id']);
+            $a = mcp_resolve_agent((string)($args['agent'] ?? ''), $u);
             return mcp_create_proposal($ctx, $a['id'], 'delete', "Delete agent: {$a['name']}", "Permanently stop {$a['name']} ({$a['channel_account']}) and remove its container, volume, and bot token.", [
                 'agent_name' => $a['name'],
             ]);

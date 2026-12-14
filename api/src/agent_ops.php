@@ -479,9 +479,12 @@ function provision_new_agent(
     string $rawToken,
     array $skills = [],
     array $features = [],
-    ?callable $insideTx = null
+    ?callable $insideTx = null,
+    array|string|null $forMembers = null
 ): array {
     $token = trim($rawToken);
+    // The people the agent belongs to: the creator, or (managers only) members of the company.
+    $memberIds = resolve_agent_members($u, $forMembers);
     if ($token === '') {
         api_fail(422, 'Paste the Telegram bot token from @BotFather.');
     }
@@ -559,6 +562,8 @@ function provision_new_agent(
                 json_encode((object)$cleanFeatures)
             );
         }
+        q('UPDATE agents SET owner_user_id=? WHERE id=? AND tenant_id=?', $memberIds[0], $aid, $u['tenant_id']);
+        add_agent_members($u['tenant_id'], $aid, $memberIds);
         if ($insideTx !== null) {
             $insideTx($aid);
         }
@@ -613,8 +618,7 @@ function edit_agent(string $agentId, array $u, array $patch): array
         $pdo->beginTransaction();
     }
     try {
-        $a = q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id'])
-            ?? api_fail(404, 'Agent not found');
+        $a = assert_agent_access(q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id']), $u);
 
         if (active_job($a['id'], $u['tenant_id']) !== null
             || in_array($a['state'], ['starting', 'stopping', 'delete_failed'], true)) {
@@ -787,8 +791,7 @@ function redeploy_agent(string $agentId, array $u): array
         $pdo->beginTransaction();
     }
     try {
-        $a = q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id'])
-            ?? api_fail(404, 'Agent not found');
+        $a = assert_agent_access(q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id']), $u);
         if (active_job($a['id'], $u['tenant_id']) !== null
             || in_array($a['state'], ['starting', 'stopping', 'delete_failed'], true)) {
             api_fail(409, 'A change is already in progress for this agent');
@@ -821,8 +824,7 @@ function delete_agent_now(string $agentId, array $u): array
     if (!is_uuid($agentId)) {
         api_fail(404, 'Agent not found');
     }
-    $a = q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $agentId, $u['tenant_id'])
-        ?? api_fail(404, 'Agent not found');
+    $a = assert_agent_access(q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $agentId, $u['tenant_id']), $u);
     if (enqueue($a, 'delete') === null) {
         api_fail(409, 'A change is already in progress for this agent');
     }

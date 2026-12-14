@@ -195,6 +195,7 @@ function public_agent(array $a, ?array $job = null): array
         'runtime' => $a['runtime'],
         'model' => $a['model'],
         'restricted' => json_decode($a['allowed_users'], true) !== [],
+        'owner_user_id' => $a['owner_user_id'] ?? null,
         'skills_count' => count(array_filter($skills, fn($s) => ($s['enabled'] ?? true) === true)),
         'features' => (object)$features,
         'state_reason' => $a['state_reason'],
@@ -235,8 +236,7 @@ function switch_agent(string $agentId, array $u, bool $on): array
         $pdo->beginTransaction();
     }
     try {
-        $a = q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id'])
-            ?? api_fail(404, 'Agent not found');
+        $a = assert_agent_access(q1("SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted' FOR UPDATE", $agentId, $u['tenant_id']), $u);
         $type = switch_job_type($a['state'], $on);
         if ($type !== null) {
             if (enqueue($a, $type) === null) {

@@ -150,6 +150,53 @@ CREATE INDEX IF NOT EXISTS signup_attempts_ip ON signup_attempts (ip, at);
 -- At most one in-flight job per agent: the DB enforces it, not the UI.
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_agent ON jobs(agent_id)
   WHERE state IN ('queued','running','rolling_back');
+-- Team roles inside a company (tenant): 'owner' = manager (sees and manages every agent of the company,
+-- creates employee accounts), 'employee' = sees and manages only the agents assigned to them.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name text NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+-- The person an agent belongs to. Agents made before roles belong to their company's first manager.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS owner_user_id uuid;
+UPDATE agents a SET owner_user_id = (SELECT u.id FROM users u WHERE u.tenant_id = a.tenant_id AND u.role = 'owner'
+  ORDER BY u.created_at, u.email LIMIT 1) WHERE a.owner_user_id IS NULL;
+CREATE INDEX IF NOT EXISTS agents_owner ON agents (tenant_id, owner_user_id);
+-- The people an agent is assigned to (one agent may belong to several employees). Managers see every
+-- agent of their company anyway; employees see the agents they are a member of.
+CREATE TABLE IF NOT EXISTS agent_members (
+  agent_id uuid NOT NULL, user_id uuid NOT NULL, tenant_id uuid NOT NULL,
+  added_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (agent_id, user_id));
+CREATE INDEX IF NOT EXISTS agent_members_user ON agent_members (tenant_id, user_id);
+INSERT INTO agent_members (agent_id, user_id, tenant_id)
+  SELECT id, owner_user_id, tenant_id FROM agents WHERE owner_user_id IS NOT NULL ON CONFLICT DO NOTHING;
+-- Invitation links sent to new team members (only a hash of the token is kept; one use, 7 days).
+CREATE TABLE IF NOT EXISTS invitations (
+  token_hash text PRIMARY KEY, user_id uuid NOT NULL, tenant_id uuid NOT NULL, created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, used_at timestamptz);
+CREATE INDEX IF NOT EXISTS invitations_user ON invitations (user_id);
+-- Knowledge: files agents learn from (extracted text only) and knowledge circles (agents sharing what they know).
+CREATE TABLE IF NOT EXISTS knowledge_circles (
+  id uuid PRIMARY KEY, tenant_id uuid NOT NULL, name text NOT NULL, color text NOT NULL DEFAULT 'violet',
+  pool boolean NOT NULL DEFAULT true, created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS knowledge_circle_agents (
+  circle_id uuid NOT NULL, agent_id uuid NOT NULL, tenant_id uuid NOT NULL, PRIMARY KEY (circle_id, agent_id));
+CREATE INDEX IF NOT EXISTS knowledge_circle_agents_agent ON knowledge_circle_agents (tenant_id, agent_id);
+CREATE TABLE IF NOT EXISTS knowledge_docs (
+  id uuid PRIMARY KEY, tenant_id uuid NOT NULL, agent_id uuid, circle_id uuid, title text NOT NULL,
+  filename text NOT NULL DEFAULT '', content text NOT NULL, chars integer NOT NULL, created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now(), CHECK ((agent_id IS NULL) <> (circle_id IS NULL)));
+CREATE INDEX IF NOT EXISTS knowledge_docs_tenant ON knowledge_docs (tenant_id);
+-- Shared memory: what circle members learn in their conversations, shared live with the other members.
+ALTER TABLE knowledge_circles ADD COLUMN IF NOT EXISTS memory boolean NOT NULL DEFAULT false;
+-- Internal teams only: also share what people say about themselves (off: business knowledge only).
+ALTER TABLE knowledge_circles ADD COLUMN IF NOT EXISTS memory_personal boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS knowledge_memories (
+  id uuid PRIMARY KEY, tenant_id uuid NOT NULL, circle_id uuid NOT NULL, agent_id uuid, fact text NOT NULL,
+  created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS knowledge_memories_circle ON knowledge_memories (circle_id, created_at);
+CREATE TABLE IF NOT EXISTS knowledge_memory_cursor (
+  agent_id uuid PRIMARY KEY, last_id bigint NOT NULL DEFAULT 0, reviewed_at timestamptz, error text);
+-- Fingerprint of the knowledge an agent learned at its last deploy ('' = none): tells which agents must re-learn.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS knowledge_hash text NOT NULL DEFAULT '';
 SQL;
 
 /** @internal Allows tests to inject a mock/fake PDO instance. */

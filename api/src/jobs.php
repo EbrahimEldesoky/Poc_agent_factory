@@ -262,8 +262,20 @@ function run_job(array $job): void
                     fn() => broker('POST', "/images/{$a['runtime']}/pull", null, [], BROKER_PULL_TIMEOUT),
                     BROKER_PULL_TIMEOUT
                 );
-                $res = $step('create_container', fn() => broker('POST', "/agents/$aid/create", manifest($a, company_profile($a['tenant_id']), key_scope_for($a['tenant_id'])), $dataQuery));
-                set_agent($aid, ['container_id' => $res['container_id']]);
+                $knowledge = knowledge_for_agent($a['tenant_id'], $aid);
+                $knowledgeHash = knowledge_hash($knowledge); // shared memory changes live: not part of the fingerprint
+                $memoryCircles = array_column(knowledge_memory_circles_of($aid), 'name');
+                if ($memoryCircles !== []) {
+                    $knowledge = ($knowledge ?? ['docs' => [], 'team' => [], 'circles' => []])
+                        + ['memory' => knowledge_memory_for_agent($a['tenant_id'], $aid), 'memory_circles' => $memoryCircles,
+                            'memory_personal' => knowledge_memory_personal($aid)];
+                }
+                $man = manifest($a, company_profile($a['tenant_id']), key_scope_for($a['tenant_id']));
+                if ($knowledge !== null) {
+                    $man['knowledge'] = $knowledge;
+                }
+                $res = $step('create_container', fn() => broker('POST', "/agents/$aid/create", $man, $dataQuery));
+                set_agent($aid, ['container_id' => $res['container_id'], 'knowledge_hash' => $knowledgeHash]);
                 $step('start_and_health_check', fn() => broker('POST', "/agents/$aid/start"));
                 set_agent($aid, ['state' => 'active', 'state_reason' => null]);
                 break;
@@ -275,6 +287,9 @@ function run_job(array $job): void
             case 'delete':
                 $step('delete_container_and_channel', fn() => broker('DELETE', "/agents/$aid", null, ['secret_ref' => $a['secret_ref'] ?? '']));
                 set_agent($aid, ['state' => 'deleted', 'enabled' => false, 'container_id' => null]);
+                q('DELETE FROM knowledge_docs WHERE agent_id=?', $aid);
+                q('DELETE FROM knowledge_circle_agents WHERE agent_id=?', $aid);
+                q('DELETE FROM knowledge_memory_cursor WHERE agent_id=?', $aid);
                 break;
         }
         q("UPDATE jobs SET state='completed', current_step=NULL, lease_expires_at=NULL, updated_at=now() WHERE id=?", $jid);

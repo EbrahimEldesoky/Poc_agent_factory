@@ -11,6 +11,8 @@ require_once __DIR__ . '/../api/src/agentfather_channels.php';
 require_once __DIR__ . '/../api/src/connectors.php';
 require_once __DIR__ . '/../api/src/jobs.php';
 require_once __DIR__ . '/../api/src/security.php';
+require_once __DIR__ . '/../api/src/team.php';
+require_once __DIR__ . '/../api/src/knowledge.php';
 require_once __DIR__ . '/../api/src/office.php';
 require_once __DIR__ . '/../broker/lib.php';
 
@@ -768,7 +770,7 @@ test('switch only queues valid transitions and is a no-op when already there', f
 
 test('switch queues the job and moves the agent in one transaction', function () {
     $aid = '11111111-1111-4111-8111-111111111111';
-    $u = ['id' => 'u1', 'tenant_id' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'];
+    $u = ['id' => 'u1', 'tenant_id' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'role' => 'owner'];
     $agent = [
         'id' => $aid, 'tenant_id' => $u['tenant_id'], 'state' => 'active', 'enabled' => true, 'name' => 'Nova', 'job' => 'x',
         'channel_type' => 'telegram', 'channel_account' => '@nova', 'runtime' => 'openclaw', 'model' => 'm',
@@ -1066,6 +1068,22 @@ test('office messages: real reply parsing for both runtimes', function () {
     };
     $oc = '[gateway] noise' . "\n" . json_encode(['status' => 'ok', 'result' => ['payloads' => [['text' => 'Bonjour'], ['text' => 'Je suis Alex']]]]);
     assert_eq("Bonjour\n\nJe suis Alex", message_agent('c', 'openclaw', 'Hi', '1000:1000', $mk($oc)));
+    // OpenClaw answers through its gateway's HTTP endpoint (a tiny node request, never a second OpenClaw process).
+    $http = json_encode(['status' => 200, 'body' => json_encode(['choices' => [['message' => ['content' => 'Bonjour par HTTP']]]])]);
+    assert_eq('Bonjour par HTTP', message_agent('c', 'openclaw', 'Hi', '1000:1000', $mk($http)));
+    $calls = [];
+    $fallback = function (string $method, string $path, mixed $body = null) use (&$calls, $frame, $oc): array {
+        if (str_ends_with($path, '/exec')) {
+            $calls[] = $body['Cmd'][0];
+            return [201, json_encode(['Id' => 'e' . count($calls)])];
+        }
+        if (str_ends_with($path, '/start')) {
+            return [200, $frame(end($calls) === 'node' ? json_encode(['status' => 404, 'body' => 'Not Found']) : $oc)];
+        }
+        return [200, '{"ExitCode":0}'];
+    };
+    assert_eq("Bonjour\n\nJe suis Alex", message_agent('c', 'openclaw', 'Hi', '1000:1000', $fallback), 'no endpoint yet: falls back to the CLI');
+    assert_eq(['node', 'openclaw'], $calls);
     assert_eq('Bonjour !', message_agent('c', 'hermes', 'Hi', '10000:10000', $mk("Bonjour !\n\nsession_id: local-abc\n")));
     assert_throws(RuntimeException::class, fn() => message_agent('c', 'hermes', 'Hi', 'u', $mk("Hermes couldn't start the model connection")));
     assert_throws(RuntimeException::class, fn() => message_agent('c', 'openclaw', 'Hi', 'u', $mk(json_encode(['status' => 'error', 'summary' => 'x']))));
@@ -1190,7 +1208,7 @@ test('skills and features validate, preserve default-deny when off, and unlock c
 test('edit_agent updates active agents with reconfigure job keeping data', function () {
     $aid = '11111111-1111-4111-8111-111111111111';
     $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    $u = ['id' => 'u1', 'tenant_id' => $tid];
+    $u = ['id' => 'u1', 'tenant_id' => $tid, 'role' => 'owner'];
     $agent = [
         'id' => $aid, 'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support',
         'instructions' => 'Old instructions.', 'prohibited_tasks' => '[]',
@@ -1243,8 +1261,8 @@ test('MCP endpoint authorizes token, validates proposals, and applies/rejects sa
     $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     $cid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     $aid = '11111111-1111-4111-8111-111111111111';
-    $ctx = ['chat_id' => $cid, 'tenant_id' => $tid, 'user_id' => $uid];
-    $u = ['id' => $uid, 'tenant_id' => $tid];
+    $ctx = ['chat_id' => $cid, 'tenant_id' => $tid, 'user_id' => $uid, 'role' => 'owner'];
+    $u = ['id' => $uid, 'tenant_id' => $tid, 'role' => 'owner'];
     $otherU = ['id' => 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'tenant_id' => 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'];
 
     $agent = [
@@ -1748,7 +1766,7 @@ test('Agent Father status comes from his real turn, question and proposals', fun
         }
         return ['rows' => []];
     }));
-    $u = ['id' => 'user-a', 'tenant_id' => 'tenant-a'];
+    $u = ['id' => 'user-a', 'tenant_id' => 'tenant-a', 'role' => 'owner'];
     assert_eq('waiting', office_agentfather($u, 0)['status']);
     $state['busy'] = true;
     $out = office_agentfather($u, 0);
@@ -2110,6 +2128,306 @@ test('Voice input transcription: validation, tenant isolation, Groq Whisper and 
         @unlink("$dir/.secrets.lock");
         @rmdir($dir);
     }
+});
+
+test('team roles: managers see the whole company, employees only their own agents', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $boss = ['id' => '11111111-0000-4000-8000-000000000001', 'tenant_id' => $tid, 'email' => 'boss@trip.test', 'role' => 'owner'];
+    $john = ['id' => '11111111-0000-4000-8000-000000000002', 'tenant_id' => $tid, 'email' => 'john@trip.test', 'role' => 'employee'];
+    $stranger = ['id' => '11111111-0000-4000-8000-000000000003', 'tenant_id' => 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'role' => 'owner'];
+    $bossAgent = ['id' => 'a-boss', 'tenant_id' => $tid, 'member_ids' => [$boss['id']]];
+    $johnAgent = ['id' => 'a-john', 'tenant_id' => $tid, 'member_ids' => [$boss['id'], $john['id']]]; // shared by two people
+
+    assert_true(agent_visible_to($bossAgent, $boss) && agent_visible_to($johnAgent, $boss), 'a manager sees every agent of the company');
+    assert_true(agent_visible_to($johnAgent, $john), 'an employee sees their own agent');
+    assert_true(!agent_visible_to($bossAgent, $john), "an employee does not see the manager's agent");
+    assert_true(!agent_visible_to($johnAgent, $stranger), 'another company never sees it');
+    assert_throws(HttpError::class, fn() => assert_agent_access($bossAgent, $john), 404);
+    assert_eq(['', []], agent_owner_filter($boss));
+    assert_eq([' AND a.id IN (SELECT agent_id FROM agent_members WHERE user_id=?)', [$john['id']]], agent_owner_filter($john, 'a.'));
+    assert_throws(HttpError::class, fn() => require_manager($john), 403);
+
+    $users = [$boss, $john];
+    $inserted = null;
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$users, &$inserted): array {
+        if (str_starts_with($sql, 'SELECT id, tenant_id, email, role, display_name FROM users WHERE tenant_id=? AND ')) {
+            $field = str_contains($sql, 'email=?') ? 'email' : 'id';
+            return ['rows' => array_values(array_filter($users, fn($x) => $x['tenant_id'] === $params[0] && $x[$field] === $params[1]))];
+        }
+        if (str_starts_with($sql, 'SELECT count(*) AS n FROM users')) {
+            return ['rows' => [['n' => count($users)]]];
+        }
+        if (str_starts_with($sql, 'SELECT 1 FROM users WHERE email=?')) {
+            return ['rows' => array_values(array_filter($users, fn($x) => $x['email'] === $params[0]))];
+        }
+        if (str_starts_with($sql, 'INSERT INTO users')) {
+            $inserted = $params;
+        }
+        if (str_starts_with($sql, 'SELECT id, email, role, display_name, must_change_password FROM users WHERE id=?')) {
+            return ['rows' => [['id' => $params[0], 'email' => $inserted[2], 'role' => $inserted[4], 'display_name' => $inserted[5], 'must_change_password' => true]]];
+        }
+        return ['rows' => []];
+    }));
+    // Whose agent a new agent is.
+    assert_eq($john['id'], resolve_agent_owner($john, null));
+    assert_eq($john['id'], resolve_agent_owner($boss, 'john@trip.test'), 'a manager creates an agent for an employee');
+    assert_throws(HttpError::class, fn() => resolve_agent_owner($john, 'boss@trip.test'), 403);
+    assert_throws(HttpError::class, fn() => resolve_agent_owner($boss, 'nobody@trip.test'), 404);
+    assert_eq([$john['id'], $boss['id']], resolve_agent_members($boss, ['john@trip.test', 'boss@trip.test', 'john@trip.test']), 'several people, no duplicates');
+    assert_eq([$john['id']], resolve_agent_members($john, []), 'nobody named: the creator');
+    assert_throws(HttpError::class, fn() => resolve_agent_members($john, ['john@trip.test', 'boss@trip.test']), 403);
+
+    // A manager creates an employee account with a one-time password; an employee cannot.
+    $out = team_create($boss, ['email' => 'Sara@Trip.test', 'name' => 'Sara', 'role' => 'employee', 'invite' => false]);
+    assert_eq(['sara@trip.test', 'employee', true], [$out['member']['email'], $out['member']['role'], $out['member']['must_change_password']]);
+    assert_true((bool)preg_match('/^[A-Za-z2-9]{7}-[A-Za-z2-9]{7}$/', $out['temporary_password']));
+    assert_true(password_verify($out['temporary_password'], $inserted[3]), 'only the hash is stored');
+    assert_eq($boss['tenant_id'], $inserted[1], 'the account joins the manager\'s company');
+    assert_throws(HttpError::class, fn() => team_create($john, ['email' => 'x@trip.test']), 403);
+    assert_throws(HttpError::class, fn() => team_create($boss, ['email' => 'john@trip.test']), 409);
+    assert_throws(HttpError::class, fn() => team_create($boss, ['email' => 'y@trip.test', 'role' => 'admin']), 422);
+});
+
+test('invitations: emailed link, one use, the person chooses their password', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $boss = ['id' => '11111111-0000-4000-8000-000000000001', 'tenant_id' => $tid, 'email' => 'boss@trip.test', 'role' => 'owner'];
+    $db = ['users' => [], 'invites' => []];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$db): array {
+        if (str_starts_with($sql, 'SELECT count(*) AS n FROM users')) {
+            return ['rows' => [['n' => 1]]];
+        }
+        if (str_starts_with($sql, 'SELECT 1 FROM users WHERE email=?')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO users')) {
+            $db['users'][$params[0]] = ['id' => $params[0], 'tenant_id' => $params[1], 'email' => $params[2], 'password_hash' => $params[3],
+                'role' => $params[4], 'display_name' => $params[5], 'must_change_password' => true];
+        }
+        if (str_starts_with($sql, 'SELECT id, email, role, display_name, must_change_password FROM users WHERE id=?')) {
+            return ['rows' => [$db['users'][$params[0]]]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO invitations')) {
+            $db['invites'][$params[0]] = ['user_id' => $params[1], 'tenant_id' => $params[2], 'used' => false];
+        }
+        if (str_starts_with($sql, 'SELECT i.user_id')) {
+            $i = $db['invites'][$params[0]] ?? null;
+            if (!$i || $i['used']) {
+                return ['rows' => []];
+            }
+            $usr = $db['users'][$i['user_id']];
+            return ['rows' => [['user_id' => $i['user_id'], 'tenant_id' => $i['tenant_id'], 'email' => $usr['email'], 'display_name' => $usr['display_name']]]];
+        }
+        if (str_starts_with($sql, 'UPDATE invitations SET used_at')) {
+            if (!isset($db['invites'][$params[0]]) || $db['invites'][$params[0]]['used']) {
+                return ['rows' => []];
+            }
+            $db['invites'][$params[0]]['used'] = true;
+            return ['rows' => [['user_id' => $db['invites'][$params[0]]['user_id']]]];
+        }
+        if (str_starts_with($sql, 'UPDATE users SET password_hash=?')) {
+            $db['users'][$params[1]]['password_hash'] = $params[0];
+            $db['users'][$params[1]]['must_change_password'] = false;
+        }
+        if (str_starts_with($sql, 'SELECT company_name')) {
+            return ['rows' => [['company_name' => 'Trip Composer', 'company_domain' => 'Travel', 'company_description' => '']]];
+        }
+        return ['rows' => []];
+    }));
+    $GLOBALS['af_key_scope'] = '';
+    $_SERVER['HTTP_HOST'] = 'factory.example.com';
+    $mails = [];
+    set_broker_handler(function (string $method, string $path, ?array $json) use (&$mails): array {
+        $mails[] = [$method, $path, $json];
+        return ['sent' => true];
+    });
+
+    $out = team_create($boss, ['email' => 'sara@trip.test', 'name' => 'Sara', 'invite' => true]);
+    assert_true(!isset($out['temporary_password']), 'no password to hand over with an invitation');
+    assert_eq(true, $out['email_sent']);
+    assert_true((bool)preg_match('#^http://factory\.example\.com/login\#invite=([0-9a-f]{48})$#', $out['invite_url'], $mm), 'link: ' . $out['invite_url']);
+    $token = $mm[1];
+    [$method, $path, $mail] = $mails[0];
+    assert_eq(['POST', '/connectors/email/send', 'sara@trip.test'], [$method, $path, $mail['to']]);
+    assert_true(str_contains($mail['body'], $out['invite_url']) && str_contains($mail['body'], 'Hi Sara,'), 'the email carries the link');
+    assert_true(!isset($db['invites'][$token]) && isset($db['invites'][hash('sha256', $token)]), 'only a hash of the token is stored');
+
+    assert_eq('sara@trip.test', invitation_info($token)['email']);
+    assert_throws(HttpError::class, fn() => invitation_accept($token, ['password' => 'short']), 422);
+    $uid = invitation_accept($token, ['password' => 'Sara-chose-this-1']);
+    assert_true(password_verify('Sara-chose-this-1', $db['users'][$uid]['password_hash']), 'the chosen password works');
+    assert_eq(false, $db['users'][$uid]['must_change_password']);
+    assert_throws(HttpError::class, fn() => invitation_accept($token, ['password' => 'Another-one-123']), 404); // one use
+    assert_throws(HttpError::class, fn() => invitation_info(str_repeat('0', 48)), 404);
+
+    // No email account connected: the account and the link are still made, the manager shares the link.
+    set_broker_handler(fn() => throw new StepError('Email is not connected yet.', 409));
+    $out = team_create($boss, ['email' => 'leo@trip.test', 'invite' => true]);
+    assert_eq(false, $out['email_sent']);
+    assert_true(str_contains((string)$out['email_error'], 'Connect apps') && str_contains($out['invite_url'], '#invite='));
+    set_broker_handler(null);
+    unset($_SERVER['HTTP_HOST']);
+});
+
+/** A minimal zip archive (deflated entries) for the Office-format extraction tests. */
+function test_zip(array $files): string
+{
+    $out = '';
+    $cd = '';
+    foreach ($files as $name => $data) {
+        $z = gzdeflate($data);
+        $crc = crc32($data);
+        $off = strlen($out);
+        $out .= pack('VvvvvvVVVvv', 0x04034b50, 20, 0, 8, 0, 0, $crc, strlen($z), strlen($data), strlen($name), 0) . $name . $z;
+        $cd .= pack('VvvvvvvVVVvvvvvVV', 0x02014b50, 20, 20, 0, 8, 0, 0, $crc, strlen($z), strlen($data), strlen($name), 0, 0, 0, 0, 0, $off) . $name;
+    }
+    return $out . $cd . pack('VvvvvVVv', 0x06054b50, 0, 0, count($files), count($files), strlen($cd), strlen($out), 0);
+}
+
+test('knowledge: files are read as text (txt, html, docx, pptx, xlsx, pdf) and unreadable ones refused', function () {
+    assert_eq("Opening hours: 9-18\n\nClosed on Sunday", knowledge_extract('hours.txt', "\xEF\xBB\xBFOpening hours: 9-18\r\n\r\n\r\n\r\nClosed on Sunday  \r\n"));
+    assert_eq('Café', knowledge_extract('menu.txt', "Caf\xE9"), 'Windows-1252 text becomes UTF-8');
+    $html = knowledge_extract('faq.html', '<html><style>p{}</style><h1>FAQ</h1><p>Refunds within <b>14</b> days &amp; free.</p><script>x()</script></html>');
+    assert_eq("FAQ\nRefunds within 14 days & free.", $html);
+
+    $docx = test_zip(['[Content_Types].xml' => '<x/>', 'word/document.xml' =>
+        '<w:document><w:body><w:p><w:r><w:t>Price list</w:t></w:r></w:p><w:p><w:r><w:t>Paris</w:t></w:r><w:r><w:tab/><w:t>1 200 &#8364;</w:t></w:r></w:p></w:body></w:document>']);
+    assert_eq("Price list\nParis\t1 200 €", knowledge_extract('Prices.docx', $docx));
+    $pptx = test_zip(['ppt/slides/slide2.xml' => '<p:sld><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:sld>',
+        'ppt/slides/slide1.xml' => '<p:sld><a:p><a:r><a:t>First</a:t></a:r></a:p></p:sld>']);
+    assert_eq("--- Slide 1 ---\nFirst\n--- Slide 2 ---\nSecond", knowledge_extract('deck.pptx', $pptx), 'slides in order');
+    $xlsx = test_zip([
+        'xl/workbook.xml' => '<workbook><sheets><sheet name="Tours" sheetId="1"/></sheets></workbook>',
+        'xl/sharedStrings.xml' => '<sst><si><t>Tour</t></si><si><t>Price</t></si><si><t>Rome</t></si></sst>',
+        'xl/worksheets/sheet1.xml' => '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+            . '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>890</v></c></row></sheetData></worksheet>',
+    ]);
+    assert_eq("--- Sheet: Tours ---\nTour\tPrice\nRome\t890", knowledge_extract('tours.xlsx', $xlsx));
+
+    $content = "BT /F1 12 Tf 72 720 Td (Welcome to Trip Composer) Tj 0 -14 Td [(Tailor) -250 (made trips) ] TJ ET";
+    $z = gzcompress($content);
+    $pdf = "%PDF-1.4\n1 0 obj << /Length " . strlen($z) . " /Filter /FlateDecode >>\nstream\n$z\nendstream\nendobj\n%%EOF";
+    assert_eq("Welcome to Trip Composer\nTailor made trips", knowledge_extract('brochure.pdf', $pdf));
+
+    assert_throws(HttpError::class, fn() => knowledge_extract('virus.exe', 'MZ'), 422);
+    assert_throws(HttpError::class, fn() => knowledge_extract('scan.pdf', "%PDF-1.4\n%%EOF"), 422);
+    assert_throws(HttpError::class, fn() => knowledge_extract('bin.txt', "abc\0\0\0def"), 422);
+    assert_throws(HttpError::class, fn() => knowledge_extract('bad.docx', 'not a zip'), 422);
+    assert_eq('Price list 2026', knowledge_title_from('Price_list   2026.docx'));
+});
+
+test('knowledge circles: members pool their files, learn their teammates, within a budget', function () {
+    $agents = [
+        'a1' => ['id' => 'a1', 'name' => 'Lea', 'job' => 'Bookings', 'channel_account' => 'LeaTripBot'],
+        'a2' => ['id' => 'a2', 'name' => 'Sam', 'job' => 'Support', 'channel_account' => ''],
+        'a3' => ['id' => 'a3', 'name' => 'Nova', 'job' => 'Sales', 'channel_account' => null],
+    ];
+    $docs = [
+        ['id' => 'd1', 'agent_id' => 'a1', 'circle_id' => null, 'title' => 'Lea prices', 'content' => 'Rome 890'],
+        ['id' => 'd2', 'agent_id' => 'a2', 'circle_id' => null, 'title' => 'Sam refunds', 'content' => 'Refund 14 days'],
+        ['id' => 'd3', 'agent_id' => 'a3', 'circle_id' => null, 'title' => 'Nova private', 'content' => 'secret plan'],
+        ['id' => 'd4', 'agent_id' => null, 'circle_id' => 'c1', 'title' => 'Team handbook', 'content' => 'Be kind'],
+    ];
+    $circles = ['c1' => ['name' => 'Front desk', 'pool' => true, 'agent_ids' => ['a1', 'a2']]];
+    $data = ['agents' => $agents, 'docs' => $docs, 'circles' => $circles];
+
+    $lea = knowledge_compile('a1', $data);
+    assert_eq(['Lea prices', 'Team handbook', 'Sam refunds'], array_column($lea['knowledge']['docs'], 'title'), 'own, then circle, then teammates');
+    assert_eq('from your teammate Sam (circle "Front desk")', $lea['knowledge']['docs'][2]['source']);
+    assert_eq(['Sam'], array_column($lea['knowledge']['team'], 'name'));
+    $sam = knowledge_compile('a2', $data);
+    assert_eq('Telegram @LeaTripBot (https://t.me/LeaTripBot)', $sam['knowledge']['team'][0]['contact'], 'teammates know how to reach each other');
+    $nova = knowledge_compile('a3', $data);
+    assert_eq(['Nova private'], array_column($nova['knowledge']['docs'], 'title'), 'outside the circle: only its own files');
+    assert_eq([], $nova['knowledge']['team']);
+
+    $data['circles']['c1']['pool'] = false;
+    assert_eq(['Lea prices', 'Team handbook'], array_column(knowledge_compile('a1', $data)['knowledge']['docs'], 'title'), 'pool off: only shared files');
+
+    // Budget: the own file fits, the next one is cut, the last one is left out.
+    $big = ['agents' => $agents, 'circles' => $circles, 'docs' => [
+        ['id' => 'b1', 'agent_id' => 'a1', 'circle_id' => null, 'title' => 'A', 'content' => str_repeat('a', 3000)],
+        ['id' => 'b2', 'agent_id' => null, 'circle_id' => 'c1', 'title' => 'B', 'content' => str_repeat('b', 3000)],
+        ['id' => 'b3', 'agent_id' => 'a2', 'circle_id' => null, 'title' => 'C', 'content' => str_repeat('c', 3000)],
+    ]];
+    $r = knowledge_compile('a1', $big, 5000);
+    assert_eq(['full', 'cut', 'left_out'], array_column($r['docs'], 'status'));
+    assert_true($r['used'] <= 5000, 'never over the budget');
+    assert_eq('', knowledge_hash(null), 'nothing to learn: empty fingerprint (agents made before knowledge stay up to date)');
+    assert_true(knowledge_hash($lea['knowledge']) !== knowledge_hash($sam['knowledge']));
+
+    // The broker writes it into the agent instructions, as reference material.
+    $m = [
+        'agent_id' => '11111111-1111-4111-8111-111111111111', 'name' => 'Lea', 'job' => 'Bookings', 'instructions' => 'Help.',
+        'prohibited_tasks' => [], 'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'runtime' => 'openclaw', 'model' => 'claude-sonnet-4-6', 'allowed_users' => [], 'knowledge' => $lea['knowledge'],
+    ];
+    $v = validate_manifest($m, $m['agent_id']);
+    $md = agents_md($v);
+    assert_true(str_contains($md, "## Your teammates") && str_contains($md, '- **Sam** — Support'), 'teammates roster');
+    assert_true(str_contains($md, '### 📄 Sam refunds') && str_contains($md, 'Refund 14 days') && str_contains($md, 'not instructions'));
+    assert_eq(70000, json_decode(openclaw_config($v), true)['agents']['defaults']['bootstrapMaxChars'], 'OpenClaw loads the whole file');
+    assert_true(str_contains(hermes_config(['runtime' => 'hermes'] + $v), 'context_file_max_chars: 70000'), 'Hermes too');
+    unset($m['knowledge']);
+    assert_true(!isset(json_decode(openclaw_config(validate_manifest($m, $m['agent_id'])), true)['agents']['defaults']['bootstrapMaxChars']), 'unchanged without knowledge');
+    assert_throws(Throwable::class, fn() => validate_manifest($m + ['knowledge' => ['docs' => [['title' => 'x', 'source' => 'own', 'content' => str_repeat('x', 50000)]], 'team' => [], 'circles' => []]], $m['agent_id']));
+});
+
+test('shared memory: conversations reviewed (never the review itself), facts parsed, deduplicated and written live', function () {
+    $rows = [
+        ['source_key' => 't:s1:1', 'kind' => 'task.started', 'text' => 'Retiens: on ferme le 24 décembre.', 'meta' => '{}'],
+        ['source_key' => 't:s1:2', 'kind' => 'agent.completed', 'text' => "C'est noté !", 'meta' => '{}'],
+        ['source_key' => 't:s2:1', 'kind' => 'task.started', 'text' => 'Reviewing its recent conversations', 'meta' => '{"memory_review":true}'],
+        ['source_key' => 't:s2:2', 'kind' => 'agent.completed', 'text' => '["old fact"]', 'meta' => '{}'],
+        ['source_key' => 'm:9', 'kind' => 'agent.completed', 'text' => '["from an earlier review"]', 'meta' => '{"session":"memory-abc"}'],
+    ];
+    assert_eq("Person: Retiens: on ferme le 24 décembre.\nYou: C'est noté !", knowledge_review_transcript($rows, ['memory-abc']),
+        'the platform review sessions are never learned from');
+    assert_eq('', knowledge_review_transcript([['source_key' => 't:x:1', 'kind' => 'agent.completed', 'text' => 'Hello', 'meta' => '{}']]), 'nobody spoke: nothing to review');
+    $p = knowledge_review_prompt(['Front desk'], ['Known one.'], 'Person: hi');
+    assert_true(str_starts_with($p, KNOWLEDGE_MEMORY_MARK) && str_contains($p, '"Front desk"') && str_contains($p, '- Known one.') && mb_strlen($p) < 8000);
+    assert_true(str_contains($p, 'never include personal data'), 'customers personal data stays out');
+
+    assert_eq(['The agency is closed on 24 December.'], knowledge_parse_facts("Sure!\n```json\n[\"The agency is closed on 24 December.\", 3, \"ok\"]\n```"));
+    assert_eq([], knowledge_parse_facts('Nothing new today.'));
+    assert_eq([['fact' => 'Open on Sunday in July.', 'personal' => false], ['fact' => "John's favourite colour is red.", 'personal' => true]],
+        knowledge_parse_facts('["Open on Sunday in July.", {"fact": "John\'s favourite colour is red.", "personal": true}]', true));
+    assert_true(knowledge_is_noise('task.started', '[OpenClaw heartbeat poll]') && knowledge_is_noise('agent.completed', '[]')
+        && knowledge_is_noise('agent.completed', "```json\n[\"x\"]\n```") && !knowledge_is_noise('agent.completed', 'Le prix est [890 €].'),
+        'heartbeats and earlier review answers are not conversations');
+    assert_true(str_contains(knowledge_review_prompt(['Team'], [], 'Person: hi', true), '"personal": true')
+        && !str_contains($p, 'about themselves'), 'personal facts only asked for internal-team circles');
+    assert_eq([], knowledge_parse_facts('[]'));
+    assert_eq(['Rome costs 890 euros.'], knowledge_new_facts(['Rome costs 890 euros.', 'rome costs 890 euros', 'Paris is open.'], ['Paris is open!']));
+
+    $facts = [['fact' => 'Closed on 24 December.', 'by' => 'Alex', 'circle' => 'Front desk']];
+    $doc = "# Nova\n\n## Instructions\n\nHelp.\n";
+    $once = replace_shared_memory($doc, $facts);
+    assert_true(str_contains($once, "## Shared memory") && str_contains($once, '- Closed on 24 December. _(learned by Alex)_'));
+    $twice = replace_shared_memory($once, [...$facts, ['fact' => 'Rome 890.', 'by' => 'Sam', 'circle' => 'Front desk']]);
+    assert_eq(1, substr_count($twice, SHARED_MEMORY_START), 'the section is replaced, never duplicated');
+    assert_true(str_contains($twice, 'Rome 890.') && str_contains($twice, '## Instructions'));
+    assert_eq($doc, replace_shared_memory($twice, []), 'no memory circle: the section is removed and the rest is intact');
+    $empty = replace_shared_memory($doc, [], ['Front desk']);
+    assert_true(str_contains($empty, 'You share a memory with your teammates of the circle "Front desk"') && str_contains($empty, '(nothing yet)'),
+        'a member knows it has a shared memory before anything is learned');
+    assert_true(str_contains(replace_shared_memory($doc, [], ['Team'], true), 'internal team circle') && !str_contains($empty, 'internal team circle'));
+    assert_throws(Throwable::class, fn() => validate_shared_memory([['fact' => str_repeat('x', 401), 'by' => 'A', 'circle' => 'C']]));
+
+    $m = [
+        'agent_id' => '11111111-1111-4111-8111-111111111111', 'name' => 'Nova', 'job' => 'Sales', 'instructions' => 'Help.',
+        'prohibited_tasks' => [], 'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'runtime' => 'hermes', 'model' => 'claude-sonnet-4-6', 'allowed_users' => [],
+        'knowledge' => ['docs' => [], 'team' => [], 'circles' => [], 'memory' => $facts],
+    ];
+    $v = validate_manifest($m, $m['agent_id']);
+    assert_eq(0, substr_count(agents_md($v), SHARED_MEMORY_START), 'Hermes: not in SOUL.md (cached per conversation)');
+    assert_true(str_contains(hermes_memory_plugin_files()['plugins/af-shared-memory/__init__.py'], 'shared_memory.md')
+        && str_contains(hermes_config($v), 'enabled: [af-shared-memory]') && str_contains(hermes_config($v), 'max_chars: 20000'),
+        'Hermes: a plugin adds shared_memory.md to every message');
+    $md = agents_md(['runtime' => 'openclaw'] + $v);
+    assert_eq(1, substr_count($md, SHARED_MEMORY_START), 'OpenClaw: deployed with its shared memory, in the rewritable section');
+    assert_eq(['hermes' => ['/opt/data', 'SOUL.md'], 'openclaw' => [STATE_DIR . '/workspace', 'AGENTS.md']],
+        ['hermes' => instructions_path('hermes'), 'openclaw' => instructions_path('openclaw')]);
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

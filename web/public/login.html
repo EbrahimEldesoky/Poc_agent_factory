@@ -55,6 +55,25 @@
     <button class="btn primary login-submit" type="submit" id="signup-btn">Create account</button>
     <p class="login-switch">Already have an account? <a href="/login">Sign in</a></p>
   </form>
+  <form class="login-card" id="invite" hidden>
+    <div class="brand login-brand">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2.5L14.6 8.2L20.8 9.2L16.2 13.6L17.3 19.8L12 16.8L6.7 19.8L7.8 13.6L3.2 9.2L9.4 8.2L12 2.5Z"/>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+        </svg>
+      </span>
+      <span class="brand-text">Agent Factory</span>
+    </div>
+    <h1 class="login-heading" id="invite-title">Join your team</h1>
+    <p class="muted small" id="invite-sub">Choose your password to finish setting up your account.</p>
+    <label>Email<input name="email" type="email" autocomplete="username" readonly></label>
+    <label>Choose a password <small class="muted">(10 characters or more)</small><input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    <label>Repeat the password<input name="password2" type="password" autocomplete="new-password" minlength="10" required></label>
+    <p class="error" id="invite-err" hidden></p>
+    <button class="btn primary login-submit" type="submit" id="invite-btn">Join and sign in</button>
+    <p class="login-switch">Already set up? <a href="/login">Sign in</a></p>
+  </form>
   <datalist id="signup-domains">
     <option value="Travel agency"><option value="E-commerce"><option value="Restaurant"><option value="Real estate">
     <option value="Health clinic"><option value="Law firm"><option value="Accounting"><option value="Software / SaaS">

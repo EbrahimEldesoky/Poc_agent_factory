@@ -3,7 +3,9 @@
 type AgentState = 'starting' | 'active' | 'unhealthy' | 'stopping' | 'inactive' | 'failed' | 'delete_failed';
 type JobType = 'create' | 'enable' | 'disable' | 'delete' | 'reconfigure';
 type Runtime = 'openclaw' | 'hermes';
-type ViewName = 'agents' | 'company' | 'skills' | 'providers' | 'agentfather';
+type ViewName = 'agents' | 'company' | 'skills' | 'providers' | 'agentfather' | 'team' | 'knowledge';
+
+interface TeamMember { id: string; email: string; name: string; role: 'manager' | 'employee'; agents: number; must_change_password: boolean }
 
 interface LibrarySkill { id: string; name: string; description: string; instructions: string; source: string; custom: boolean; active: boolean; used_by: number }
 interface LibraryTool { id: string; feature: string; name: string; description: string; how: string; risk: string | null; keys: Record<string, string>; support: Record<string, boolean>; ready: Record<string, boolean>; default_on: boolean; active: boolean; used_by: number }
@@ -45,6 +47,9 @@ interface Agent {
   runtime: Runtime;
   model: string;
   restricted: boolean;
+  owner_user_id?: string | null;
+  /** The people the agent is assigned to (sent to managers only). */
+  member_ids?: string[];
   skills_count?: number;
   features?: AgentFeatures;
   state: AgentState;
@@ -401,6 +406,12 @@ let connectorModalBusy = false;
 let connectorModalError: string | null = null;
 let afChannelsAllowed = true;
 let userEmail = '';
+/** Team roles: managers see the whole company and its settings; employees only their own agents. */
+let userRole: 'manager' | 'employee' = 'manager';
+let userId = '';
+let teamMembers: TeamMember[] = [];
+let agentsOwnerFilter = '';
+const isManager = (): boolean => userRole === 'manager';
 
 const SIDEBAR_COLLAPSED_KEY = 'af_sidebar_collapsed';
 const AF_LEGACY_GREETING = "Hi, I'm Agent Father. Tell me what kind of agent you'd like to build or update, and I'll walk through the options with you.";
@@ -520,16 +531,20 @@ function showView(view: ViewName): void {
   $('#view-skills').hidden = view !== 'skills';
   syncNavActiveState($('#nav-skills'), view === 'skills');
   $('#view-providers').hidden = view !== 'providers';
+  $('#view-team').hidden = view !== 'team';
+  syncNavActiveState($('#nav-team'), view === 'team');
+  $('#view-knowledge').hidden = view !== 'knowledge';
+  syncNavActiveState($('#nav-knowledge'), view === 'knowledge');
   $('#view-agentfather').hidden = view !== 'agentfather';
   $('#af-head-controls').hidden = view !== 'agentfather';
   syncNavActiveState($('#nav-agents'), view === 'agents');
   syncNavActiveState($('#nav-providers'), view === 'providers');
-  syncNavActiveState($('#nav-agentfather'), view === 'agentfather');
+  syncNavActiveState($('#side-new-chat'), view === 'agentfather');
   if (prevView !== view) renderAfSessions();
   if (view !== 'agents' && side) closeSide();
   if (view !== 'providers' && activeConnectorModal !== 'whatsapp') stopWaPoll();
   else syncWaPoll();
-  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : '#agents';
+  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : view === 'team' ? '#team' : view === 'knowledge' ? '#knowledge' : '#agents';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
@@ -1652,11 +1667,12 @@ function featureTags(f?: AgentFeatures): string[] {
 function renderAgents(): void {
   renderSidebarBadges();
   const q = agentsSearchQuery.trim().toLowerCase();
+  const byOwner = agentsOwnerFilter ? agents.filter((a) => (a.member_ids ?? []).includes(agentsOwnerFilter)) : agents;
   const filtered = q
-    ? agents.filter((a) =>
-        [a.name, a.job, a.runtime, a.model, a.channel_account, a.state]
+    ? byOwner.filter((a) =>
+        [a.name, a.job, a.runtime, a.model, a.channel_account, a.state, ...(a.member_ids ?? []).map(ownerLabel)]
           .some((v) => String(v ?? '').toLowerCase().includes(q)))
-    : agents;
+    : byOwner;
 
   const activeCount = agents.filter((a) => a.state === 'active').length;
   const inactiveCount = agents.filter((a) => a.state === 'inactive').length;
@@ -1694,7 +1710,7 @@ function renderAgents(): void {
     return `
     <tr data-id="${a.id}" class="${selected === a.id ? 'selected' : ''}">
       <td><div class="a-name">${esc(a.name)}</div><div class="a-job" title="${esc(a.job)}">${esc(a.job)}</div>
-          <div class="a-meta">${RUNTIME_LABEL[a.runtime] ?? a.runtime} · ${esc(MODEL_LABEL[a.model] ?? a.model)}${a.restricted ? ' · 🔒 allowlist' : ''}${extraMeta ? ' · ' + esc(extraMeta) : ''}</div></td>
+          <div class="a-meta">${RUNTIME_LABEL[a.runtime] ?? a.runtime} · ${esc(MODEL_LABEL[a.model] ?? a.model)}${a.restricted ? ' · 🔒 allowlist' : ''}${extraMeta ? ' · ' + esc(extraMeta) : ''}</div>${renderAgentOwner(a)}</td>
       <td class="chan">${esc(a.channel_account || '—')}<small>${a.channel_type === 'telegram' ? 'Telegram' : 'WhatsApp'}</small></td>
       <td><span class="badge ${a.state}">${STATE_LABEL[a.state] ?? a.state}</span>
           ${(a.state === 'failed' || a.state === 'unhealthy' || a.state === 'delete_failed') && a.state_reason ? `<div class="reason">${esc(a.state_reason)}</div>` : ''}</td>
@@ -3266,8 +3282,9 @@ function openCompany(notice: string | null = null): void {
   (f.elements.namedItem('name') as HTMLInputElement).value = company?.name ?? '';
   (f.elements.namedItem('domain') as HTMLInputElement).value = company?.domain ?? '';
   (f.elements.namedItem('description') as HTMLTextAreaElement).value = company?.description ?? '';
-  $('#company-notice').textContent = notice ?? '';
-  $('#company-notice').hidden = !notice;
+  const note = notice ?? (isManager() ? null : 'Only a manager of your company can change this profile.');
+  $('#company-notice').textContent = note ?? '';
+  $('#company-notice').hidden = !note;
   $('#company-err').hidden = true;
   $('#company-ok').hidden = true;
 }
@@ -3619,10 +3636,6 @@ $('#company-form').addEventListener('submit', (e) => {
 $('#nav-agents').addEventListener('click', (e) => {
   e.preventDefault();
   showView('agents');
-});
-$('#nav-agentfather').addEventListener('click', (e) => {
-  e.preventDefault();
-  void openAgentFather();
 });
 $('#prov-grid').addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('[data-disconnect]')?.dataset.disconnect as ProviderId | undefined;
@@ -4283,11 +4296,796 @@ $('#rows').addEventListener('click', async (e) => {
   }
 });
 
+// ---------------------------------------------------------------- team roles (manager / employee)
+/** Shows only what the signed-in person may use: company settings and the Team page are for managers. */
+function applyRoleUi(mustChangePassword: boolean): void {
+  const manager = isManager();
+  $('#nav-team').hidden = !manager;
+  for (const sel of ['#nav-skills', '#nav-providers', '#acc-providers', '#acc-connectors']) {
+    $(sel).hidden = !manager;
+  }
+  $('#acc-company').querySelector('span:last-child')!.textContent = manager ? 'Company settings' : 'Company profile';
+  // Employees read the company profile; only managers change it.
+  const f = $<HTMLFormElement>('#company-form');
+  for (const el of Array.from(f.elements)) {
+    (el as HTMLInputElement).disabled = !manager;
+  }
+  $('#company-save').hidden = !manager;
+  if (!manager) {
+    $('#company-notice').textContent = 'Only a manager of your company can change this profile.';
+  }
+  if (mustChangePassword) openPasswordDialog(true);
+}
+
+function ownerLabel(id: string | null | undefined): string {
+  if (!id) return '';
+  if (id === userId) return 'You';
+  const m = teamMembers.find((x) => x.id === id);
+  return m ? (m.name || m.email) : '';
+}
+
+/** The agent whose people list is open, with the boxes ticked so far (kept across the 2 s refresh). */
+let peopleEdit: {agentId: string; ids: Set<string>} | null = null;
+
+/** Managers see who an agent is assigned to and pick any number of people of the company. */
+function renderAgentOwner(a: Agent): string {
+  if (!isManager() || teamMembers.length < 2) return '';
+  const ids = a.member_ids ?? [];
+  const names = ids.map(ownerLabel).filter(Boolean);
+  const label = names.length ? names.join(', ') : 'Nobody yet (managers only)';
+  const editing = peopleEdit?.agentId === a.id;
+  const ticked = editing && peopleEdit ? peopleEdit.ids : new Set(ids);
+  const boxes = teamMembers.map((m) => `<label class="people-opt">
+      <input type="checkbox" data-people-of="${esc(a.id)}" value="${esc(m.id)}" ${ticked.has(m.id) ? 'checked' : ''}>
+      <span>${esc(m.id === userId ? 'You' : (m.name || m.email))}</span>${m.name || m.id === userId ? `<small>${esc(m.email)}</small>` : ''}
+      ${m.role === 'manager' ? '<em>manager</em>' : ''}</label>`).join('');
+  return `<div class="people-pick ${editing ? 'open' : ''}">
+    <button type="button" class="people-sum" data-people-toggle="${esc(a.id)}" aria-expanded="${editing}" title="People this agent is assigned to">
+      <span aria-hidden="true">👤</span> ${esc(label)} <span class="people-caret" aria-hidden="true">▾</span></button>
+    ${editing ? `<div class="people-menu" role="group" aria-label="People for ${esc(a.name)}">
+      <p class="muted small">Who works with ${esc(a.name)}? Each person sees it in their agents.</p>${boxes}
+      <div class="row-btns"><button class="btn small primary" type="button" data-people-save="${esc(a.id)}">Save</button>
+      <button class="btn small" type="button" data-people-cancel="${esc(a.id)}">Cancel</button></div></div>` : ''}
+  </div>`;
+}
+
+function renderOwnerFilter(): void {
+  const sel = $<HTMLSelectElement>('#agents-owner-filter');
+  sel.hidden = !isManager() || teamMembers.length < 2;
+  if (sel.hidden) {
+    agentsOwnerFilter = '';
+    return;
+  }
+  if (agentsOwnerFilter && !teamMembers.some((m) => m.id === agentsOwnerFilter)) agentsOwnerFilter = '';
+  sel.innerHTML = `<option value="">Everyone's agents</option>` + teamMembers.map((m) =>
+    `<option value="${esc(m.id)}" ${m.id === agentsOwnerFilter ? 'selected' : ''}>${esc(m.id === userId ? 'My agents' : (m.name || m.email))}</option>`).join('');
+}
+
+async function loadTeam(): Promise<void> {
+  if (!isManager()) {
+    teamMembers = [];
+    return;
+  }
+  const res = await api<{members: TeamMember[]}>('/team');
+  teamMembers = Array.isArray(res.members) ? res.members : [];
+  renderOwnerFilter();
+  renderAgents();
+  if (currentView === 'team') renderTeam();
+}
+
+async function openTeam(): Promise<void> {
+  if (!isManager()) {
+    showView('agents');
+    return;
+  }
+  showView('team');
+  renderTeam();
+  renderInviteHint();
+  await Promise.all([
+    loadTeam().catch((e) => showTeamError((e as Error).message)),
+    loadConnectors().then(renderInviteHint).catch(() => null),
+  ]);
+}
+
+/** Says which mailbox invitations are sent from (the Email connector), or that a link will be shown. */
+function renderInviteHint(): void {
+  const acct = connectors?.email.configured ? connectors.email.account : null;
+  $('#team-invite-hint').textContent = acct
+    ? `(sent from ${acct}; they choose their own password from the link)`
+    : connectors
+      ? '(no email account connected in Connect apps: you will get a link to send yourself)'
+      : '';
+  $('#team-connect-email').hidden = !connectors || Boolean(acct);
+}
+
+// Opens Connect apps (in Agent Father's composer) so the manager can link the mailbox invitations come from.
+$('#team-connect-email').addEventListener('click', (e) => {
+  e.preventDefault();
+  void openAgentFather().then(() => {
+    void loadConnectors().catch(() => null);
+    openConnectPopover();
+  });
+});
+
+/** After an invitation: says whether it was emailed and always shows the link (to share another way). */
+function showTeamInvite(email: string, res: {invite_url: string; expires_in_days: number; email_sent: boolean; email_error: string | null}): void {
+  const box = $('#team-secret');
+  box.classList.toggle('warn', !res.email_sent);
+  box.innerHTML = `<p><b>${res.email_sent ? `Invitation sent to ${esc(email)}.` : `Account created for ${esc(email)}.`}</b>
+      ${res.email_sent ? 'They open the link in the email, choose their password and are signed in.' : esc(res.email_error ?? 'Send them this link.')}</p>
+    <p class="muted small">Invitation link (works once, for ${res.expires_in_days} days):</p>
+    <code class="invite-link">${esc(res.invite_url)}</code>
+    <div class="row-btns"><button class="btn small" type="button" id="team-secret-copy">Copy link</button><button class="btn small" type="button" id="team-secret-close">Done</button></div>`;
+  box.hidden = false;
+  $('#team-secret-copy').addEventListener('click', () => {
+    void navigator.clipboard?.writeText(res.invite_url).then(() => { $('#team-secret-copy').textContent = 'Copied'; }).catch(() => undefined);
+  });
+  $('#team-secret-close').addEventListener('click', () => { box.hidden = true; box.innerHTML = ''; });
+}
+
+function showTeamError(msg: string | null): void {
+  $('#team-err').textContent = msg ?? '';
+  $('#team-err').hidden = !msg;
+}
+
+function renderTeam(): void {
+  const managers = teamMembers.filter((m) => m.role === 'manager').length;
+  $('#team-rows').innerHTML = teamMembers.map((m) => {
+    const self = m.id === userId;
+    const lastManager = m.role === 'manager' && managers <= 1;
+    return `<tr data-member="${esc(m.id)}">
+      <td><div class="t-name">${esc(m.name || m.email)}${self ? ' <span class="muted small">(you)</span>' : ''}</div>
+          ${m.name ? `<div class="t-mail">${esc(m.email)}</div>` : ''}
+          ${m.must_change_password ? '<div class="t-mail">Has not chosen a password yet</div>' : ''}</td>
+      <td>${self || lastManager
+        ? `<span class="role-badge ${m.role}">${m.role === 'manager' ? 'Manager' : 'Employee'}</span>`
+        : `<select class="owner-select" data-role-of="${esc(m.id)}" aria-label="Role of ${esc(m.email)}">
+             <option value="employee" ${m.role === 'employee' ? 'selected' : ''}>Employee</option>
+             <option value="manager" ${m.role === 'manager' ? 'selected' : ''}>Manager</option></select>`}</td>
+      <td>${m.agents}</td>
+      <td><div class="actions">${self ? '' : `
+        ${m.must_change_password ? '<button class="btn small" data-team-act="invite">Send invitation</button>' : ''}
+        <button class="btn small" data-team-act="reset">New password</button>
+        <button class="btn small" data-team-act="remove" ${lastManager ? 'disabled' : ''}>Remove</button>`}</div></td>
+    </tr>`;
+  }).join('');
+}
+
+function showTeamSecret(email: string, password: string, isNew: boolean): void {
+  const box = $('#team-secret');
+  box.classList.remove('warn');
+  const loginUrl = `${location.origin}/login`;
+  box.innerHTML = `<p><b>${isNew ? 'Account created' : 'New password'} for ${esc(email)}.</b> Give them these details: the password is shown only now.</p>
+    <p>Sign in at <code>${esc(loginUrl)}</code></p>
+    <p>Email <code>${esc(email)}</code> · Temporary password <code>${esc(password)}</code></p>
+    <p class="muted small">They will be asked to choose their own password at first sign-in.</p>
+    <div class="row-btns"><button class="btn small" type="button" id="team-secret-copy">Copy details</button><button class="btn small" type="button" id="team-secret-close">Done</button></div>`;
+  box.hidden = false;
+  $('#team-secret-copy').addEventListener('click', () => {
+    const text = `Agent Factory\nSign in: ${loginUrl}\nEmail: ${email}\nTemporary password: ${password}`;
+    void navigator.clipboard?.writeText(text).then(() => { $('#team-secret-copy').textContent = 'Copied'; }).catch(() => undefined);
+  });
+  $('#team-secret-close').addEventListener('click', () => {
+    box.hidden = true;
+    box.innerHTML = '';
+  });
+}
+
+$('#team-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.currentTarget as HTMLFormElement;
+  const data = new FormData(f);
+  const btn = $<HTMLButtonElement>('#team-create');
+  btn.disabled = true;
+  showTeamError(null);
+  const invite = data.get('invite') === 'on';
+  type Created = {member: TeamMember; temporary_password?: string; invite_url?: string; expires_in_days: number; email_sent: boolean; email_error: string | null};
+  void api<Created>('/team', {method: 'POST', body: {
+    email: data.get('email'), name: data.get('name'), role: data.get('role'), invite, send_email: invite,
+  }}).then((res) => {
+    f.reset();
+    if (res.invite_url) showTeamInvite(res.member.email, {...res, invite_url: res.invite_url});
+    else if (res.temporary_password) showTeamSecret(res.member.email, res.temporary_password, true);
+    return loadTeam();
+  }).catch((err) => showTeamError((err as Error).message)).finally(() => { btn.disabled = false; });
+});
+
+$('#team-rows').addEventListener('change', (e) => {
+  const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('select[data-role-of]');
+  if (!sel) return;
+  showTeamError(null);
+  void api<{members: TeamMember[]}>(`/team/${sel.dataset.roleOf}`, {method: 'PATCH', body: {role: sel.value}})
+    .then((res) => { teamMembers = res.members; renderTeam(); renderOwnerFilter(); })
+    .catch((err) => { showTeamError((err as Error).message); renderTeam(); });
+});
+
+$('#team-rows').addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-team-act]');
+  const row = btn?.closest<HTMLElement>('tr[data-member]');
+  const m = teamMembers.find((x) => x.id === row?.dataset.member);
+  if (!btn || !m) return;
+  showTeamError(null);
+  if (btn.dataset.teamAct === 'invite') {
+    btn.disabled = true;
+    type Invite = {email: string; invite_url: string; expires_in_days: number; email_sent: boolean; email_error: string | null};
+    void api<Invite>(`/team/${m.id}/invite`, {method: 'POST', body: {send_email: true}})
+      .then((res) => showTeamInvite(res.email, res))
+      .catch((err) => showTeamError((err as Error).message))
+      .finally(() => { btn.disabled = false; });
+  } else if (btn.dataset.teamAct === 'reset') {
+    if (!confirm(`Give ${m.email} a new temporary password? Their current password stops working.`)) return;
+    void api<{email: string; temporary_password: string}>(`/team/${m.id}/reset-password`, {method: 'POST'})
+      .then((res) => { showTeamSecret(res.email, res.temporary_password, false); return loadTeam(); })
+      .catch((err) => showTeamError((err as Error).message));
+  } else if (btn.dataset.teamAct === 'remove') {
+    const n = m.agents;
+    if (!confirm(`Remove ${m.email}? They can no longer sign in.${n ? ` Their ${n} agent${n > 1 ? 's' : ''} will be yours (they keep running).` : ''}`)) return;
+    void api<{members: TeamMember[]}>(`/team/${m.id}`, {method: 'DELETE'})
+      .then((res) => { teamMembers = res.members; renderTeam(); renderOwnerFilter(); return refresh(); })
+      .catch((err) => showTeamError((err as Error).message));
+  }
+});
+
+$('#agents-owner-filter').addEventListener('change', (e) => {
+  agentsOwnerFilter = (e.target as HTMLSelectElement).value;
+  renderAgents();
+});
+
+$('#rows').addEventListener('change', (e) => {
+  const box = (e.target as HTMLElement).closest<HTMLInputElement>('input[data-people-of]');
+  if (!box || !peopleEdit || peopleEdit.agentId !== box.dataset.peopleOf) return;
+  if (box.checked) peopleEdit.ids.add(box.value);
+  else peopleEdit.ids.delete(box.value);
+});
+
+$('#rows').addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const toggle = t.closest<HTMLButtonElement>('[data-people-toggle]');
+  const save = t.closest<HTMLButtonElement>('[data-people-save]');
+  const cancel = t.closest<HTMLButtonElement>('[data-people-cancel]');
+  if (toggle) {
+    const a = agents.find((x) => x.id === toggle.dataset.peopleToggle);
+    peopleEdit = a && peopleEdit?.agentId !== a.id ? {agentId: a.id, ids: new Set(a.member_ids ?? [])} : null;
+    renderAgents();
+  } else if (cancel) {
+    peopleEdit = null;
+    renderAgents();
+  } else if (save && peopleEdit && peopleEdit.agentId === save.dataset.peopleSave) {
+    const edit = peopleEdit;
+    // Keep the company's order (the first ticked person becomes the agent's main owner).
+    const ids = teamMembers.map((m) => m.id).filter((id) => edit.ids.has(id));
+    save.disabled = true;
+    void api(`/agents/${edit.agentId}/members`, {method: 'PUT', body: {members: ids}})
+      .then(() => { peopleEdit = null; return Promise.all([refresh(), loadTeam()]); })
+      .catch((err) => { alert((err as Error).message); save.disabled = false; });
+  }
+});
+
+// ---------------------------------------------------------------- change password
+function openPasswordDialog(forced = false): void {
+  const dlg = $<HTMLDialogElement>('#pw-dialog');
+  $<HTMLFormElement>('#pw-form').reset();
+  $('#pw-err').hidden = true;
+  $('#pw-hint').hidden = !forced;
+  if (!dlg.open) dlg.showModal();
+}
+
+$('#acc-password').addEventListener('click', () => {
+  closeSidebarPopovers();
+  openPasswordDialog();
+});
+$('#pw-cancel').addEventListener('click', () => $<HTMLDialogElement>('#pw-dialog').close());
+$('#pw-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const data = new FormData(e.currentTarget as HTMLFormElement);
+  const btn = $<HTMLButtonElement>('#pw-save');
+  btn.disabled = true;
+  $('#pw-err').hidden = true;
+  void api('/me/password', {method: 'PUT', body: {current_password: data.get('current_password'), new_password: data.get('new_password')}})
+    .then(() => $<HTMLDialogElement>('#pw-dialog').close())
+    .catch((err) => { $('#pw-err').textContent = (err as Error).message; $('#pw-err').hidden = false; })
+    .finally(() => { btn.disabled = false; });
+});
+
+// ---------------------------------------------------------------- knowledge (files + circles)
+interface KnDoc { id: string; title: string; filename: string; chars: number; created_at: string; agent_id: string | null; circle_id: string | null }
+interface KnLearn { id: string; title: string; source: string; status: 'full' | 'cut' | 'left_out'; chars: number }
+interface KnAgent {
+  id: string; name: string; job: string; state: AgentState; used: number; budget: number; learns: KnLearn[];
+  teammates: number; up_to_date: boolean; docs: KnDoc[]; memory: {reviewed_at: string | null; error: string | null} | null;
+}
+interface KnFact { id: string; fact: string; by: string | null; created_at: string }
+interface KnCircle {
+  id: string; name: string; color: string; pool: boolean; memory: boolean; memory_personal: boolean; agents: {id: string; name: string}[]; docs: KnDoc[];
+  facts: KnFact[]; facts_total: number;
+}
+interface KnOverview {
+  circles: KnCircle[]; agents: KnAgent[]; can_manage_circles: boolean; budget: number; colors: string[];
+  max_file_mb: number; extensions: string[];
+}
+
+const KN_COLORS: Record<string, string> = {
+  violet: '#a78bfa', blue: '#7ab0ff', teal: '#2dd4bf', green: '#4ade80', amber: '#f5bf4f', rose: '#fb7185',
+};
+let knData: KnOverview | null = null;
+let knEditCircle: string | null = null; // 'new', a circle id, or null
+let knUploadTarget: string | null = null; // "agent:<id>" or "circle:<id>"
+let knNoteOpen: string | null = null;
+const knBusy = new Map<string, string>(); // target -> what is happening
+
+const knColor = (c: string): string => KN_COLORS[c] ?? KN_COLORS.violet;
+/** Postgres timestamps ("2026-12-14 13:38:02.42+00") as ISO, which every browser parses. */
+const knIso = (ts: string | null): string | null => ts ? ts.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00') : null;
+const knChars = (n: number): string => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k characters` : `${n} characters`;
+
+async function openKnowledge(): Promise<void> {
+  showView('knowledge');
+  if (knData) renderKnowledge();
+  await loadKnowledge();
+}
+
+async function loadKnowledge(): Promise<void> {
+  try {
+    knData = await api<KnOverview>('/knowledge');
+    showKnError(null);
+  } catch (e) {
+    showKnError((e as Error).message);
+    return;
+  }
+  renderKnowledge();
+}
+
+function showKnError(msg: string | null): void {
+  $('#kn-err').textContent = msg ?? '';
+  $('#kn-err').hidden = !msg;
+}
+
+function renderKnowledge(): void {
+  if (!knData) return;
+  $('#kn-new-circle').hidden = !knData.can_manage_circles;
+  renderKnSync();
+  renderKnCircleForm();
+  renderKnMap();
+  renderKnCircles();
+  renderKnAgents();
+}
+
+/** Agents whose knowledge changed since they last learned it, with the button that teaches them. */
+function renderKnSync(): void {
+  const box = $('#kn-sync');
+  const stale = (knData?.agents ?? []).filter((a) => !a.up_to_date);
+  if (stale.length === 0) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const running = stale.filter((a) => a.state === 'active' || a.state === 'unhealthy');
+  const learning = stale.filter((a) => a.state === 'starting' || a.state === 'stopping');
+  const names = stale.map((a) => esc(a.name)).join(', ');
+  box.hidden = false;
+  box.innerHTML = `<span class="kn-sync-ico" aria-hidden="true">🧠</span>
+    <div><b>${stale.length === 1 ? '1 agent has' : `${stale.length} agents have`} new knowledge to learn:</b> ${names}.
+      <div class="muted small">${running.length > 0
+        ? 'They restart for a few seconds to learn it. Conversations and memory are kept.'
+        : learning.length > 0
+          ? 'Learning it now: this takes a few seconds.'
+          : 'They are switched off or failed: they will learn it when they are switched on again.'}</div></div>
+    ${running.length > 0 ? `<button class="btn primary small" type="button" data-kn-sync>Teach them now</button>` : ''}`;
+}
+
+/** A constellation: agents on a ring, one coloured line per pair of agents sharing a circle. */
+function renderKnMap(): void {
+  const svg = $('#kn-map');
+  const agents = knData?.agents ?? [];
+  const circles = knData?.circles ?? [];
+  const w = Math.max(320, Math.round(svg.getBoundingClientRect().width || 720));
+  const h = agents.length > 6 ? 340 : 280;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  if (agents.length === 0) {
+    svg.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" class="kn-map-empty">No agents yet: create one with Agent Father.</text>`;
+    $('#kn-legend').innerHTML = '';
+    return;
+  }
+  const cx = w / 2;
+  const cy = h / 2 - 8;
+  const rx = Math.min(w / 2 - 70, 320);
+  const ry = h / 2 - 54;
+  const pos = new Map<string, {x: number; y: number; r: number}>();
+  agents.forEach((a, i) => {
+    const t = agents.length === 1 ? -Math.PI / 2 : -Math.PI / 2 + (2 * Math.PI * i) / agents.length;
+    const r = 9 + 14 * Math.sqrt(Math.min(1, a.used / Math.max(1, a.budget)));
+    pos.set(a.id, {x: agents.length === 1 ? cx : cx + rx * Math.cos(t), y: agents.length === 1 ? cy : cy + ry * Math.sin(t), r});
+  });
+  const lines: string[] = [];
+  circles.forEach((c, ci) => {
+    const ids = c.agents.map((x) => x.id).filter((id) => pos.has(id));
+    const off = (ci - (circles.length - 1) / 2) * 4;
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const p = pos.get(ids[i])!;
+        const q = pos.get(ids[j])!;
+        const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+        const nx = (-(q.y - p.y) / len) * off;
+        const ny = ((q.x - p.x) / len) * off;
+        lines.push(`<line x1="${p.x + nx}" y1="${p.y + ny}" x2="${q.x + nx}" y2="${q.y + ny}" stroke="${knColor(c.color)}" class="kn-edge${c.pool ? '' : ' dashed'}"><title>${esc(c.name)}</title></line>`);
+        if (c.memory) {
+          // Shared memory: little pulses travelling both ways along the link.
+          lines.push(`<line x1="${p.x + nx}" y1="${p.y + ny}" x2="${q.x + nx}" y2="${q.y + ny}" stroke="${knColor(c.color)}" class="kn-flow"/>`
+            + `<line x1="${q.x + nx}" y1="${q.y + ny}" x2="${p.x + nx}" y2="${p.y + ny}" stroke="${knColor(c.color)}" class="kn-flow late"/>`);
+        }
+      }
+    }
+  });
+  const nodes = agents.map((a) => {
+    const p = pos.get(a.id)!;
+    const inCircles = circles.filter((c) => c.agents.some((x) => x.id === a.id));
+    const fill = inCircles.length > 0 ? knColor(inCircles[0].color) : '#5b5b66';
+    const files = a.docs.length;
+    return `<g class="kn-node${a.up_to_date ? '' : ' stale'}" data-kn-focus="${esc(a.id)}" tabindex="0">
+      <circle cx="${p.x}" cy="${p.y}" r="${p.r + 5}" class="kn-halo" stroke="${fill}"/>
+      <circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="${fill}"/>
+      <text x="${p.x}" y="${p.y + p.r + 18}" text-anchor="middle" class="kn-label">${esc(a.name)}</text>
+      <text x="${p.x}" y="${p.y + p.r + 32}" text-anchor="middle" class="kn-sub">${files} file${files === 1 ? '' : 's'}${a.teammates ? ` · ${a.teammates} teammate${a.teammates === 1 ? '' : 's'}` : ''}</text>
+      <title>${esc(a.name)}: knows ${esc(knChars(a.used))} of documents</title></g>`;
+  });
+  svg.innerHTML = lines.join('') + nodes.join('');
+  $('#kn-legend').innerHTML = circles.length === 0
+    ? '<span class="muted small">No circle yet: agents only know their own files.</span>'
+    : circles.map((c) => `<span class="kn-leg"><i style="background:${knColor(c.color)}"></i>${esc(c.name)}</span>`).join('')
+      + '<span class="kn-leg muted"><i class="dash"></i>dashed = shared files only</span>'
+      + (circles.some((c) => c.memory) ? '<span class="kn-leg muted"><i class="flow"></i>moving dots = shared memory, live</span>' : '');
+}
+
+function knDocRow(d: KnDoc, canRemove: boolean, learn?: KnLearn): string {
+  const badge = learn?.status === 'cut' ? '<span class="kn-badge warn" title="Only the beginning fits in what this agent can learn">partly learned</span>'
+    : learn?.status === 'left_out' ? '<span class="kn-badge bad" title="This agent has no room left for this file">not learned: too much</span>' : '';
+  return `<li class="kn-doc">
+    <span class="kn-doc-ico" aria-hidden="true">${d.filename ? '📄' : '📝'}</span>
+    <button type="button" class="kn-doc-title" data-kn-view="${esc(d.id)}" title="${esc(d.filename || 'Note')}">${esc(d.title)}</button>
+    <span class="kn-doc-size">${esc(knChars(d.chars))}</span>${badge}
+    ${canRemove ? `<button type="button" class="kn-doc-x" data-kn-remove="${esc(d.id)}" aria-label="Remove ${esc(d.title)}">✕</button>` : ''}
+  </li>`;
+}
+
+function knDrop(target: string): string {
+  const busy = knBusy.get(target);
+  const exts = 'PDF, Word, PowerPoint, Excel, text, CSV…';
+  return `<div class="kn-drop${busy ? ' busy' : ''}" data-kn-drop="${esc(target)}">
+      ${busy ? `<span class="kn-spin" aria-hidden="true"></span> ${esc(busy)}` : `<span>Drop files here, <button type="button" class="link-btn" data-kn-browse="${esc(target)}">browse</button>
+      or <button type="button" class="link-btn" data-kn-note="${esc(target)}">write a note</button></span>
+      <small class="muted">${exts} · up to ${knData?.max_file_mb ?? 4} MB</small>`}
+    </div>
+    ${knNoteOpen === target ? `<form class="kn-note-form" data-kn-note-form="${esc(target)}">
+      <input name="title" maxlength="120" required placeholder="Title, e.g. Opening hours">
+      <textarea name="text" rows="4" required placeholder="What the agents should know…"></textarea>
+      <div class="row-btns"><button class="btn primary small" type="submit">Add note</button><button class="btn small" type="button" data-kn-note-cancel>Cancel</button></div>
+    </form>` : ''}`;
+}
+
+function renderKnCircles(): void {
+  const d = knData!;
+  if (d.circles.length === 0) {
+    $('#kn-circles').innerHTML = `<div class="panel kn-empty">
+      <p><b>No circle yet.</b> A circle is a group of agents that share knowledge: for example <i>Front desk</i> (bookings + support agents)
+      or <i>Sales</i>. Each member learns the circle's files${d.can_manage_circles ? ', and their own files are shared with the others' : ''}.</p>
+      ${d.can_manage_circles ? '<button class="btn primary small" type="button" data-kn-new>Create the first circle</button>' : '<p class="muted small">A manager can create circles.</p>'}
+    </div>`;
+    return;
+  }
+  $('#kn-circles').innerHTML = d.circles.map((c) => {
+    const color = knColor(c.color);
+    return `<article class="panel kn-card" style="--kn-c:${color}">
+      <header class="kn-card-head">
+        <span class="kn-dot" aria-hidden="true"></span>
+        <h3>${esc(c.name)}</h3>
+        ${d.can_manage_circles ? `<button class="btn small" type="button" data-kn-edit="${esc(c.id)}">Edit</button>` : ''}
+      </header>
+      <p class="kn-mode">${c.pool ? '🔄 Members share their own files with each other' : '📌 Members share only the files below'}</p>
+      <div class="kn-members">${c.agents.length
+        ? c.agents.map((a) => `<span class="kn-chip" data-kn-focus="${esc(a.id)}">${esc(a.name)}</span>`).join('')
+        : '<span class="muted small">No agent in this circle yet.</span>'}</div>
+      <h4>Shared files</h4>
+      <ul class="kn-docs">${c.docs.map((doc) => knDocRow(doc, d.can_manage_circles)).join('') || '<li class="muted small">None yet.</li>'}</ul>
+      ${d.can_manage_circles ? knDrop(`circle:${c.id}`) : ''}
+      ${knMemoryBlock(c, d.can_manage_circles)}
+    </article>`;
+  }).join('');
+}
+
+/** A circle's shared memory: the facts its agents learned in conversations, live. */
+function knMemoryBlock(c: KnCircle, manage: boolean): string {
+  if (!c.memory) {
+    return manage ? `<p class="muted small kn-mem-off">🧠 Shared memory is off. <button type="button" class="link-btn" data-kn-memory-on="${esc(c.id)}">Turn it on</button>
+      so what one agent learns in conversations, the others know too.</p>` : '';
+  }
+  const facts = c.facts.map((f) => `<li class="kn-fact">
+      <span class="kn-fact-text">${esc(f.fact)}</span>
+      <span class="kn-fact-meta">${f.by ? `learned by ${esc(f.by)}` : 'added by your team'} · ${timeAgo(knIso(f.created_at))}</span>
+      ${manage ? `<button type="button" class="kn-doc-x" data-kn-forget="${esc(f.id)}" aria-label="Forget this">✕</button>` : ''}
+    </li>`).join('');
+  return `<div class="kn-memory">
+    <h4>🧠 Shared memory <span class="kn-live">live</span></h4>
+    <p class="small kn-mem-scope">${c.memory_personal ? '👥 Internal team: also what people say about themselves' : '🏢 Business knowledge only (nothing personal about customers)'}</p>
+    <p class="muted small">What ${c.agents.length > 1 ? 'these agents learn' : 'this agent learns'} in conversations is shared with the others within a few minutes, without restarting them.</p>
+    <ul class="kn-facts">${facts || '<li class="muted small">Nothing learned yet. Talk to one of these agents: the others will know it soon.</li>'}</ul>
+    ${c.facts_total > c.facts.length ? `<p class="muted small">… and ${c.facts_total - c.facts.length} older facts.</p>` : ''}
+    ${manage ? `<form class="kn-fact-form" data-kn-fact-form="${esc(c.id)}">
+      <input name="fact" maxlength="300" required placeholder="Teach them something, e.g. We are closed on 24 December">
+      <button class="btn small" type="submit">Add</button></form>` : ''}
+  </div>`;
+}
+
+function renderKnAgents(): void {
+  const d = knData!;
+  if (d.agents.length === 0) {
+    $('#kn-agents').innerHTML = '<div class="panel kn-empty"><p class="muted">No agents yet.</p></div>';
+    return;
+  }
+  $('#kn-agents').innerHTML = d.agents.map((a) => {
+    const pct = Math.min(100, Math.round((a.used / Math.max(1, a.budget)) * 100));
+    const circles = d.circles.filter((c) => c.agents.some((x) => x.id === a.id));
+    const learnById = new Map(a.learns.map((l) => [l.id, l]));
+    const extra = a.learns.filter((l) => !a.docs.some((doc) => doc.id === l.id));
+    return `<article class="panel kn-card kn-agent" id="kn-agent-${esc(a.id)}">
+      <header class="kn-card-head">
+        <span class="state-dot ${esc(a.state)}" aria-hidden="true"></span>
+        <h3>${esc(a.name)}</h3>
+        <span class="kn-status ${a.up_to_date ? 'ok' : 'stale'}">${a.up_to_date ? 'Up to date' : 'New knowledge to learn'}</span>
+      </header>
+      <p class="muted small kn-job">${esc(a.job)}</p>
+      <div class="kn-meter" title="${esc(knChars(a.used))} of ${esc(knChars(a.budget))}"><i style="width:${pct}%"></i></div>
+      <p class="muted small">Knows ${esc(knChars(a.used))} of documents (${pct}% of what it can hold)</p>
+      ${circles.length ? `<div class="kn-members">${circles.map((c) => `<span class="kn-chip" style="--kn-c:${knColor(c.color)}">● ${esc(c.name)}${c.memory ? ' 🧠' : ''}</span>`).join('')}</div>` : ''}
+      ${a.memory ? `<p class="small kn-mem-status${a.memory.error ? ' err' : ''}">🧠 ${a.memory.error
+        ? `Could not review its conversations: ${esc(a.memory.error)}`
+        : a.memory.reviewed_at ? `Shares what it learns · last review ${timeAgo(knIso(a.memory.reviewed_at))}` : 'Shares what it learns · first review after its next conversation'}</p>` : ''}
+      <h4>Own files</h4>
+      <ul class="kn-docs">${a.docs.map((doc) => knDocRow(doc, true, learnById.get(doc.id))).join('') || '<li class="muted small">None yet.</li>'}</ul>
+      ${knDrop(`agent:${a.id}`)}
+      ${extra.length ? `<details class="kn-learns"><summary>Also learns ${extra.length} file${extra.length === 1 ? '' : 's'} from its circles</summary>
+        <ul class="kn-docs">${extra.map((l) => `<li class="kn-doc"><span class="kn-doc-ico" aria-hidden="true">🔗</span>
+          <button type="button" class="kn-doc-title" data-kn-view="${esc(l.id)}">${esc(l.title)}</button>
+          <span class="kn-doc-size">${esc(l.source)}</span>
+          ${l.status === 'cut' ? '<span class="kn-badge warn">partly learned</span>' : l.status === 'left_out' ? '<span class="kn-badge bad">not learned: too much</span>' : ''}</li>`).join('')}</ul>
+      </details>` : ''}
+    </article>`;
+  }).join('');
+}
+
+function renderKnCircleForm(): void {
+  const f = $<HTMLFormElement>('#kn-circle-form');
+  const d = knData;
+  if (!d || knEditCircle === null) {
+    f.hidden = true;
+    f.innerHTML = '';
+    return;
+  }
+  const c = knEditCircle === 'new' ? null : d.circles.find((x) => x.id === knEditCircle) ?? null;
+  const members = new Set((c?.agents ?? []).map((a) => a.id));
+  const color = c?.color ?? d.colors[d.circles.length % d.colors.length] ?? 'violet';
+  f.hidden = false;
+  f.innerHTML = `<h3>${c ? `Edit “${esc(c.name)}”` : 'New knowledge circle'}</h3>
+    <div class="kn-form-row">
+      <label>Name<input name="name" required minlength="2" maxlength="40" value="${esc(c?.name ?? '')}" placeholder="e.g. Front desk"></label>
+      <fieldset class="kn-colors"><legend>Colour</legend>${d.colors.map((k) => `<label class="kn-swatch" style="--kn-c:${knColor(k)}">
+        <input type="radio" name="color" value="${esc(k)}" ${k === color ? 'checked' : ''}><span aria-label="${esc(k)}"></span></label>`).join('')}</fieldset>
+    </div>
+    <fieldset class="kn-pick"><legend>Agents in this circle</legend>
+      ${d.agents.map((a) => `<label class="kn-pick-opt"><input type="checkbox" name="agents" value="${esc(a.id)}" ${members.has(a.id) ? 'checked' : ''}>
+        <span><b>${esc(a.name)}</b><small>${esc(a.job)}</small></span></label>`).join('') || '<p class="muted small">No agents yet.</p>'}
+    </fieldset>
+    <label class="tog team-invite-tog"><input type="checkbox" name="pool" ${c ? (c.pool ? 'checked' : '') : 'checked'}>
+      <span>Members also share their own files with each other <small class="muted">(otherwise they only share the circle's files and know each other)</small></span></label>
+    <label class="tog team-invite-tog"><input type="checkbox" name="memory" ${c ? (c.memory ? 'checked' : '') : 'checked'}>
+      <span>🧠 Shared memory <small class="muted">(what one member learns in its conversations, the others know too: shared live, no restart)</small></span></label>
+    <fieldset class="kn-scope"><legend>What the shared memory keeps</legend>
+      <label><input type="radio" name="memory_personal" value="no" ${c?.memory_personal ? '' : 'checked'}>
+        <span><b>Business knowledge only</b><small>Prices, offers, hours, procedures, what the team decides. For agents that talk to customers: nothing a person says about themselves is shared.</small></span></label>
+      <label><input type="radio" name="memory_personal" value="yes" ${c?.memory_personal ? 'checked' : ''}>
+        <span><b>Everything, including what people say about themselves</b><small>For an internal team: “my favourite colour is blue” told to one agent, the others know it too.</small></span></label>
+    </fieldset>
+    <div class="row-btns">
+      <button class="btn primary" type="submit">${c ? 'Save' : 'Create circle'}</button>
+      <button class="btn" type="button" data-kn-cancel>Cancel</button>
+      ${c ? `<button class="btn kn-danger" type="button" data-kn-delete="${esc(c.id)}">Delete circle</button>` : ''}
+    </div>`;
+  f.querySelector<HTMLInputElement>('input[name=name]')?.focus();
+}
+
+function knReadBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+    r.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    r.readAsDataURL(file);
+  });
+}
+
+function knTargetPath(target: string): string {
+  const [kind, id] = target.split(':');
+  return kind === 'circle' ? `/knowledge/circles/${encodeURIComponent(id)}/docs` : `/agents/${encodeURIComponent(id)}/knowledge`;
+}
+
+async function knUpload(target: string, files: File[]): Promise<void> {
+  const max = (knData?.max_file_mb ?? 4) * 1048576;
+  const errors: string[] = [];
+  for (const file of files) {
+    if (file.size > max) {
+      errors.push(`${file.name}: larger than ${knData?.max_file_mb ?? 4} MB`);
+      continue;
+    }
+    knBusy.set(target, `Reading ${file.name}…`);
+    renderKnowledge();
+    try {
+      await api(knTargetPath(target), {method: 'POST', body: {filename: file.name, data_base64: await knReadBase64(file)}});
+    } catch (e) {
+      errors.push(`${file.name}: ${(e as Error).message}`);
+    }
+  }
+  knBusy.delete(target);
+  showKnError(errors.length ? errors.join(' · ') : null);
+  await loadKnowledge();
+  if (errors.length) showKnError(errors.join(' · '));
+}
+
+async function knShowDoc(id: string): Promise<void> {
+  try {
+    const d = await api<KnDoc & {content: string}>(`/knowledge/docs/${encodeURIComponent(id)}`);
+    $('#kn-doc-title').textContent = d.title;
+    $('#kn-doc-meta').textContent = `${d.filename || 'Note'} · ${knChars(d.chars)} · this is the text the agents learn`;
+    $('#kn-doc-body').textContent = d.content;
+    $<HTMLDialogElement>('#kn-doc-dialog').showModal();
+  } catch (e) {
+    showKnError((e as Error).message);
+  }
+}
+
+$('#kn-doc-close').addEventListener('click', () => $<HTMLDialogElement>('#kn-doc-dialog').close());
+$('#kn-new-circle').addEventListener('click', () => { knEditCircle = 'new'; renderKnCircleForm(); });
+$('#kn-file').addEventListener('change', () => {
+  const input = $<HTMLInputElement>('#kn-file');
+  const files = Array.from(input.files ?? []);
+  input.value = '';
+  if (knUploadTarget && files.length) void knUpload(knUploadTarget, files);
+});
+
+$('#kn-circle-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.currentTarget as HTMLFormElement;
+  const data = new FormData(f);
+  const body = {
+    name: String(data.get('name') ?? ''), color: String(data.get('color') ?? 'violet'),
+    pool: data.get('pool') === 'on', memory: data.get('memory') === 'on', memory_personal: data.get('memory_personal') === 'yes', agents: data.getAll('agents').map(String),
+  };
+  const editing = knEditCircle && knEditCircle !== 'new' ? knEditCircle : null;
+  const btn = f.querySelector<HTMLButtonElement>('button[type=submit]');
+  if (btn) btn.disabled = true;
+  void api(editing ? `/knowledge/circles/${encodeURIComponent(editing)}` : '/knowledge/circles', {method: editing ? 'PATCH' : 'POST', body})
+    .then(async () => { knEditCircle = null; await loadKnowledge(); })
+    .catch((err) => { showKnError((err as Error).message); if (btn) btn.disabled = false; });
+});
+
+const knView = $('#view-knowledge');
+knView.addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const hit = <T extends HTMLElement = HTMLElement>(sel: string): T | null => el.closest<T>(sel);
+  if (hit('[data-kn-new]')) { knEditCircle = 'new'; renderKnCircleForm(); return; }
+  if (hit('[data-kn-cancel]')) { knEditCircle = null; renderKnCircleForm(); return; }
+  const edit = hit('[data-kn-edit]');
+  if (edit) { knEditCircle = edit.dataset.knEdit ?? null; renderKnCircleForm(); $('#kn-circle-form').scrollIntoView({block: 'nearest', behavior: 'smooth'}); return; }
+  const del = hit('[data-kn-delete]');
+  if (del) {
+    const c = knData?.circles.find((x) => x.id === del.dataset.knDelete);
+    if (c && confirm(`Delete the circle “${c.name}” and its shared files? The agents keep their own files.`)) {
+      void api(`/knowledge/circles/${encodeURIComponent(c.id)}`, {method: 'DELETE'})
+        .then(async () => { knEditCircle = null; await loadKnowledge(); })
+        .catch((err) => showKnError((err as Error).message));
+    }
+    return;
+  }
+  const browse = hit('[data-kn-browse]');
+  if (browse) { knUploadTarget = browse.dataset.knBrowse ?? null; $<HTMLInputElement>('#kn-file').click(); return; }
+  const note = hit('[data-kn-note]');
+  if (note) { knNoteOpen = note.dataset.knNote ?? null; renderKnowledge(); knView.querySelector<HTMLInputElement>('.kn-note-form input')?.focus(); return; }
+  if (hit('[data-kn-note-cancel]')) { knNoteOpen = null; renderKnowledge(); return; }
+  const view = hit('[data-kn-view]');
+  if (view) { void knShowDoc(view.dataset.knView ?? ''); return; }
+  const rm = hit('[data-kn-remove]');
+  if (rm) {
+    if (confirm('Remove this file? The agents forget it at their next sync.')) {
+      void api(`/knowledge/docs/${encodeURIComponent(rm.dataset.knRemove ?? '')}`, {method: 'DELETE'})
+        .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
+    }
+    return;
+  }
+  const forget = hit('[data-kn-forget]');
+  if (forget) {
+    void api(`/knowledge/memories/${encodeURIComponent(forget.dataset.knForget ?? '')}`, {method: 'DELETE'})
+      .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
+    return;
+  }
+  const memOn = hit('[data-kn-memory-on]');
+  if (memOn) {
+    void api(`/knowledge/circles/${encodeURIComponent(memOn.dataset.knMemoryOn ?? '')}`, {method: 'PATCH', body: {memory: true}})
+      .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
+    return;
+  }
+  const sync = hit<HTMLButtonElement>('[data-kn-sync]');
+  if (sync) {
+    sync.disabled = true;
+    sync.textContent = 'Teaching…';
+    void api<{synced: string[]; skipped: {name: string; reason: string}[]}>('/knowledge/sync', {method: 'POST'})
+      .then((r) => {
+        showKnError(r.skipped.length ? `Not updated: ${r.skipped.map((x) => `${x.name} (${x.reason})`).join(', ')}` : null);
+        void refresh();
+        // The agents restart; they are up to date once their new container is created.
+        for (const ms of [4000, 12000, 25000]) setTimeout(() => { if (currentView === 'knowledge') void loadKnowledge(); }, ms);
+        return loadKnowledge();
+      })
+      .catch((err) => { showKnError((err as Error).message); sync.disabled = false; sync.textContent = 'Teach them now'; });
+    return;
+  }
+  const focus = hit('[data-kn-focus]');
+  if (focus) {
+    const card = document.getElementById(`kn-agent-${focus.dataset.knFocus ?? ''}`);
+    card?.scrollIntoView({block: 'center', behavior: 'smooth'});
+    card?.classList.add('flash');
+    setTimeout(() => card?.classList.remove('flash'), 1200);
+  }
+});
+
+knView.addEventListener('submit', (e) => {
+  const ff = (e.target as HTMLElement).closest<HTMLFormElement>('[data-kn-fact-form]');
+  if (ff) {
+    e.preventDefault();
+    const fact = String(new FormData(ff).get('fact') ?? '');
+    void api(`/knowledge/circles/${encodeURIComponent(ff.dataset.knFactForm ?? '')}/memories`, {method: 'POST', body: {fact}})
+      .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
+    return;
+  }
+  const f = (e.target as HTMLElement).closest<HTMLFormElement>('[data-kn-note-form]');
+  if (!f) return;
+  e.preventDefault();
+  const target = f.dataset.knNoteForm ?? '';
+  const data = new FormData(f);
+  void api(knTargetPath(target), {method: 'POST', body: {title: String(data.get('title') ?? ''), text: String(data.get('text') ?? '')}})
+    .then(async () => { knNoteOpen = null; await loadKnowledge(); })
+    .catch((err) => showKnError((err as Error).message));
+});
+
+knView.addEventListener('dragover', (e) => {
+  const zone = (e.target as HTMLElement).closest<HTMLElement>('[data-kn-drop]');
+  if (!zone) return;
+  e.preventDefault();
+  zone.classList.add('over');
+});
+knView.addEventListener('dragleave', (e) => {
+  (e.target as HTMLElement).closest<HTMLElement>('[data-kn-drop]')?.classList.remove('over');
+});
+knView.addEventListener('drop', (e) => {
+  const zone = (e.target as HTMLElement).closest<HTMLElement>('[data-kn-drop]');
+  if (!zone) return;
+  e.preventDefault();
+  zone.classList.remove('over');
+  const files = Array.from(e.dataTransfer?.files ?? []);
+  if (files.length) void knUpload(zone.dataset.knDrop ?? '', files);
+});
+window.addEventListener('resize', () => { if (currentView === 'knowledge') renderKnMap(); });
+// New facts arrive on their own (shared memory): refresh the page while it is open and idle.
+setInterval(() => {
+  const typing = knView.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '');
+  if (currentView === 'knowledge' && !document.hidden && knEditCircle === null && knNoteOpen === null && knBusy.size === 0 && !typing) {
+    void loadKnowledge();
+  }
+}, 20000);
+
 function syncRoute(hash: string): void {
   if (hash === '#agents') showView('agents');
   else if (hash === '#company') openCompany();
   else if (hash === '#skills') void openSkills();
   else if (hash === '#providers') void openProviders();
+  else if (hash === '#team') void openTeam();
+  else if (hash === '#knowledge') void openKnowledge();
   else void openAgentFather();
 }
 
@@ -4303,15 +5101,19 @@ void (async () => {
   }
 
   const initialHash = location.hash;
-  if (initialHash === '#agents' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers') {
+  if (initialHash === '#agents' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers' || initialHash === '#team' || initialHash === '#knowledge') {
     $('#view-agentfather').hidden = true;
   }
   try {
-    const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean; whatsapp_number?: string | null}>('/me');
+    const me = await api<{email: string; csrf_token?: string; company?: Company | null; af_channels?: boolean; whatsapp_number?: string | null;
+      id?: string; role?: 'manager' | 'employee'; name?: string; must_change_password?: boolean}>('/me');
     backendNotice = null;
+    userRole = me.role === 'employee' ? 'employee' : 'manager';
+    userId = me.id ?? '';
+    applyRoleUi(Boolean(me.must_change_password));
     whatsappNumber = me.whatsapp_number && /^\d{7,15}$/.test(me.whatsapp_number) ? me.whatsapp_number : null;
     // Agent Father on Telegram/WhatsApp is the platform owner's (one bot for the server).
-    afChannelsAllowed = me.af_channels !== false;
+    afChannelsAllowed = me.af_channels !== false && isManager();
     $('#af-chan-section').hidden = !afChannelsAllowed;
     csrfToken = me.csrf_token ?? '';
     company = me.company ?? null;
@@ -4326,13 +5128,15 @@ void (async () => {
   renderAfChannelButtons();
   await Promise.all([
     refresh(),
+    loadTeam().catch(() => null),
     loadProviders().catch(() => [] as ProviderStatus[]),
     loadAfProvider().catch(() => null),
     loadAfChannels().catch(() => null),
     loadConnectors().catch(() => null),
   ]);
   // Always land on Agent Father after sign in / login unless another section hash was explicitly requested.
-  syncRoute(initialHash);
+  // A page opened from the sidebar while this was loading wins (it changed the hash).
+  syncRoute(location.hash !== initialHash ? location.hash : initialHash);
   let tick = 0;
   setInterval(() => {
     void refresh();

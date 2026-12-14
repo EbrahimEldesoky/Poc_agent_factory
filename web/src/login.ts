@@ -56,3 +56,56 @@ void (async () => {
     (signup.elements.namedItem('company_name') as HTMLInputElement).focus();
   }
 })();
+
+// ---------------------------------------------------------------- invitation link (/login#invite=<token>)
+// The token stays in the URL fragment, so it never reaches server logs or other sites.
+const invite = document.getElementById('invite') as HTMLFormElement;
+const inviteErr = document.getElementById('invite-err') as HTMLParagraphElement;
+const inviteToken = /^#invite=([0-9a-f]{48})$/.exec(location.hash)?.[1] ?? null;
+
+if (inviteToken) {
+  form.hidden = true;
+  signup.hidden = true;
+  invite.hidden = false;
+  document.title = 'Join your team · Agent Factory';
+  void (async () => {
+    const r = await fetch(`/api/invite/${inviteToken}`);
+    if (!r.ok) {
+      inviteErr.textContent = await failure(r, 'This invitation link is not valid any more.');
+      inviteErr.hidden = false;
+      (document.getElementById('invite-btn') as HTMLButtonElement).disabled = true;
+      return;
+    }
+    const info = (await r.json()) as {email: string; name: string; company: string | null};
+    (invite.elements.namedItem('email') as HTMLInputElement).value = info.email;
+    if (info.company) {
+      (document.getElementById('invite-title') as HTMLElement).textContent = `Join ${info.company}`;
+    }
+    (document.getElementById('invite-sub') as HTMLElement).textContent =
+      `${info.name ? `Welcome ${info.name}! ` : ''}Choose your password to finish setting up your account.`;
+    (invite.elements.namedItem('password') as HTMLInputElement).focus();
+  })();
+}
+
+invite.addEventListener('submit', async (e: SubmitEvent) => {
+  e.preventDefault();
+  if (!inviteToken) return;
+  const f = new FormData(invite);
+  inviteErr.hidden = true;
+  if (f.get('password') !== f.get('password2')) {
+    inviteErr.textContent = 'The two passwords are different.';
+    inviteErr.hidden = false;
+    return;
+  }
+  const btn = document.getElementById('invite-btn') as HTMLButtonElement;
+  btn.disabled = true;
+  const r = await post(`/api/invite/${inviteToken}`, {password: f.get('password')});
+  btn.disabled = false;
+  if (r.ok) {
+    history.replaceState(null, '', '/login');
+    location.href = '/#agents';
+  } else {
+    inviteErr.textContent = await failure(r, 'Could not finish the invitation.');
+    inviteErr.hidden = false;
+  }
+});

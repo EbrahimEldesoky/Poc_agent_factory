@@ -69,6 +69,12 @@ function office_ingest(): int
             if (isset($meta['args'])) {
                 $meta['args'] = redact((string)$meta['args']);
             }
+            $text = (string)($e['text'] ?? '');
+            if (($e['kind'] ?? '') === 'task.started' && str_starts_with(ltrim($text), '[memory-review]')) {
+                // The platform asking the agent what it learned: marked, and shown as such in the office.
+                $meta['memory_review'] = true;
+                $text = 'Reviewing its recent conversations to share what it learned with its circle';
+            }
             $done = q(
                 'INSERT INTO agent_activity(tenant_id, agent_id, source_key, ts, kind, text, meta)
                  VALUES (?, ?, ?, to_timestamp(? / 1000.0), ?, ?, ?::jsonb)
@@ -78,7 +84,7 @@ function office_ingest(): int
                 (string)$e['key'],
                 (int)$e['ts'],
                 (string)$e['kind'],
-                redact((string)($e['text'] ?? '')),
+                redact($text),
                 json_encode($meta)
             );
             $added += count($done);
@@ -162,15 +168,19 @@ function office_event_out(array $e): array
  * Everything the office page needs in one poll: the tenant's agents with their derived status,
  * and the events added since $after (by id). Tenant-scoped: other users' agents never appear.
  */
-function office_snapshot(string $tenant, int $after): array
+function office_snapshot(string $tenant, int $after, ?array $viewer = null): array
 {
     $now = time();
+    // Employees see only their own agents (and their activity); managers the whole company.
+    [$ownSql, $ownArgs] = $viewer !== null ? agent_owner_filter($viewer, 'a.') : ['', []];
     $agents = q(
         "SELECT a.*, c.live, extract(epoch from c.checked_at)::bigint AS checked_at, c.error AS live_error
          FROM agents a LEFT JOIN agent_activity_cursor c ON c.agent_id = a.id
-         WHERE a.tenant_id=? AND a.state <> 'deleted' ORDER BY a.created_at",
-        $tenant
+         WHERE a.tenant_id=? AND a.state <> 'deleted'$ownSql ORDER BY a.created_at",
+        $tenant,
+        ...$ownArgs
     );
+    $visible = array_flip(array_column($agents, 'id'));
     $latest = function (string $where) use ($tenant): array {
         $rows = q(
             "SELECT DISTINCT ON (agent_id) id, agent_id, kind, text, meta, ts, extract(epoch from ts)::bigint AS ts_unix
@@ -252,7 +262,10 @@ function office_snapshot(string $tenant, int $after): array
     }
 
     $events = $after > 0
-        ? array_map('office_event_out', q('SELECT * FROM agent_activity WHERE tenant_id=? AND id > ? ORDER BY id LIMIT 300', $tenant, $after))
+        ? array_map('office_event_out', array_values(array_filter(
+            q('SELECT * FROM agent_activity WHERE tenant_id=? AND id > ? ORDER BY id LIMIT 300', $tenant, $after),
+            fn($e) => isset($visible[$e['agent_id']])
+        )))
         : [];
     $maxId = (int)(q1('SELECT COALESCE(max(id), 0) AS m FROM agent_activity WHERE tenant_id=?', $tenant)['m'] ?? 0);
     return [
@@ -438,7 +451,8 @@ function office_agentfather(array $u, int $after): array
     );
     $cur = q1('SELECT live, extract(epoch from checked_at)::bigint AS checked_at, error FROM agent_activity_cursor WHERE agent_id=?', OFFICE_AF_CURSOR);
     $live = $cur !== null && in_array($cur['live'], [true, 't', 'true', 1, '1'], true) && $now - (int)$cur['checked_at'] <= OFFICE_LIVE_MAX_AGE;
-    $last = q1('SELECT * FROM agentfather_activity WHERE tenant_id=? ORDER BY ts DESC, id DESC LIMIT 1', $u['tenant_id']);
+    [$afSql, $afArgs] = office_af_filter($u);
+    $last = q1("SELECT * FROM agentfather_activity WHERE tenant_id=?$afSql ORDER BY ts DESC, id DESC LIMIT 1", $u['tenant_id'], ...$afArgs);
     $msgs = $chat ? (is_string($chat['messages']) ? json_decode($chat['messages'], true) : $chat['messages']) : [];
     $msgs = is_array($msgs) ? $msgs : [];
     $lastUser = null;
@@ -465,7 +479,7 @@ function office_agentfather(array $u, int $after): array
         default => ['waiting', 'Ready'],
     };
     $events = $after > 0
-        ? array_map('office_af_event_out', q('SELECT * FROM agentfather_activity WHERE tenant_id=? AND id > ? ORDER BY id LIMIT 200', $u['tenant_id'], $after))
+        ? array_map('office_af_event_out', q("SELECT * FROM agentfather_activity WHERE tenant_id=? AND id > ?$afSql ORDER BY id LIMIT 200", $u['tenant_id'], $after, ...$afArgs))
         : [];
     $maxId = (int)(q1('SELECT COALESCE(max(id), 0) AS m FROM agentfather_activity WHERE tenant_id=?', $u['tenant_id'])['m'] ?? 0);
     return [
@@ -485,9 +499,18 @@ function office_agentfather(array $u, int $after): array
     ];
 }
 
-/** Agent Father's recent activity for one account (oldest first). */
-function office_agentfather_history(string $tenant, int $limit = 120): array
+/** Employees only see Agent Father's activity in their own conversations; managers the company's. */
+function office_af_filter(?array $u): array
 {
-    $rows = q('SELECT * FROM agentfather_activity WHERE tenant_id=? ORDER BY ts DESC, id DESC LIMIT ?', $tenant, $limit);
+    return $u !== null && !is_manager($u)
+        ? [' AND chat_id IN (SELECT id FROM agentfather_chats WHERE tenant_id=? AND user_id=?)', [$u['tenant_id'], $u['id']]]
+        : ['', []];
+}
+
+/** Agent Father's recent activity for one account (oldest first). */
+function office_agentfather_history(string $tenant, int $limit = 120, ?array $viewer = null): array
+{
+    [$afSql, $afArgs] = office_af_filter($viewer);
+    $rows = q("SELECT * FROM agentfather_activity WHERE tenant_id=?$afSql ORDER BY ts DESC, id DESC LIMIT ?", $tenant, ...[...$afArgs, $limit]);
     return array_map('office_af_event_out', array_reverse($rows));
 }

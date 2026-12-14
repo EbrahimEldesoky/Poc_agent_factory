@@ -529,6 +529,44 @@ if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
     out(['reply' => $reply]);
 }
 
+// Rewrites the agent's shared memory (facts learned by its circle) in its instructions, live: both
+// runtimes read the file again for the next message. Written in one piece (archive), never truncated.
+if ($route('PUT', '/agents/([0-9a-f-]+)/shared-memory')) {
+    $id = agent_id($m[1]);
+    [$cname] = names($id);
+    $b = body();
+    $facts = validate_shared_memory($b['facts'] ?? null);
+    $circleNames = validate_memory_circles($b['circles'] ?? []);
+    $c = container($cname);
+    if (!$c || !$c['State']['Running']) {
+        fail(409, 'Agent is not running');
+    }
+    $runtime = $c['Config']['Labels']['af.runtime'] ?? 'openclaw';
+    $user = $c['Config']['User'] ?: '1000:1000';
+    $personal = ($b['personal'] ?? false) === true;
+    [$dir, $file] = instructions_path($runtime);
+    $doc = exec_stdout($cname, ['cat', "$dir/$file"], $user, false);
+    if (!str_contains($doc, '## Instructions')) {
+        fail(409, 'The agent instructions file is missing: redeploy the agent.');
+    }
+    $uid = (int)explode(':', $user)[0];
+    $write = [];
+    if ($runtime === 'hermes') {
+        // Read on every message by the af-shared-memory plugin; SOUL.md keeps no copy (Hermes caches it per conversation).
+        $write[HERMES_MEMORY_FILE] = shared_memory_md($facts, $circleNames, $personal);
+        $next = replace_shared_memory($doc, [], []);
+    } else {
+        $next = replace_shared_memory($doc, $facts, $circleNames, $personal);
+    }
+    if ($next !== $doc) {
+        $write[$file] = $next;
+    }
+    if ($write !== []) {
+        docker_ok('PUT', "/containers/{$c['Id']}/archive?path=" . rawurlencode($dir), tar($write, $uid), 'application/x-tar');
+    }
+    out(['ok' => true, 'facts' => count($facts), 'changed' => $write !== []]);
+}
+
 // Last lines of the agent's own output (its execution log).
 if ($route('GET', '/agents/([0-9a-f-]+)/logs')) {
     $id = agent_id($m[1]);

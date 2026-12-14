@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/office.php';
+require_once __DIR__ . '/knowledge.php';
 
 assert_api_config(false);
 db_init();
