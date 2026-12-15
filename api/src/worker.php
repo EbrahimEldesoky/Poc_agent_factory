@@ -5,6 +5,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/office.php';
 require_once __DIR__ . '/knowledge.php';
+require_once __DIR__ . '/fine_tuning.php';
 
 assert_api_config(false);
 db_init();

@@ -529,6 +529,44 @@ if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
     out(['reply' => $reply]);
 }
 
+// Applies a verified fine-tuning package live: rewrites the instructions file section and, for Hermes,
+// writes the retrieval chunks and guide read fresh on every message by the af-fine-tune plugin.
+// A null fine_tune removes the training package.
+if ($route('PUT', '/agents/([0-9a-f-]+)/fine-tune')) {
+    $id = agent_id($m[1]);
+    [$cname] = names($id);
+    $b = body();
+    if (!array_key_exists('fine_tune', $b)) {
+        fail(422, 'fine_tune is required');
+    }
+    $ft = $b['fine_tune'] === null ? null : validate_fine_tune($b['fine_tune']);
+    $c = container($cname);
+    if (!$c || !$c['State']['Running']) {
+        fail(409, 'Agent is not running');
+    }
+    $runtime = $c['Config']['Labels']['af.runtime'] ?? 'openclaw';
+    $user = $c['Config']['User'] ?: '1000:1000';
+    [$dir, $file] = instructions_path($runtime);
+    $doc = exec_stdout($cname, ['cat', "$dir/$file"], $user, false);
+    if (!str_contains($doc, '## Instructions')) {
+        fail(409, 'The agent instructions file is missing: redeploy the agent.');
+    }
+    $uid = (int)explode(':', $user)[0];
+    $write = [];
+    if ($runtime === 'hermes') {
+        $write[HERMES_FINE_TUNE_CHUNKS] = json_encode($ft['chunks'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $write[HERMES_FINE_TUNE_FILE] = $ft === null ? '' : implode("\n", fine_tuning_md($ft)) . "\n";
+    }
+    $next = replace_fine_tune($doc, $ft);
+    if ($next !== $doc) {
+        $write[$file] = $next;
+    }
+    if ($write !== []) {
+        docker_ok('PUT', "/containers/{$c['Id']}/archive?path=" . rawurlencode($dir), tar($write, $uid), 'application/x-tar');
+    }
+    out(['ok' => true, 'chunks' => count($ft['chunks'] ?? []), 'changed' => $write !== []]);
+}
+
 // Rewrites the agent's shared memory (facts learned by its circle) in its instructions, live: both
 // runtimes read the file again for the next message. Written in one piece (archive), never truncated.
 if ($route('PUT', '/agents/([0-9a-f-]+)/shared-memory')) {

@@ -5,4 +5,6 @@ RUN apk upgrade --no-cache && apk add --no-cache squid
 COPY squid-open.conf /etc/squid/squid.conf
 USER squid
 EXPOSE 8888
-CMD ["squid", "-N", "-f", "/etc/squid/squid.conf"]
+# Remove a stale PID file left in the container layer by a previous Squid
+# (PID 1 = Squid itself, so the check would false-positive on every restart).
+CMD ["sh", "-c", "rm -f /tmp/squid.pid; exec squid -N -f /etc/squid/squid.conf"]

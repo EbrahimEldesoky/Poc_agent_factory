@@ -197,6 +197,47 @@ CREATE TABLE IF NOT EXISTS knowledge_memory_cursor (
   agent_id uuid PRIMARY KEY, last_id bigint NOT NULL DEFAULT 0, reviewed_at timestamptz, error text);
 -- Fingerprint of the knowledge an agent learned at its last deploy ('' = none): tells which agents must re-learn.
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS knowledge_hash text NOT NULL DEFAULT '';
+-- Fine tuning: reproducible runs that extract, chunk, index, train, verify and publish a per-agent corpus.
+CREATE TABLE IF NOT EXISTS fine_tune_runs (
+  id uuid PRIMARY KEY, tenant_id uuid NOT NULL, agent_id uuid NOT NULL,
+  status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','queued','running','completed','failed')),
+  note text NOT NULL DEFAULT '', summary jsonb, manifest jsonb, manifest_hash text NOT NULL DEFAULT '',
+  error text, lease_expires_at timestamptz, created_by uuid, created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, applied_at timestamptz);
+CREATE INDEX IF NOT EXISTS fine_tune_runs_agent ON fine_tune_runs (tenant_id, agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS fine_tune_runs_status ON fine_tune_runs (status, updated_at);
+CREATE TABLE IF NOT EXISTS fine_tune_docs (
+  id uuid PRIMARY KEY, run_id uuid NOT NULL, tenant_id uuid NOT NULL, title text NOT NULL,
+  filename text NOT NULL DEFAULT '', content text NOT NULL, chars integer NOT NULL, created_by uuid,
+  content_hash text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS fine_tune_docs_run ON fine_tune_docs (run_id, created_at);
+CREATE TABLE IF NOT EXISTS fine_tune_chunks (
+  id bigserial PRIMARY KEY, run_id uuid NOT NULL, tenant_id uuid NOT NULL, agent_id uuid NOT NULL,
+  doc_id uuid, seq integer NOT NULL, title text NOT NULL, filename text NOT NULL DEFAULT '',
+  content text NOT NULL, tokens jsonb NOT NULL DEFAULT '[]', content_hash text NOT NULL DEFAULT '',
+  dense_indexed boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS fine_tune_chunks_run ON fine_tune_chunks (run_id, seq);
+CREATE TABLE IF NOT EXISTS fine_tune_steps (
+  id bigserial PRIMARY KEY, run_id uuid NOT NULL, tenant_id uuid NOT NULL, seq integer NOT NULL,
+  key text NOT NULL, label text NOT NULL, status text NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','running','completed','failed','skipped')),
+  detail text, progress integer NOT NULL DEFAULT 0, started_at timestamptz, finished_at timestamptz, duration_ms integer);
+CREATE INDEX IF NOT EXISTS fine_tune_steps_run ON fine_tune_steps (run_id, seq);
+CREATE TABLE IF NOT EXISTS fine_tune_checks (
+  id uuid PRIMARY KEY, run_id uuid NOT NULL, tenant_id uuid NOT NULL, kind text NOT NULL CHECK (kind IN ('fact','negative')),
+  question text NOT NULL, expected text NOT NULL DEFAULT '', answer text NOT NULL DEFAULT '', passed boolean NOT NULL DEFAULT false,
+  score integer NOT NULL DEFAULT 0, evidence jsonb NOT NULL DEFAULT '[]', live_reply text, live_passed boolean, live_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS fine_tune_checks_run ON fine_tune_checks (run_id, kind, created_at);
+-- Fingerprint of the fine-tuning corpus the agent has active ('' = none).
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS fine_tune_hash text NOT NULL DEFAULT '';
+-- RAG metadata: content fingerprints for deduplication and dense-index state per chunk.
+ALTER TABLE fine_tune_docs ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT '';
+ALTER TABLE fine_tune_chunks ADD COLUMN IF NOT EXISTS filename text NOT NULL DEFAULT '';
+ALTER TABLE fine_tune_chunks ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT '';
+ALTER TABLE fine_tune_chunks ADD COLUMN IF NOT EXISTS dense_indexed boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS fine_tune_chunks_hash ON fine_tune_chunks (run_id, content_hash);
 SQL;
 
 /** @internal Allows tests to inject a mock/fake PDO instance. */
