@@ -15,6 +15,20 @@ services:
       retries: 20
     networks: [platform]
 
+  # Vector store for Fine Tuning dense embeddings (internal only; PostgreSQL keeps the metadata).
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    volumes:
+      - qdrantdata:/qdrant/storage
+    networks: [platform]
+    restart: unless-stopped
+
+  # Multilingual dense embeddings for Fine Tuning chunks/queries (internal only, model baked in).
+  embeddings:
+    build: ./embeddings
+    networks: [platform]
+    restart: unless-stopped
+
   # The ONLY service that gets the Docker socket.
   broker:
     build: ./broker
@@ -64,12 +78,17 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      EMBEDDINGS_SERVICE_URL: ${EMBEDDINGS_SERVICE_URL:-http://embeddings:8101}
+      FT_QDRANT_COLLECTION: ${FT_QDRANT_COLLECTION:-ft_chunks}
       # Public address used in invitation emails (default: the address the manager is using).
       PUBLIC_URL: ${PUBLIC_URL:-}
       AGENT_FATHER_CONTAINER: ${AGENT_FATHER_NAME:-af-agentfather}
     depends_on:
       db: { condition: service_healthy }
       broker: { condition: service_healthy }
+      qdrant: { condition: service_started }
+      embeddings: { condition: service_started }
     healthcheck:
       test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/api/health') === false ? 1 : 0);"]
       interval: 5s
@@ -91,6 +110,27 @@ services:
     depends_on:
       db: { condition: service_healthy }
       broker: { condition: service_healthy }
+    networks: [platform]
+    restart: unless-stopped
+
+  # Trainer: runs the per-agent Fine Tuning RAG pipeline (extract, dedup, chunk, embed/BM25 index, verify, publish).
+  trainer:
+    build: ./api
+    command: ["php", "src/trainer.php"]
+    environment:
+      DATABASE_URL: postgresql://agentfactory:${POSTGRES_PASSWORD:-}@db:5432/agentfactory
+      BROKER_URL: http://broker:8100
+      BROKER_TOKEN: ${BROKER_TOKEN:-}
+      OWNER_EMAIL: ${OWNER_EMAIL:-owner@acme.test}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      EMBEDDINGS_SERVICE_URL: ${EMBEDDINGS_SERVICE_URL:-http://embeddings:8101}
+      FT_QDRANT_COLLECTION: ${FT_QDRANT_COLLECTION:-ft_chunks}
+    depends_on:
+      db: { condition: service_healthy }
+      broker: { condition: service_healthy }
+      qdrant: { condition: service_started }
+      embeddings: { condition: service_started }
     networks: [platform]
     restart: unless-stopped
 
@@ -183,3 +223,4 @@ volumes:
   dbdata: {}
   secrets: {}
   channelsdata: {}
+  qdrantdata: {}

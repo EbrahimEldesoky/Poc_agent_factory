@@ -16,6 +16,7 @@ require_once __DIR__ . '/../src/agentfather_channels.php';
 require_once __DIR__ . '/../src/company.php';
 require_once __DIR__ . '/../src/team.php';
 require_once __DIR__ . '/../src/knowledge.php';
+require_once __DIR__ . '/../src/fine_tuning.php';
 require_once __DIR__ . '/../src/connectors.php';
 
 const COOKIE = 'af_session';
@@ -506,6 +507,41 @@ if ($route('DELETE', '/api/knowledge/memories/([0-9a-f-]+)')) {
 }
 if ($route('POST', '/api/knowledge/sync')) {
     json_out(knowledge_sync($u));
+}
+
+// ---------------------------------------------------------------- fine tuning (per-agent training pipeline)
+if ($route('GET', '/api/fine-tuning')) {
+    json_out(fine_tune_overview($u));
+}
+if ($route('POST', '/api/agents/([0-9a-f-]+)/fine-tuning/runs')) {
+    json_out(fine_tune_create_run($u, $m[1], body(FINE_TUNE_MAX_BODY_BYTES)), 201);
+}
+if ($route('GET', '/api/fine-tuning/runs/([0-9a-f-]+)')) {
+    json_out(fine_tune_run_get($u, $m[1]));
+}
+if ($route('DELETE', '/api/fine-tuning/runs/([0-9a-f-]+)')) {
+    json_out(fine_tune_delete_run($u, $m[1]));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/docs')) {
+    json_out(fine_tune_add_doc($u, $m[1], body(FINE_TUNE_MAX_BODY_BYTES)), 201);
+}
+if ($route('DELETE', '/api/fine-tuning/runs/([0-9a-f-]+)/docs/([0-9a-f-]+)')) {
+    json_out(fine_tune_delete_doc($u, $m[1], $m[2]));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/train')) {
+    json_out(fine_tune_train_start($u, $m[1]), 202);
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/verify')) {
+    json_out(fine_tune_verify_live($u, $m[1], optional_body()));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/retrieve')) {
+    json_out(fine_tune_retrieve_api($u, $m[1], body()));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/ask')) {
+    json_out(fine_tune_ask_live($u, $m[1], body()));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/apply')) {
+    json_out(fine_tune_apply($u, $m[1]));
 }
 
 if ($route('GET', '/api/agents/([0-9a-f-]+)')) {

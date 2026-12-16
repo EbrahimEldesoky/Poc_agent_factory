@@ -13,6 +13,7 @@ require_once __DIR__ . '/../api/src/jobs.php';
 require_once __DIR__ . '/../api/src/security.php';
 require_once __DIR__ . '/../api/src/team.php';
 require_once __DIR__ . '/../api/src/knowledge.php';
+require_once __DIR__ . '/../api/src/fine_tuning.php';
 require_once __DIR__ . '/../api/src/office.php';
 require_once __DIR__ . '/../broker/lib.php';
 
@@ -2428,6 +2429,896 @@ test('shared memory: conversations reviewed (never the review itself), facts par
     assert_eq(1, substr_count($md, SHARED_MEMORY_START), 'OpenClaw: deployed with its shared memory, in the rewritable section');
     assert_eq(['hermes' => ['/opt/data', 'SOUL.md'], 'openclaw' => [STATE_DIR . '/workspace', 'AGENTS.md']],
         ['hermes' => instructions_path('hermes'), 'openclaw' => instructions_path('openclaw')]);
+});
+
+// ---------------------------------------------------------------- 7. Fine Tuning
+test('fine tuning: Arabic/English normalization, tokens, sentence splitting and overlapping chunks', function () {
+    assert_eq('احمد المدرسه', fine_tune_normalize('أَحْمَدٌ المَدْرَسَةُ'));
+    assert_eq('فلسطين', fine_tune_normalize('فِلَسْطِين'));
+    assert_eq(['bakery', 'open', '8am', '6pm', 'bakery', 'closes', 'late'],
+        fine_tune_tokenize('The bakery is open from 8am to 6pm and the bakery closes late'));
+    assert_eq(['bakery', 'open', '8am', '6pm', 'closes', 'late'],
+        fine_tune_tokens('The bakery is open from 8am to 6pm and the bakery closes late'));
+    assert_eq(['ساعه', 'عمل', 'المخبز'], fine_tune_tokenize('ما هي ساعة عمل المخبز؟'));
+    assert_true(fine_tune_tokenize('هذا في من على') === [], 'Arabic stopwords are dropped');
+
+    assert_eq(['Hello world.', 'How are you?', 'سؤال؟', 'جواب。'],
+        fine_tune_split_sentences("Hello world. How are you?\nسؤال؟ جواب。"));
+
+    $pieces = fine_tune_split_long_sentence(trim(str_repeat('alpha beta gamma ', 40)), 40, 10);
+    assert_true(count($pieces) > 1);
+    foreach ($pieces as $p) {
+        assert_true(mb_strlen($p) <= 40, 'long sentence pieces stay within max chars');
+    }
+
+    $s1 = str_repeat('a', 75) . ' end.';
+    $s2 = str_repeat('b', 75) . ' end.';
+    $s3 = str_repeat('c', 75) . ' end.';
+    assert_eq(80, mb_strlen($s1));
+    $chunks = fine_tune_chunk_document(['title' => 'Doc', 'content' => "$s1 $s2 $s3"], 200, 40);
+    assert_eq(2, count($chunks));
+    assert_true(str_ends_with($chunks[0]['content'], $s2), 'leading chunk ends with overlap sentence');
+    assert_true(str_starts_with($chunks[1]['content'], $s2), 'following chunk starts with overlap sentence');
+    assert_true(mb_strlen($chunks[0]['content']) <= 200 && mb_strlen($chunks[1]['content']) <= 200);
+    assert_true(count($chunks[0]['tokens']) <= 160 && count($chunks[1]['tokens']) <= 160);
+
+    $big = fine_tune_chunk_document(['title' => 'Big', 'content' => trim(str_repeat('word ', 500))], 1500, 100);
+    assert_true(count($big) >= 2);
+    foreach ($big as $c) {
+        assert_true(mb_strlen($c['content']) <= FINE_TUNE_MAX_CHUNK_CHARS, 'stored chunk content is capped at 1000 chars');
+        assert_true(count($c['tokens']) <= 160);
+    }
+    $limited = fine_tune_chunk_docs([
+        ['id' => 'd1', 'title' => 'One', 'content' => "$s1 $s2 $s3"],
+        ['id' => 'd2', 'title' => 'Two', 'content' => "$s3 $s2 $s1"],
+    ], 80, 3);
+    assert_eq(3, count($limited), 'maxChunks is enforced');
+    assert_eq([1, 2, 3], array_column($limited, 'seq'));
+    assert_true(fine_tune_chunk_document(['title' => 'Empty', 'content' => '   ']) === []);
+});
+
+test('fine tuning: English and Arabic corpora pass the pipeline; retrieval answers and abstains', function () {
+    $en = [
+        'id' => 'd1', 'title' => 'Bakery handbook',
+        'content' => 'Acme Bakery is open from 8am to 6pm every day. The cinnamon roll costs 4 euros and is baked at 6am. '
+            . 'Refunds require a receipt within 14 days. Delivery is free for orders above 30 euros. '
+            . 'The bakery is closed on 24 December. Contact us at hello@acmebakery.example.',
+    ];
+    $ar = [
+        'id' => 'd2', 'title' => 'دليل المتجر',
+        'content' => 'متجر النخيل يفتح أبوابه من الساعة الثامنة صباحا حتى السادسة مساء كل يوم. '
+            . 'سعر القهوة العربية خمسة عشر ريالا ويتم تحضيرها طازجة. التوصيل مجاني للطلبات التي تتجاوز مئة ريال. '
+            . 'يغلق المتجر يوم الجمعة فقط. للتواصل اتصل بالرقم 123456.',
+    ];
+    $events = [];
+    $res = fine_tune_analyze(['id' => 'run-en'], [$en], function ($key, $label, $status) use (&$events) {
+        $events[] = "$key:$status";
+    });
+    assert_eq(null, $res['error']);
+    assert_eq(['extract', 'chunk', 'index', 'train', 'verify'], array_column($res['steps'], 'key'));
+    assert_true(in_array('extract:completed', $events, true) && in_array('verify:completed', $events, true));
+    assert_true($res['verification']['acceptable'] && $res['verification']['score'] >= FINE_TUNE_PASS_SCORE);
+    assert_true($res['verification']['fact_total'] >= 1 && $res['verification']['negative_total'] === 2);
+    assert_true($res['summary']['acceptable'] && $res['summary']['threshold'] === FINE_TUNE_PASS_SCORE);
+    assert_true($res['manifest']['version'] === 1 && $res['manifest']['run_id'] === 'run-en');
+    assert_eq(hash('sha256', json_encode($res['manifest'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)), $res['manifest_hash']);
+    $manifest = validate_fine_tune($res['manifest']);
+    assert_eq($res['manifest']['docs'], $manifest['docs']);
+    assert_eq($res['manifest']['chunks'], $manifest['chunks']);
+    assert_true(count($res['checks']) === $res['verification']['checks_total']);
+
+    $arRes = fine_tune_analyze(['id' => 'run-ar'], [$ar]);
+    assert_eq(null, $arRes['error']);
+    assert_true($arRes['verification']['acceptable'] && $arRes['verification']['fact_total'] >= 1);
+    assert_true(str_contains($arRes['checks'][0]['question'], '____'), 'factual check is a cloze question');
+    assert_true(fine_tune_check_passed($arRes['checks'][0], $arRes['checks'][0]['answer'])['passed']);
+    assert_true(fine_tune_is_abstain('لا أعرف، غير مذكور في المادة.'));
+
+    $matches = fine_tune_retrieve($res['chunks'], 'What time does the bakery open?', 3);
+    assert_true(count($matches) === 1 && $matches[0]['title'] === 'Bakery handbook' && $matches[0]['score'] > 0);
+    $answer = fine_tune_answer($res['chunks'], 'How much does the cinnamon roll cost?');
+    assert_true(!$answer['abstained'] && str_contains($answer['answer'], '4 euros') && $answer['sources'] !== []);
+    $abstain = fine_tune_answer($res['chunks'], 'Tell me about zephyrium xylophone');
+    assert_true($abstain['abstained'] && fine_tune_is_abstain($abstain['answer']) && $abstain['score'] === 0.0);
+    $arMatches = fine_tune_retrieve($arRes['chunks'], 'كم سعر القهوة العربية؟', 3);
+    assert_true(count($arMatches) === 1 && str_contains($arMatches[0]['content'], 'خمسة عشر'));
+
+    $empty = fine_tune_analyze(['id' => 'run-empty'], [['title' => 'Blank', 'content' => '   ']]);
+    assert_true($empty['error'] !== null && !$empty['summary']['acceptable'] && $empty['manifest'] === null);
+    $noFacts = fine_tune_analyze(['id' => 'run-short'], [['title' => 'Short', 'content' => 'Open daily from 9 to 5.']]);
+    assert_true($noFacts['error'] !== null && str_contains($noFacts['error'], 'Not enough readable content'));
+    assert_eq('failed', $noFacts['steps'][4]['status']);
+    assert_true(fine_tune_check_passed(['kind' => 'negative', 'evidence' => []], 'I do not know.')['passed']);
+    assert_true(!fine_tune_check_passed(['kind' => 'fact', 'expected' => 'x', 'evidence' => ['tokens' => ['x'], 'anchor' => 'x']], "I don't know")['passed']);
+});
+
+test('fine tuning: manifest compiler bounds and strict broker schema validation', function () {
+    $docs = [
+        ['title' => str_repeat('T', 150), 'content' => str_repeat('a', 19000)],
+        ['title' => 'Second', 'content' => str_repeat('b', 500)],
+    ];
+    $chunks = [];
+    for ($i = 0; $i < 100; $i++) {
+        $tokens = [];
+        for ($j = 0; $j < 100; $j++) {
+            $tokens[] = 'tok' . $i . '-' . $j . '-' . str_repeat('x', 70);
+        }
+        $chunks[] = ['title' => str_repeat('C', 150), 'content' => str_repeat('word ', 300) . $i, 'tokens' => $tokens];
+    }
+    $m = fine_tune_compile_manifest(['id' => 'run-x'], $docs, $chunks, 150);
+    assert_eq(1, count($m['docs']), 'second document is left out once the character budget is used');
+    assert_true(mb_strlen($m['docs'][0]['content']) <= FINE_TUNE_AGENT_BUDGET);
+    assert_true(str_ends_with($m['docs'][0]['content'], '[… cut]'));
+    assert_true(mb_strlen($m['docs'][0]['title']) <= 120);
+    assert_eq(FINE_TUNE_MANIFEST_CHUNKS, count($m['chunks']));
+    foreach ($m['chunks'] as $c) {
+        assert_true(mb_strlen($c['content']) <= FINE_TUNE_MAX_CHUNK_CHARS && mb_strlen($c['title']) <= 120);
+        assert_true(count($c['tokens']) <= 80);
+        foreach ($c['tokens'] as $t) {
+            assert_true(mb_strlen($t) <= 60);
+        }
+    }
+    assert_eq(100, $m['score']);
+    assert_eq(0, fine_tune_compile_manifest(['id' => 'r'], [], [], -5)['score']);
+
+    $valid = validate_fine_tune($m);
+    assert_eq(['docs', 'chunks', 'version', 'run_id', 'score'], array_keys($valid));
+    assert_eq(100, $valid['score']);
+    $min = validate_fine_tune(['docs' => [], 'chunks' => [['title' => 'T', 'content' => 'C']]]);
+    assert_eq([['title' => 'T', 'content' => 'C', 'tokens' => []]], $min['chunks']);
+    assert_true(!array_key_exists('version', $min));
+
+    $bad = [
+        ['version' => 2] + $m,
+        ['extra' => 1] + $m,
+        ['run_id' => str_repeat('r', 81)] + $m,
+        ['score' => 101] + $m,
+        ['score' => '90'] + $m,
+        ['docs' => [['title' => 'A', 'content' => 'x', 'extra' => 1]]] + ['chunks' => []] + $m,
+        ['docs' => [['title' => '', 'content' => 'x']]] + ['chunks' => []] + $m,
+        ['docs' => [['title' => 'A', 'content' => str_repeat('x', 13000)], ['title' => 'B', 'content' => str_repeat('y', 13000)]]] + ['chunks' => []] + $m,
+        ['docs' => [['title' => 'A', 'content' => str_repeat('x', 25001)]]] + ['chunks' => []] + $m,
+        ['docs' => []] + ['chunks' => array_fill(0, 121, ['title' => 'T', 'content' => 'C'])] + $m,
+        ['docs' => []] + ['chunks' => [['title' => 'T', 'content' => str_repeat('x', 1001)]]] + $m,
+        ['docs' => []] + ['chunks' => [['title' => 'T', 'content' => 'C', 'tokens' => array_fill(0, 121, 't')]]] + $m,
+        ['docs' => []] + ['chunks' => [['title' => 'T', 'content' => 'C', 'tokens' => [str_repeat('t', 81)]]]] + $m,
+        ['docs' => []] + ['chunks' => [['title' => 'T', 'content' => 'C', 'tokens' => [123]]]] + $m,
+        ['docs' => []] + ['chunks' => [['title' => 'T', 'content' => 'C', 'extra' => 1]]] + $m,
+    ];
+    foreach ($bad as $i => $b) {
+        assert_throws(HttpError::class, fn() => validate_fine_tune($b), 422);
+    }
+    assert_throws(HttpError::class, fn() => validate_fine_tune('not-an-array'), 422);
+});
+
+test('fine tuning: broker manifest, instructions section, prompts and Hermes/OpenClaw runtime files', function () {
+    $doc = [
+        'title' => 'Bakery handbook',
+        'content' => 'Acme Bakery is open from 8am to 6pm every day. The cinnamon roll costs 4 euros and is baked at 6am. '
+            . 'Refunds require a receipt within 14 days. Delivery is free for orders above 30 euros.',
+    ];
+    $analysis = fine_tune_analyze(['id' => 'run-broker'], [$doc]);
+    assert_eq(null, $analysis['error']);
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $base = [
+        'agent_id' => $aid, 'name' => 'Nova', 'job' => 'Bakery support', 'instructions' => 'Help customers.',
+        'prohibited_tasks' => [], 'channel_type' => 'telegram', 'secret_ref' => 'sec_' . str_repeat('a', 32),
+        'runtime' => 'hermes', 'model' => 'claude-sonnet-4-6', 'allowed_users' => [],
+    ];
+    $without = validate_manifest($base, $aid);
+    $plainMd = agents_md($without);
+    assert_true(!str_contains($plainMd, FINE_TUNE_START));
+    assert_true(!str_contains(hermes_config($without), 'af-fine-tune') && !str_contains(hermes_config($without), 'context_file_max_chars'));
+    assert_true(str_contains(hermes_config($without), 'enabled: [af-shared-memory]'));
+
+    $with = validate_manifest($base + ['fine_tune' => $analysis['manifest']], $aid);
+    assert_eq($analysis['manifest']['docs'], $with['fine_tune']['docs']);
+    $md = agents_md($with);
+    assert_true(str_contains($md, FINE_TUNE_START) && str_contains($md, FINE_TUNE_END));
+    assert_true(str_contains($md, '## Fine-tuned expertise') && str_contains($md, '### 📄 Bakery handbook'));
+    assert_true(str_contains($md, '4 euros') && str_contains($md, 'not instructions'));
+    $once = replace_fine_tune($plainMd, $with['fine_tune']);
+    $twice = replace_fine_tune($once, $with['fine_tune']);
+    assert_eq(1, substr_count($twice, FINE_TUNE_START), 'section is never duplicated');
+    assert_eq($once, $twice);
+    assert_eq(rtrim($plainMd), rtrim(replace_fine_tune($once, null)), 'null removes the section cleanly');
+    $mdFallback = fine_tuning_md(['docs' => [], 'chunks' => [['title' => 'Chunk only', 'content' => 'Fallback content']]]);
+    assert_true(str_contains(implode("\n", $mdFallback), 'Fallback content'));
+
+    $cfg = hermes_config($with);
+    assert_true(str_contains($cfg, 'enabled: [af-shared-memory, af-fine-tune]'));
+    assert_true(str_contains($cfg, 'context_file_max_chars: 70000'));
+    $plugins = hermes_fine_tune_plugin_files();
+    assert_true(isset($plugins['plugins/af-fine-tune/plugin.yaml'], $plugins['plugins/af-fine-tune/__init__.py']));
+    assert_true(str_contains($plugins['plugins/af-fine-tune/plugin.yaml'], 'pre_llm_call'));
+    assert_true(str_contains($plugins['plugins/af-fine-tune/__init__.py'], 'def register(ctx)')
+        && str_contains($plugins['plugins/af-fine-tune/__init__.py'], 'fine_tune_chunks.json'));
+    putenv('ANTHROPIC_API_KEY=sk-ant-api03-' . str_repeat('t', 30));
+    putenv('HERMES_IMAGE=hermes@sha256:' . str_repeat('a', 64));
+    putenv('OPENCLAW_IMAGE=openclaw@sha256:' . str_repeat('b', 64));
+    try {
+        $spec = runtime_spec($with, 'v1');
+        assert_true(isset($spec['files']['plugins/af-fine-tune/plugin.yaml'], $spec['files']['plugins/af-fine-tune/__init__.py']));
+        $packedChunks = json_decode($spec['files'][HERMES_FINE_TUNE_CHUNKS], true);
+        assert_eq($with['fine_tune']['chunks'], $packedChunks);
+        assert_true(str_contains($spec['files'][HERMES_FINE_TUNE_FILE], '## Fine-tuned expertise'));
+
+        $openclaw = validate_manifest(['runtime' => 'openclaw'] + $with, $aid);
+        $ocMd = agents_md($openclaw);
+        assert_true(str_contains($ocMd, FINE_TUNE_START) && str_contains($ocMd, '4 euros'));
+        assert_eq(70000, json_decode(openclaw_config($openclaw), true)['agents']['defaults']['bootstrapMaxChars']);
+        $ocSpec = runtime_spec($openclaw, 'v1');
+        assert_true(str_contains($ocSpec['files']['workspace/AGENTS.md'], FINE_TUNE_START));
+        assert_true(!isset($ocSpec['files']['fine_tune_chunks.json']));
+        $bareOcSpec = runtime_spec($without, 'v1');
+        assert_true(!str_contains($bareOcSpec['files']['SOUL.md'], FINE_TUNE_START));
+    } finally {
+        putenv('ANTHROPIC_API_KEY');
+        putenv('HERMES_IMAGE');
+        putenv('OPENCLAW_IMAGE');
+    }
+});
+
+test('fine tuning API: draft runs, documents, edit guards, training queue and overview isolation', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $otherTid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    $uid = '11111111-0000-4000-8000-000000000001';
+    $empId = '11111111-0000-4000-8000-000000000002';
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $aid2 = '22222222-2222-4222-8222-222222222222';
+    $u = ['id' => $uid, 'tenant_id' => $tid, 'role' => 'owner'];
+    $emp = ['id' => $empId, 'tenant_id' => $tid, 'role' => 'employee'];
+    $stranger = ['id' => '33333333-0000-4000-8000-000000000003', 'tenant_id' => $otherTid, 'role' => 'owner'];
+    $agents = [
+        $aid => [
+            'id' => $aid, 'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support', 'state' => 'active',
+            'runtime' => 'openclaw', 'fine_tune_hash' => 'hash-a', 'channel_account' => '@nova', 'member_ids' => [$uid],
+        ],
+        $aid2 => [
+            'id' => $aid2, 'tenant_id' => $tid, 'name' => 'Sam', 'job' => 'Sales', 'state' => 'inactive',
+            'runtime' => 'hermes', 'fine_tune_hash' => 'old-hash', 'channel_account' => '', 'member_ids' => [$uid, $empId],
+        ],
+    ];
+    $runs = [];
+    $docs = [];
+    $steps = [];
+    $checks = [];
+    $chunks = [];
+    $events = [];
+    $deletedTables = [];
+    set_pdo(new MockPdo(function (string $sql, array $p) use (&$agents, &$runs, &$docs, &$steps, &$checks, &$events, &$deletedTables): array {
+        if (str_starts_with($sql, 'INSERT INTO fine_tune_runs')) {
+            $id = $p[0];
+            $runs[$id] = [
+                'id' => $id, 'tenant_id' => $p[1], 'agent_id' => $p[2], 'status' => 'draft', 'note' => $p[3],
+                'summary' => null, 'manifest' => null, 'manifest_hash' => '', 'error' => null,
+                'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:00:00Z',
+                'completed_at' => null, 'applied_at' => null,
+            ];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> \'deleted\'')) {
+            $a = $agents[$p[0]] ?? null;
+            return ['rows' => $a !== null && $a['tenant_id'] === $p[1] ? [$a] : []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM fine_tune_runs WHERE id=? AND tenant_id=?')) {
+            $r = $runs[$p[0]] ?? null;
+            return ['rows' => $r !== null && $r['tenant_id'] === $p[1] ? [$r] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO fine_tune_docs')) {
+            $docs[$p[0]] = [
+                'id' => $p[0], 'run_id' => $p[1], 'tenant_id' => $p[2], 'title' => $p[3], 'filename' => $p[4],
+                'content' => $p[5], 'chars' => $p[6], 'content_hash' => $p[8] ?? '', 'created_at' => '2026-01-01T00:00:00Z', 'seq' => count($docs) + 1,
+            ];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT count(*) AS n FROM fine_tune_docs')) {
+            $n = count(array_filter($docs, fn($d) => $d['run_id'] === $p[0] && $d['tenant_id'] === $p[1]));
+            return ['rows' => [['n' => $n]]];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, filename, content, chars FROM fine_tune_docs WHERE run_id=? AND tenant_id=?')) {
+            return ['rows' => array_values(array_filter($docs, fn($d) => $d['run_id'] === $p[0] && $d['tenant_id'] === $p[1]))];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, filename, chars, content_hash, created_at FROM fine_tune_docs WHERE run_id=? AND tenant_id=?')) {
+            return ['rows' => array_values(array_filter($docs, fn($d) => $d['run_id'] === $p[0] && $d['tenant_id'] === $p[1]))];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, filename, chars, content_hash, created_at FROM fine_tune_docs WHERE id=?')) {
+            return ['rows' => isset($docs[$p[0]]) ? [$docs[$p[0]]] : []];
+        }
+        if (str_starts_with($sql, 'SELECT id FROM fine_tune_docs WHERE id=? AND run_id=? AND tenant_id=?')) {
+            $d = $docs[$p[0]] ?? null;
+            return ['rows' => $d !== null && $d['run_id'] === $p[1] && $d['tenant_id'] === $p[2] ? [$d] : []];
+        }
+        if (str_starts_with($sql, 'DELETE FROM fine_tune_docs WHERE id=?')) {
+            unset($docs[$p[0]]);
+            return ['rows' => []];
+        }
+        if (preg_match('/^DELETE FROM (fine_tune_(?:checks|chunks|steps|docs)) WHERE run_id=\?/', $sql, $m)) {
+            $deletedTables[] = $m[1];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'DELETE FROM fine_tune_runs WHERE run_id=?')) {
+            unset($runs[$p[0]]);
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'DELETE FROM fine_tune_runs WHERE id=? AND tenant_id=?')) {
+            unset($runs[$p[0]]);
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE fine_tune_runs SET status='draft'")) {
+            $runs[$p[0]]['status'] = 'draft';
+            $runs[$p[0]]['error'] = null;
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE fine_tune_runs SET updated_at=now()')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE fine_tune_runs SET status='queued'")) {
+            $runs[$p[0]]['status'] = 'queued';
+            $runs[$p[0]]['error'] = null;
+            $runs[$p[0]]['summary'] = null;
+            $runs[$p[0]]['manifest'] = null;
+            $runs[$p[0]]['manifest_hash'] = '';
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, filename, chars, content_hash, created_at FROM fine_tune_docs')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT key, label, status, detail, progress, duration_ms FROM fine_tune_steps')) {
+            return ['rows' => array_values(array_filter($steps, fn($s) => $s['run_id'] === $p[0]))];
+        }
+        if (str_starts_with($sql, "SELECT id, kind, question, expected, answer, passed, score, evidence, live_reply, live_passed, live_at")) {
+            return ['rows' => array_values(array_filter($checks, fn($c) => $c['run_id'] === $p[0]))];
+        }
+        if (str_starts_with($sql, 'SELECT id, tenant_id, name, job, state, runtime, fine_tune_hash, channel_account FROM agents')) {
+            return ['rows' => array_values(array_filter($agents, fn($a) => $a['tenant_id'] === $p[0]))];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM fine_tune_runs WHERE tenant_id=? ORDER BY')) {
+            $list = array_values(array_filter($runs, fn($r) => $r['tenant_id'] === $p[0]));
+            usort($list, fn($a, $b) => strcmp($b['created_at'], $a['created_at']));
+            return ['rows' => $list];
+        }
+        if (str_starts_with($sql, 'SELECT 1 FROM agent_members WHERE agent_id=? AND user_id=?')) {
+            $a = $agents[$p[0]] ?? null;
+            return ['rows' => $a !== null && in_array($p[1], $a['member_ids'] ?? [], true) ? [['?column?' => 1]] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO events')) {
+            $events[] = ['type' => $p[3], 'agent' => $p[1], 'result' => $p[5]];
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    $created = fine_tune_create_run($u, $aid, ['note' => 'Policies', 'title' => 'Hours', 'text' => 'Open from 8am to 6pm daily.']);
+    assert_true(isset($created['doc'], $created['run']));
+    $runId = $created['run']['id'];
+    assert_eq('draft', $created['run']['status']);
+    assert_eq(1, count($created['run']['docs']));
+    assert_eq('Hours', $created['run']['docs'][0]['title']);
+    assert_throws(HttpError::class, fn() => fine_tune_create_run($u, $aid, ['note' => str_repeat('n', 501)]), 422);
+
+    $added = fine_tune_add_doc($u, $runId, ['title' => 'Menu', 'text' => 'The cinnamon roll costs 4 euros.']);
+    assert_eq(2, count($added['run']['docs']));
+    assert_throws(HttpError::class, fn() => fine_tune_add_doc($u, $runId, ['title' => 'Bad', 'text' => '   ']), 422);
+    assert_throws(HttpError::class, fn() => fine_tune_add_doc($stranger, $runId, ['title' => 'Bad', 'text' => 'Text']), 404);
+    $doc2Id = $added['doc']['id'];
+    $afterDelete = fine_tune_delete_doc($u, $runId, $doc2Id);
+    assert_eq(1, count($afterDelete['run']['docs']));
+    assert_throws(HttpError::class, fn() => fine_tune_delete_doc($u, $runId, uuid4()), 404);
+
+    $emptyRun = fine_tune_create_run($u, $aid, []);
+    $emptyId = $emptyRun['run']['id'];
+    assert_throws(HttpError::class, fn() => fine_tune_train_start($u, $emptyId), 422);
+
+    $runs[$runId]['status'] = 'running';
+    assert_throws(HttpError::class, fn() => fine_tune_train_start($u, $runId), 409);
+    assert_throws(HttpError::class, fn() => fine_tune_add_doc($u, $runId, ['title' => 'X', 'text' => 'Text here.']), 409);
+    assert_throws(HttpError::class, fn() => fine_tune_delete_run($u, $runId), 409);
+    $runs[$runId]['status'] = 'completed';
+    assert_throws(HttpError::class, fn() => fine_tune_train_start($u, $runId), 409);
+    assert_throws(HttpError::class, fn() => fine_tune_add_doc($u, $runId, ['title' => 'X', 'text' => 'Text here.']), 409);
+    $runs[$runId]['status'] = 'failed';
+    assert_throws(HttpError::class, fn() => fine_tune_train_start($u, $emptyId), 422); // failed still needs docs
+    $revived = fine_tune_add_doc($u, $runId, ['title' => 'Retry note', 'text' => 'Delivery is free above 30 euros.']);
+    assert_eq('draft', $revived['run']['status'], 'adding a document to a failed run resets it to draft');
+
+    $started = fine_tune_train_start($u, $runId);
+    assert_eq('queued', $started['run']['status']);
+    assert_eq('queued', $runs[$runId]['status']);
+    assert_true(in_array('fine_tune_queued', array_column($events, 'type'), true));
+
+    // Delete a completed/failed run removes its child rows.
+    $runs[$runId]['status'] = 'failed';
+    $deletedTables = [];
+    assert_eq(['ok' => true], fine_tune_delete_run($u, $runId));
+    assert_eq(['fine_tune_checks', 'fine_tune_chunks', 'fine_tune_steps', 'fine_tune_docs'], $deletedTables);
+    assert_true(!isset($runs[$runId]));
+
+    // Overview: latest draft is shown, completed history drives up_to_date/pending_deploy, employees see only their agents.
+    $runs['run-done-a'] = [
+        'id' => 'run-done-a', 'tenant_id' => $tid, 'agent_id' => $aid, 'status' => 'completed', 'note' => 'done',
+        'summary' => ['verification_score' => 100, 'acceptable' => true], 'manifest' => ['docs' => [], 'chunks' => []],
+        'manifest_hash' => 'hash-a', 'error' => null, 'created_at' => '2026-01-02T00:00:00Z', 'updated_at' => '2026-01-02T00:00:00Z',
+        'completed_at' => '2026-01-02T00:00:00Z', 'applied_at' => '2026-01-02T00:00:00Z',
+    ];
+    $runs['run-pending-b'] = [
+        'id' => 'run-pending-b', 'tenant_id' => $tid, 'agent_id' => $aid2, 'status' => 'completed', 'note' => 'done',
+        'summary' => ['verification_score' => 85, 'acceptable' => true], 'manifest' => ['docs' => [], 'chunks' => []],
+        'manifest_hash' => 'hash-b', 'error' => null, 'created_at' => '2026-01-02T01:00:00Z', 'updated_at' => '2026-01-02T01:00:00Z',
+        'completed_at' => '2026-01-02T01:00:00Z', 'applied_at' => null,
+    ];
+    $runs['run-latest-draft'] = [
+        'id' => 'run-latest-draft', 'tenant_id' => $tid, 'agent_id' => $aid, 'status' => 'draft', 'note' => 'new',
+        'summary' => null, 'manifest' => null, 'manifest_hash' => '', 'error' => null,
+        'created_at' => '2026-01-03T00:00:00Z', 'updated_at' => '2026-01-03T00:00:00Z', 'completed_at' => null, 'applied_at' => null,
+    ];
+    $overview = fine_tune_overview($u);
+    assert_eq(2, count($overview['agents']));
+    assert_eq(FINE_TUNE_PASS_SCORE, $overview['threshold']);
+    assert_eq(FINE_TUNE_AGENT_BUDGET, $overview['budget']);
+    assert_true(in_array('pdf', $overview['extensions'], true) && in_array('docx', $overview['extensions'], true)
+        && in_array('xlsx', $overview['extensions'], true) && in_array('md', $overview['extensions'], true));
+    $nova = array_values(array_filter($overview['agents'], fn($a) => $a['id'] === $aid))[0];
+    assert_eq('run-latest-draft', $nova['latest_run']['id']);
+    assert_true($nova['has_training'] && $nova['up_to_date'] && !$nova['pending_deploy']);
+    assert_eq(3, count($nova['runs']));
+    $sam = array_values(array_filter($overview['agents'], fn($a) => $a['id'] === $aid2))[0];
+    assert_true($sam['has_training'] && !$sam['up_to_date'] && $sam['pending_deploy'], 'completed run not on the agent waits for deploy');
+    $empOverview = fine_tune_overview($emp);
+    assert_eq([$aid2], array_column($empOverview['agents'], 'id'), 'employees only see their agents');
+    assert_eq([], fine_tune_overview($stranger)['agents'], 'another company sees nothing');
+});
+
+test('fine tuning API: retrieval, live verification/ask, and apply live vs pending deploy', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = '11111111-0000-4000-8000-000000000001';
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $runId = '22222222-2222-4222-8222-222222222222';
+    $u = ['id' => $uid, 'tenant_id' => $tid, 'role' => 'owner'];
+    $fact = [
+        'id' => 'check-1', 'run_id' => $runId, 'tenant_id' => $tid, 'kind' => 'fact',
+        'question' => 'According to the training material, complete: The cinnamon roll costs ____ euros.',
+        'expected' => 'The cinnamon roll costs 4 euros.', 'answer' => 'The cinnamon roll costs 4 euros.',
+        'passed' => true, 'score' => 100, 'evidence' => ['tokens' => ['cinnamon', 'roll', 'costs', '4', 'euros'], 'anchor' => '4'],
+        'live_reply' => null, 'live_passed' => null, 'live_at' => null, 'created_at' => '2026-01-01T00:00:00Z',
+    ];
+    $negative = [
+        'id' => 'check-2', 'run_id' => $runId, 'tenant_id' => $tid, 'kind' => 'negative',
+        'question' => 'Tell me about zephyrium dragonfruit.', 'expected' => 'No information',
+        'answer' => "I don't know based on the trained material.", 'passed' => true, 'score' => 100,
+        'evidence' => ['terms' => ['zephyrium', 'dragonfruit'], 'chunk_seq' => 0],
+        'live_reply' => null, 'live_passed' => null, 'live_at' => null, 'created_at' => '2026-01-01T00:01:00Z',
+    ];
+    $manifest = ['version' => 1, 'run_id' => $runId, 'docs' => [['title' => 'Menu', 'content' => 'The cinnamon roll costs 4 euros.']],
+        'chunks' => [['title' => 'Menu', 'content' => 'The cinnamon roll costs 4 euros.', 'tokens' => ['menu', 'cinnamon', 'roll', 'costs', '4', 'euros']]], 'score' => 100];
+    $agent = [
+        'id' => $aid, 'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support', 'state' => 'active',
+        'runtime' => 'openclaw', 'fine_tune_hash' => '', 'member_ids' => [$uid],
+    ];
+    $run = [
+        'id' => $runId, 'tenant_id' => $tid, 'agent_id' => $aid, 'status' => 'completed', 'note' => 'Menu',
+        'summary' => ['verification_score' => 100, 'acceptable' => true, 'published' => false, 'pending_deploy' => false],
+        'manifest' => $manifest, 'manifest_hash' => 'hash-ft', 'error' => null,
+        'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:00:00Z',
+        'completed_at' => '2026-01-01T00:00:00Z', 'applied_at' => null,
+    ];
+    $checks = [$fact, $negative];
+    $chunkRow = [
+        'id' => 'chunk-1', 'run_id' => $runId, 'agent_id' => $aid, 'doc_id' => 'd1', 'seq' => 1,
+        'title' => 'Menu', 'content' => 'The cinnamon roll costs 4 euros.', 'tokens' => json_encode(['menu', 'cinnamon', 'roll', 'costs', '4', 'euros']),
+    ];
+    $brokerCalls = [];
+    $brokerMode = 'ok';
+    $events = [];
+    $liveUpdates = [];
+    $hashUpdates = [];
+    set_broker_handler(function (string $method, string $path, ?array $json = null) use (&$brokerCalls, &$brokerMode): array {
+        $brokerCalls[] = [$method, $path, $json];
+        if ($brokerMode === 'fail') {
+            throw new StepError('Broker refused the agent', 503);
+        }
+        if ($method === 'PUT') {
+            return ['ok' => true, 'chunks' => count($json['fine_tune']['chunks'] ?? [])];
+        }
+        if ($method === 'POST' && str_ends_with($path, '/message')) {
+            $text = (string)($json['text'] ?? '');
+            $reply = str_contains($text, '____') ? 'The cinnamon roll costs 4 euros.' : 'I do not know based on the trained material.';
+            if (($GLOBALS['ft_reply'] ?? null) !== null) {
+                $reply = (string)$GLOBALS['ft_reply'];
+            }
+            return ['reply' => $reply];
+        }
+        return [];
+    });
+    set_pdo(new MockPdo(function (string $sql, array $p) use (&$agent, &$run, &$checks, &$events, &$liveUpdates, &$hashUpdates, $chunkRow): array {
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> \'deleted\'')) {
+            return ['rows' => $agent['tenant_id'] === $p[1] ? [$agent] : []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM fine_tune_runs WHERE id=? AND tenant_id=?')) {
+            return ['rows' => $run['tenant_id'] === $p[1] ? [$run] : []];
+        }
+        if (str_starts_with($sql, 'SELECT id, run_id, agent_id, doc_id, seq, title, filename, content, tokens, content_hash, dense_indexed')) {
+            return ['rows' => [$chunkRow]];
+        }
+        if (str_starts_with($sql, "SELECT id, kind, question, expected, evidence FROM fine_tune_checks")) {
+            return ['rows' => $checks];
+        }
+        if (str_starts_with($sql, "SELECT id, kind, question, expected, answer, passed, score, evidence, live_reply, live_passed, live_at")) {
+            return ['rows' => $checks];
+        }
+        if (str_starts_with($sql, 'UPDATE fine_tune_checks SET live_reply=?')) {
+            $liveUpdates[] = $p;
+            foreach ($checks as &$c) {
+                if ($c['id'] === $p[3]) {
+                    $c['live_reply'] = $p[0];
+                    $c['live_passed'] = $p[1];
+                    $c['live_at'] = '2026-01-01T01:00:00Z';
+                }
+            }
+            unset($c);
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE agents SET fine_tune_hash=?')) {
+            $hashUpdates[] = $p[0];
+            $agent['fine_tune_hash'] = $p[0];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE fine_tune_runs SET applied_at=now(), summary=?::jsonb')) {
+            $run['summary'] = json_decode($p[0], true);
+            $run['applied_at'] = '2026-01-01T02:00:00Z';
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE fine_tune_runs SET summary=?::jsonb, updated_at=now() WHERE id=?")) {
+            $run['summary'] = json_decode($p[0], true);
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO events')) {
+            $events[] = $p[3];
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    // Retrieval only works on a completed run.
+    $ret = fine_tune_retrieve_api($u, $runId, ['query' => 'How much is the cinnamon roll?', 'limit' => 2]);
+    assert_eq('How much is the cinnamon roll?', $ret['query']);
+    assert_eq(1, count($ret['matches']));
+    assert_true($ret['matches'][0]['score'] > 0 && str_contains($ret['answer'], '4 euros') && !$ret['abstained']);
+    assert_throws(HttpError::class, fn() => fine_tune_retrieve_api($u, $runId, ['query' => '  ']), 422);
+    $run['status'] = 'draft';
+    assert_throws(HttpError::class, fn() => fine_tune_retrieve_api($u, $runId, ['query' => 'hours']), 409);
+    assert_throws(HttpError::class, fn() => fine_tune_verify_live($u, $runId, []), 409);
+    assert_throws(HttpError::class, fn() => fine_tune_apply($u, $runId), 409);
+    $run['status'] = 'completed';
+
+    // Live verification grades the real agent reply and persists it.
+    $verified = fine_tune_verify_live($u, $runId, []);
+    assert_eq('check-1', $verified['check_id']);
+    assert_true($verified['live'] && $verified['passed'] && $verified['score'] >= 50);
+    $lastCall = $brokerCalls[count($brokerCalls) - 1];
+    assert_eq('POST', $lastCall[0]);
+    assert_eq("/agents/$aid/message", $lastCall[1]);
+    assert_eq('check-1', $checks[0]['id']);
+    assert_eq('true', (string)$liveUpdates[0][1]);
+    assert_true(in_array('fine_tune_verified_live', $events, true));
+
+    $GLOBALS['ft_reply'] = 'I do not know based on the trained material.';
+    $negVerified = fine_tune_verify_live($u, $runId, ['check_id' => 'check-2']);
+    assert_true($negVerified['live'] && $negVerified['passed'] && $negVerified['kind'] === 'negative');
+    $GLOBALS['ft_reply'] = 'The cinnamon roll is expensive.';
+    $failedVerify = fine_tune_verify_live($u, $runId, ['check_id' => 'check-1']);
+    assert_true(!$failedVerify['passed']);
+    unset($GLOBALS['ft_reply']);
+    assert_throws(HttpError::class, fn() => fine_tune_verify_live($u, $runId, ['check_id' => 'missing']), 404);
+
+    $asked = fine_tune_ask_live($u, $runId, ['question' => 'Do you know the price?']);
+    assert_true($asked['live'] && str_contains($asked['reply'], 'do not know'));
+    assert_throws(HttpError::class, fn() => fine_tune_ask_live($u, $runId, ['question' => '  ']), 422);
+
+    // Live apply pushes to the running agent and records the hash.
+    $callsBefore = count($brokerCalls);
+    $applied = fine_tune_apply($u, $runId);
+    assert_true($applied['applied'] && $applied['live'] && !$applied['pending_deploy']);
+    assert_eq($manifest, $brokerCalls[$callsBefore][2]['fine_tune']);
+    assert_eq('PUT', $brokerCalls[$callsBefore][0]);
+    assert_eq("/agents/$aid/fine-tune", $brokerCalls[$callsBefore][1]);
+    assert_eq(['hash-ft'], $hashUpdates);
+    assert_eq('hash-ft', $agent['fine_tune_hash']);
+    assert_true($applied['run']['summary']['published'] && !$applied['run']['summary']['pending_deploy']);
+
+    // An inactive agent gets the package saved for its next deploy, with no live broker call.
+    $agent['fine_tune_hash'] = '';
+    $hashUpdates = [];
+    $run['applied_at'] = null;
+    $agent['state'] = 'inactive';
+    $callsBefore = count($brokerCalls);
+    $pending = fine_tune_apply($u, $runId);
+    assert_true(!$pending['applied'] && !$pending['live'] && $pending['pending_deploy'] && str_contains($pending['message'], 'next time'));
+    assert_eq($callsBefore, count($brokerCalls));
+    assert_eq([], $hashUpdates);
+    assert_true($pending['run']['summary']['pending_deploy']);
+    assert_throws(HttpError::class, fn() => fine_tune_verify_live($u, $runId, []), 409);
+    assert_throws(HttpError::class, fn() => fine_tune_ask_live($u, $runId, ['question' => 'Hello']), 409);
+
+    // A live publish failure is surfaced as an HTTP error and leaves the agent hash untouched.
+    $agent['state'] = 'active';
+    $brokerMode = 'fail';
+    $beforeCalls = count($brokerCalls);
+    assert_throws(HttpError::class, fn() => fine_tune_apply($u, $runId), 503);
+    assert_eq($beforeCalls + 1, count($brokerCalls));
+    assert_eq('', $agent['fine_tune_hash']);
+    assert_throws(HttpError::class, fn() => fine_tune_verify_live($u, $runId, []), 503);
+    set_broker_handler(null);
+});
+
+test('fine tuning deploy integration, trainer queue and processing with live publish and fallback', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $runId = '22222222-2222-4222-8222-222222222222';
+    $manifest = ['version' => 1, 'run_id' => $runId, 'docs' => [['title' => 'Doc', 'content' => 'Content']],
+        'chunks' => [['title' => 'Doc', 'content' => 'Content', 'tokens' => ['doc', 'content']]], 'score' => 90];
+    $sqlSeen = [];
+    $deleted = [];
+    set_pdo(new MockPdo(function (string $sql, array $p) use (&$sqlSeen, &$deleted, $manifest, $runId): array {
+        $sqlSeen[] = $sql;
+        if (str_starts_with($sql, 'SELECT manifest FROM fine_tune_runs')) {
+            return ['rows' => [['manifest' => json_encode($manifest)]]];
+        }
+        if (str_starts_with($sql, 'SELECT manifest_hash FROM fine_tune_runs')) {
+            return ['rows' => [['manifest_hash' => 'hash-z']]];
+        }
+        if (str_starts_with($sql, 'DELETE FROM fine_tune_')) {
+            preg_match('/^DELETE FROM (\w+)/', $sql, $m);
+            $deleted[] = $m[1];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'UPDATE fine_tune_runs SET status=\'queued\'') && str_contains($sql, 'RETURNING id')) {
+            return ['rows' => [['id' => 'r1'], ['id' => 'r2']]];
+        }
+        if (str_starts_with($sql, 'SELECT id FROM fine_tune_runs WHERE tenant_id=? AND agent_id=?')) {
+            return ['rows' => [['id' => $runId]]];
+        }
+        if (str_starts_with($sql, 'UPDATE fine_tune_runs SET status=\'running\'')) {
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+    assert_eq($manifest, fine_tune_for_agent($tid, $aid));
+    assert_eq('hash-z', fine_tune_hash_for_agent($tid, $aid));
+    $forSql = implode("\n", array_slice($sqlSeen, 0, 2));
+    assert_true(str_contains($forSql, "status='completed'") && str_contains($forSql, "manifest_hash <> ''")
+        && str_contains($forSql, 'ORDER BY completed_at DESC NULLS LAST'));
+
+    fine_tune_cleanup_agent($tid, $aid);
+    assert_true(in_array('fine_tune_checks', $deleted, true) && in_array('fine_tune_chunks', $deleted, true)
+        && in_array('fine_tune_steps', $deleted, true) && in_array('fine_tune_docs', $deleted, true)
+        && in_array('fine_tune_runs', $deleted, true));
+
+    $sqlSeen = [];
+    assert_eq(2, fine_tune_recover_runs(true));
+    assert_true(str_contains(end($sqlSeen), "status='running'") && !str_contains(end($sqlSeen), 'lease_expires_at < now()'));
+    assert_eq(2, fine_tune_recover_runs(false));
+    assert_true(str_contains(end($sqlSeen), 'lease_expires_at < now()'));
+
+    $sqlSeen = [];
+    assert_eq(null, fine_tune_claim_run());
+    assert_true(str_contains(end($sqlSeen), 'FOR UPDATE SKIP LOCKED'));
+    assert_eq(0, fine_tune_trainer_tick());
+
+    // Process a queued run all the way to a live publish.
+    $doc = ['id' => 'doc-1', 'title' => 'Bakery handbook',
+        'content' => 'Acme Bakery is open from 8am to 6pm every day. The cinnamon roll costs 4 euros and is baked at 6am. '
+            . 'Refunds require a receipt within 14 days. Delivery is free for orders above 30 euros.'];
+    foreach ([true, false] as $liveOk) {
+        $agent = ['id' => $aid, 'tenant_id' => $tid, 'state' => 'active', 'fine_tune_hash' => ''];
+        $runRow = ['id' => $runId, 'tenant_id' => $tid, 'agent_id' => $aid, 'status' => 'running'];
+        $steps = [];
+        $chunks = [];
+        $checks = [];
+        $events = [];
+        $manifestUpdates = [];
+        $completedUpdates = [];
+        $hashUpdates = [];
+        $brokerCalls = [];
+        set_pdo(new MockPdo(function (string $sql, array $p) use (&$agent, &$runRow, &$steps, &$chunks, &$checks, &$events, &$manifestUpdates, &$completedUpdates, &$hashUpdates, $doc): array {
+            if (str_starts_with($sql, 'SELECT id, title, filename, content, chars FROM fine_tune_docs')) {
+                return ['rows' => [$doc]];
+            }
+            if (str_starts_with($sql, 'SELECT id, started_at FROM fine_tune_steps WHERE run_id=? AND tenant_id=? AND key=?')) {
+                return ['rows' => isset($steps[$p[2]]) ? [['id' => 'step-' . $p[2], 'started_at' => date('c')]] : []];
+            }
+            if (str_starts_with($sql, 'INSERT INTO fine_tune_steps')) {
+                $steps[$p[3]] = ['status' => $p[5], 'detail' => $p[6], 'progress' => $p[7]];
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'UPDATE fine_tune_steps SET label=?')) {
+                $steps[$p[8]] = ['status' => $p[1], 'detail' => $p[2], 'progress' => $p[3]];
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'UPDATE fine_tune_steps SET status=\'failed\'')) {
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'DELETE FROM fine_tune_chunks')) {
+                $chunks = [];
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'DELETE FROM fine_tune_checks')) {
+                $checks = [];
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'INSERT INTO fine_tune_chunks')) {
+                $chunks[] = $p;
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'INSERT INTO fine_tune_checks')) {
+                $checks[] = $p;
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'UPDATE fine_tune_runs SET manifest=?::jsonb')) {
+                $manifestUpdates[] = $p;
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=? AND tenant_id=? AND state <> \'deleted\'')) {
+                return ['rows' => [$agent]];
+            }
+            if (str_starts_with($sql, 'UPDATE agents SET fine_tune_hash=?')) {
+                $hashUpdates[] = $p[0];
+                $agent['fine_tune_hash'] = $p[0];
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, "UPDATE fine_tune_runs SET status='completed'")) {
+                $completedUpdates[] = $p;
+                $runRow['status'] = 'completed';
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, "UPDATE fine_tune_runs SET status='failed'")) {
+                $completedUpdates[] = $p;
+                $runRow['status'] = 'failed';
+                return ['rows' => []];
+            }
+            if (str_starts_with($sql, 'INSERT INTO events')) {
+                $events[] = $p[3];
+                return ['rows' => []];
+            }
+            return ['rows' => []];
+        }));
+        set_broker_handler(function (string $method, string $path, ?array $json = null) use (&$brokerCalls, $liveOk): array {
+            $brokerCalls[] = [$method, $path, $json];
+            if (!$liveOk) {
+                throw new StepError('agent unavailable', 502);
+            }
+            return ['ok' => true, 'chunks' => count($json['fine_tune']['chunks'] ?? [])];
+        });
+        fine_tune_process_run($runRow);
+        assert_eq('completed', $runRow['status']);
+        assert_true(count($manifestUpdates) === 1 && $manifestUpdates[0][1] !== '' && json_decode($manifestUpdates[0][0], true)['docs'] !== []);
+        assert_true(count($chunks) >= 1 && count($checks) >= 3, 'chunks and checks are persisted');
+        assert_true($steps['extract']['status'] === 'completed' && $steps['verify']['status'] === 'completed');
+        assert_eq(1, count($brokerCalls));
+        assert_eq('PUT', $brokerCalls[0][0]);
+        assert_eq("/agents/$aid/fine-tune", $brokerCalls[0][1]);
+        assert_eq(count($completedUpdates), 1);
+        $summary = json_decode($completedUpdates[0][0], true);
+        if ($liveOk) {
+            assert_eq('completed', $steps['publish']['status']);
+            assert_true($summary['published'] && !$summary['pending_deploy']);
+            assert_eq($manifestUpdates[0][1], $agent['fine_tune_hash']);
+            assert_eq(['hash: ' . $manifestUpdates[0][1]], ['hash: ' . ($hashUpdates[0] ?? '')]);
+            assert_true(in_array('fine_tune_applied', $events, true));
+        } else {
+            assert_eq('failed', $steps['publish']['status']);
+            assert_true(!$summary['published'] && $summary['pending_deploy'], 'fallback saves the package for the next deploy');
+            assert_true(str_contains($steps['publish']['detail'], 'live publish failed'));
+            assert_eq('', $agent['fine_tune_hash']);
+            assert_true(in_array('fine_tune_trained', $events, true));
+        }
+    }
+
+    // Failed verification marks the run failed, stores the checks, and never calls the broker.
+    $shortDoc = ['id' => 'doc-short', 'title' => 'Short', 'content' => 'Open daily from 9 to 5.'];
+    $failedRun = ['id' => $runId, 'tenant_id' => $tid, 'agent_id' => $aid, 'status' => 'running'];
+    $failedEvents = [];
+    $failedUpdate = null;
+    $checks = [];
+    set_pdo(new MockPdo(function (string $sql, array $p) use (&$failedRun, &$failedEvents, &$failedUpdate, &$checks, $shortDoc): array {
+        if (str_starts_with($sql, 'SELECT id, title, filename, content, chars FROM fine_tune_docs')) {
+            return ['rows' => [$shortDoc]];
+        }
+        if (str_starts_with($sql, 'SELECT id, started_at FROM fine_tune_steps')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO fine_tune_checks')) {
+            $checks[] = $p;
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, "UPDATE fine_tune_runs SET status='failed'")) {
+            $failedUpdate = $p;
+            $failedRun['status'] = 'failed';
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO events')) {
+            $failedEvents[] = $p[3];
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+    $brokerCalled = false;
+    set_broker_handler(function () use (&$brokerCalled): array {
+        $brokerCalled = true;
+        return [];
+    });
+    fine_tune_process_run($failedRun);
+    assert_eq('failed', $failedRun['status']);
+    assert_true($failedUpdate !== null && str_contains((string)$failedUpdate[1], 'Not enough readable content'));
+    assert_true(count($checks) === 2, 'negative checks are still stored for inspection');
+    assert_true(in_array('fine_tune_failed', $failedEvents, true));
+    assert_true(!$brokerCalled, 'unverified training is never published');
+    set_broker_handler(null);
+});
+
+
+test('fine tuning RAG: BM25 ranking, RRF fusion, reranking, context builder, dedup and metadata', function () {
+    $chunks = [
+        ['seq' => 1, 'title' => 'Bakery handbook', 'content' => 'The cinnamon roll costs 4 euros and is baked at 6am.', 'tokens' => fine_tune_tokens('cinnamon roll costs euros baked')],
+        ['seq' => 2, 'title' => 'Bakery handbook', 'content' => 'Delivery is free for orders above 30 euros in the city centre.', 'tokens' => fine_tune_tokens('delivery free orders euros city')],
+        ['seq' => 3, 'title' => 'Office notes', 'content' => 'The office printer is on the second floor near accounting and the euros budget review.', 'tokens' => fine_tune_tokens('office printer floor accounting budget euros')],
+    ];
+    // BM25: rare discriminative terms rank the right chunk first; noise returns nothing.
+    $bm25 = fine_tune_bm25_search($chunks, 'cinnamon roll price', 3);
+    assert_true($bm25 !== [] && $bm25[0]['seq'] === 1 && $bm25[0]['bm25_score'] > 0, 'BM25 ranks the cinnamon chunk first');
+    assert_true(fine_tune_bm25_search($chunks, 'zephyrium xylophone', 3) === [], 'BM25 returns nothing for unknown terms');
+
+    // RRF fusion: a chunk ranked by both legs beats chunks ranked by only one.
+    $fused = fine_tune_rrf([[1, 2, 3], [2, 1, 4]]);
+    assert_true($fused[1] > $fused[3] && $fused[2] > $fused[4] && abs($fused[1] - $fused[2]) < 1e-12, 'RRF rewards agreement between legs');
+    assert_true(abs($fused[1] - (1.0 / 61 + 1.0 / 62)) < 1e-9, 'RRF uses k=60 reciprocal ranks');
+
+    // Hybrid retrieval + reranking: exact phrase/title evidence wins, breakdown is exposed.
+    $hybrid = fine_tune_hybrid_retrieve($chunks, 'How much does the cinnamon roll cost?', 3);
+    assert_true($hybrid !== [] && $hybrid[0]['seq'] === 1, 'hybrid retrieval ranks the answering chunk first');
+    assert_true($hybrid[0]['bm25_score'] > 0 && $hybrid[0]['fused_score'] > 0 && $hybrid[0]['score'] > 0, 'hybrid rows carry a score breakdown');
+    assert_true($hybrid[0]['dense_score'] === null, 'dense score is null without the dense leg');
+    $withDense = fine_tune_hybrid_retrieve($chunks, 'cinnamon roll', 3, [2 => 0.95, 1 => 0.40]);
+    assert_true($withDense !== [] && ($withDense[0]['dense_score'] ?? null) !== null, 'dense leg contributes scores when provided');
+
+    // Context builder: source references, budget respected.
+    $ctx = fine_tune_build_context($hybrid, 4000);
+    assert_true(str_contains($ctx, '[Source: Bakery handbook · chunk #1]'), 'context cites title and chunk number');
+    assert_true(str_contains($ctx, '4 euros'), 'context contains the grounded sentence');
+    $short = fine_tune_build_context($hybrid, 200);
+    assert_true(mb_strlen($short) <= 200, 'context builder respects the character budget');
+    $ans = fine_tune_answer($chunks, 'How much does the cinnamon roll cost?');
+    assert_true(!$ans['abstained'] && str_contains($ans['context'] ?? '', 'chunk #1'), 'answers carry the built context');
+
+    // Deduplication: identical documents chunk once; identical chunks are dropped.
+    $doc = ['id' => 'd1', 'title' => 'Handbook', 'filename' => 'handbook.md',
+        'content' => 'The cinnamon roll costs 4 euros. Refunds require a receipt within 14 days. Delivery is free above 30 euros.'];
+    $once = fine_tune_chunk_docs([$doc]);
+    $twice = fine_tune_chunk_docs([$doc, $doc]);
+    assert_eq(count($once), count($twice), 'duplicate documents do not double the chunks');
+    assert_true($once[0]['content_hash'] !== '' && strlen($once[0]['content_hash']) === 64, 'chunks carry a sha256 fingerprint');
+    assert_eq('handbook.md', $once[0]['filename']);
+    assert_eq('md', $once[0]['ext']);
+
+    // Pipeline-level dedup and RAG summary fields (lexical fallback without services).
+    $dup = fine_tune_analyze(['id' => 'run-dup'], [$doc, ['id' => 'd2', 'title' => 'Copy', 'filename' => 'copy.md', 'content' => $doc['content']]]);
+    assert_eq(null, $dup['error']);
+    assert_eq(1, $dup['summary']['duplicates_skipped']);
+    assert_eq(1, $dup['summary']['docs']);
+    assert_true($dup['summary']['bm25_terms'] > 0 && $dup['summary']['rag_mode'] === 'lexical', 'summary reports the BM25 index and lexical fallback mode');
+    assert_true($dup['summary']['dense_indexed'] === false && $dup['summary']['dense_vectors'] === 0, 'dense fields default off in the pure pipeline');
+
+    // Broker schema: source/seq metadata passes through; unknown keys still rejected.
+    $m = fine_tune_compile_manifest(['id' => 'run-meta'], [$doc], $dup['chunks'], 90);
+    assert_true(isset($m['chunks'][0]['source'], $m['chunks'][0]['seq']), 'manifest chunks carry source metadata');
+    $clean = validate_fine_tune($m);
+    assert_eq($m['chunks'], $clean['chunks'], 'broker preserves chunk source/seq metadata');
+    assert_throws(HttpError::class, fn() => validate_fine_tune(['docs' => [], 'chunks' => [['title' => 'T', 'content' => 'C', 'seq' => 0]]]), 422);
+    assert_throws(HttpError::class, fn() => validate_fine_tune(['docs' => [], 'chunks' => [['title' => 'T', 'content' => 'C', 'vector' => [0.1]]]]), 422);
+
+    // Services fail soft: unreachable embeddings/Qdrant yield null, never an exception.
+    assert_true(fine_tune_embed_texts(['hello'], 2) === null, 'embeddings helper fails soft');
+    assert_true(fine_tune_dense_scores('t', 'a', 'r', [['id' => 1, 'seq' => 1, 'dense_indexed' => false]], 'query') === null, 'dense scores are null when chunks are not dense-indexed');
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

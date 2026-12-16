@@ -270,12 +270,17 @@ function run_job(array $job): void
                         + ['memory' => knowledge_memory_for_agent($a['tenant_id'], $aid), 'memory_circles' => $memoryCircles,
                             'memory_personal' => knowledge_memory_personal($aid)];
                 }
+                $fineTune = function_exists('fine_tune_for_agent') ? fine_tune_for_agent($a['tenant_id'], $aid) : null;
+                $fineTuneHash = function_exists('fine_tune_hash_for_agent') ? fine_tune_hash_for_agent($a['tenant_id'], $aid) : '';
                 $man = manifest($a, company_profile($a['tenant_id']), key_scope_for($a['tenant_id']));
                 if ($knowledge !== null) {
                     $man['knowledge'] = $knowledge;
                 }
+                if ($fineTune !== null) {
+                    $man['fine_tune'] = $fineTune;
+                }
                 $res = $step('create_container', fn() => broker('POST', "/agents/$aid/create", $man, $dataQuery));
-                set_agent($aid, ['container_id' => $res['container_id'], 'knowledge_hash' => $knowledgeHash]);
+                set_agent($aid, ['container_id' => $res['container_id'], 'knowledge_hash' => $knowledgeHash, 'fine_tune_hash' => $fineTuneHash]);
                 $step('start_and_health_check', fn() => broker('POST', "/agents/$aid/start"));
                 set_agent($aid, ['state' => 'active', 'state_reason' => null]);
                 break;
@@ -290,6 +295,9 @@ function run_job(array $job): void
                 q('DELETE FROM knowledge_docs WHERE agent_id=?', $aid);
                 q('DELETE FROM knowledge_circle_agents WHERE agent_id=?', $aid);
                 q('DELETE FROM knowledge_memory_cursor WHERE agent_id=?', $aid);
+                if (function_exists('fine_tune_cleanup_agent')) {
+                    fine_tune_cleanup_agent($tenant, $aid);
+                }
                 break;
         }
         q("UPDATE jobs SET state='completed', current_step=NULL, lease_expires_at=NULL, updated_at=now() WHERE id=?", $jid);
