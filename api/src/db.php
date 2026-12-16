@@ -89,7 +89,7 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS skills jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS features jsonb NOT NULL DEFAULT '{}';
 -- Job lease for worker restart recovery.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
--- 3D office: real activity read from each runtime's transcript (never synthesized).
+-- Agent transcript events are consumed by knowledge and memory-review features.
 CREATE TABLE IF NOT EXISTS agent_activity (
   id bigserial PRIMARY KEY, tenant_id uuid NOT NULL, agent_id uuid NOT NULL,
   source_key text NOT NULL, ts timestamptz NOT NULL, kind text NOT NULL, text text,

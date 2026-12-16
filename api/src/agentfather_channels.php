@@ -690,7 +690,7 @@ function af_channels_handle_proposal(string $proposalId, string $action, array $
  * The platform's WhatsApp number (the one linked for Agent Father) also reaches the agents: a customer
  * opens an agent's wa.me link, whose prefilled text carries the agent's code ("#" + 8 hex chars of its
  * id), and the gateway keeps that chat on that agent until the customer sends "exit". Each customer gets
- * their own session inside the agent, and the agent's real model answers (same path as the 3D office).
+ * their own session inside the agent, and the agent's real model answers (same path used by the workspace).
  */
 const WA_AGENT_MESSAGES_PER_MINUTE = 20; // per agent
 const WA_SENDER_MESSAGES_PER_MINUTE = 8; // per customer and agent

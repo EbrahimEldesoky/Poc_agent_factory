@@ -9,7 +9,7 @@ require_once __DIR__ . '/../src/db.php';
 require_once __DIR__ . '/../src/jobs.php';
 require_once __DIR__ . '/../src/agentfather.php';
 require_once __DIR__ . '/../src/security.php';
-require_once __DIR__ . '/../src/office.php';
+require_once __DIR__ . '/../src/agentfather_activity.php';
 require_once __DIR__ . '/../src/agent_ops.php';
 require_once __DIR__ . '/../src/agentfather_hermes.php';
 require_once __DIR__ . '/../src/agentfather_channels.php';
@@ -779,33 +779,9 @@ if ($route('DELETE', '/api/agent-father/channels/whatsapp')) {
     json_out(af_channels_disconnect_whatsapp($u));
 }
 
-// ---------------------------------------------------------------- 3D office (real activity only)
-if ($route('GET', '/api/office')) {
-    $after = (int)($_GET['after'] ?? 0);
-    $snap = office_snapshot($u['tenant_id'], max(0, $after), $u);
-    $snap['agent_father'] = office_agentfather($u, max(0, (int)($_GET['after_af'] ?? 0)));
-    json_out($snap);
-}
-
-if ($route('GET', '/api/office/agent-father/activity')) {
-    json_out(office_agentfather_history($u['tenant_id'], 120, $u));
-}
-
-if ($route('GET', '/api/agents/([0-9a-f-]+)/activity')) {
-    $a = get_agent($m[1], $u);
-    json_out(office_history($a['id']));
-}
-
-// Talk to an agent from the office: its real model answers (separate "office" session).
-if ($route('POST', '/api/agents/([0-9a-f-]+)/message')) {
-    $a = get_agent($m[1], $u);
-    $b = body();
-    $text = $b['text'] ?? null;
-    $session = $b['session'] ?? 'office';
-    if (!is_string($text) || !is_string($session)) {
-        fail(422, 'Invalid request: text');
-    }
-    json_out(office_message($a, $text, $session));
+// Agent Father's live status is used by the workspace thinking indicator.
+if ($route('GET', '/api/agent-father/activity')) {
+    json_out(agentfather_activity_snapshot($u, max(0, (int)($_GET['after'] ?? 0))));
 }
 
 // The agent's own execution log (last lines), secrets masked.
