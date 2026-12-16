@@ -480,7 +480,7 @@ if ($route('GET', '/agents/([0-9a-f-]+)/status')) {
     ]);
 }
 
-// Real activity of a running agent, read from the runtime's own transcript (read-only).
+// Real activity of a running agent, consumed by knowledge and memory-review features.
 if ($route('GET', '/agents/([0-9a-f-]+)/activity')) {
     $id = agent_id($m[1]);
     [$cname] = names($id);
@@ -502,31 +502,6 @@ if ($route('GET', '/agentfather/activity')) {
     }
     $after = preg_match('/^\d{1,16}$/', (string)($_GET['after'] ?? '')) ? (string)$_GET['after'] : '0';
     out(read_activity($cname, 'hermes', $after, $c['Config']['User'] ?: '10000:10000'));
-}
-
-// A message typed in the 3D office, answered by the real agent.
-if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
-    $id = agent_id($m[1]);
-    [$cname] = names($id);
-    $b = body();
-    $text = $b['text'] ?? null;
-    $session = $b['session'] ?? 'office';
-    if (!is_string($text) || trim($text) === '' || mb_strlen($text) > 8000 || str_starts_with(ltrim($text), '/')
-        || !is_string($session) || !preg_match('/^[a-z0-9-]{1,40}$/', $session)) {
-        fail(422, 'Invalid message');
-    }
-    $c = container($cname);
-    if (!$c || !$c['State']['Running']) {
-        fail(409, 'Agent is not running');
-    }
-    try {
-        $reply = message_agent($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', trim($text), $c['Config']['User'] ?: '1000:1000', null, $session);
-    } catch (RuntimeException $e) {
-        logline("office message to agent $id failed");
-        fail(502, 'The agent could not answer right now.');
-    }
-    logline("office message answered by agent $id");
-    out(['reply' => $reply]);
 }
 
 // Applies a verified fine-tuning package live: rewrites the instructions file section and, for Hermes,

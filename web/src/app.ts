@@ -2892,10 +2892,10 @@ async function sendAfMessage(text: string): Promise<void> {
   renderAfChat();
   const pollTimer = setInterval(() => {
     if (!afBusy) return;
-    void api<{agent_father?: {status_detail?: string}}>('/office?after=0&after_af=0')
+    void api<{status_detail?: string}>('/agent-father/activity?after=0')
       .then((snap) => {
         if (!afBusy) return;
-        const next = describeAfThinking(snap?.agent_father?.status_detail);
+        const next = describeAfThinking(snap?.status_detail);
         if (next !== afThinkingText) {
           afThinkingText = next;
           const row = document.querySelector<HTMLElement>('.af-thinking-row');
@@ -3334,7 +3334,6 @@ function renderCmdSearch(query: string): void {
     {label: 'Skills & Tools', sub: 'Capabilities library', action: 'view:skills'},
     {label: 'Model providers', sub: 'API keys, Father LLM & channels', action: 'view:providers'},
     {label: 'Fine Tuning', sub: 'Train & verify agents on files', action: 'view:fine-tuning'},
-    {label: '3D Office', sub: 'Live 3D AI workspace', action: 'view:office'},
   ].filter((v) => !q || v.label.toLowerCase().includes(q) || v.sub.toLowerCase().includes(q));
 
   const matchedAgents = agents
@@ -3555,10 +3554,6 @@ $('#cmd-search-results').addEventListener('click', (e) => {
   const act = (e.target as HTMLElement).closest<HTMLElement>('[data-cmd-act]')?.dataset.cmdAct;
   if (!act) return;
   $<HTMLDialogElement>('#cmd-search-dlg').close();
-  if (act === 'view:office') {
-    location.href = '/office';
-    return;
-  }
   if (act.startsWith('view:')) {
     syncRoute('#' + act.slice(5));
     return;
