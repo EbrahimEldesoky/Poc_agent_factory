@@ -22,12 +22,17 @@ services:
       - qdrantdata:/qdrant/storage
     networks: [platform]
     restart: unless-stopped
+    # Hard caps: a spike in these services must never freeze the whole server.
+    mem_limit: 512m
+    cpus: 1
 
   # Multilingual dense embeddings for Fine Tuning chunks/queries (internal only, model baked in).
   embeddings:
     build: ./embeddings
     networks: [platform]
     restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1
 
   # The ONLY service that gets the Docker socket.
   broker:
@@ -117,6 +122,8 @@ services:
   trainer:
     build: ./api
     command: ["php", "src/trainer.php"]
+    mem_limit: 384m
+    cpus: 0.5
     environment:
       DATABASE_URL: postgresql://agentfactory:${POSTGRES_PASSWORD:-}@db:5432/agentfactory
       BROKER_URL: http://broker:8100
@@ -138,6 +145,8 @@ services:
   learner:
     build: ./api
     command: ["php", "src/learner.php"]
+    mem_limit: 256m
+    cpus: 0.5
     environment:
       DATABASE_URL: postgresql://agentfactory:${POSTGRES_PASSWORD:-}@db:5432/agentfactory
       BROKER_URL: http://broker:8100

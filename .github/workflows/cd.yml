@@ -54,14 +54,52 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Fail fast on a dropped connection (and retry below) instead of hanging for two minutes.
+          printf 'Host *\n  ConnectTimeout 20\n  ServerAliveInterval 15\n  ServerAliveCountMax 4\n' > ~/.ssh/config
+
+      # The network sometimes drops SSH connections from GitHub's runners: try again before failing.
+      - name: Wait for SSH
+        if: steps.gate.outputs.ok == 'true'
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            ssh "$DEPLOY_USER@$DEPLOY_HOST" true && exit 0
+            echo "SSH attempt $i failed, retrying in 20 s"
+            sleep 20
+          done
+          exit 1
 
       - name: Upload code
         if: steps.gate.outputs.ok == 'true'
-        run: git archive --format=tar.gz HEAD | ssh "$DEPLOY_USER@$DEPLOY_HOST" 'mkdir -p ~/agent-factory && tar -xzf - -C ~/agent-factory'
+        run: |
+          uploaded=no
+          for i in 1 2 3 4 5; do
+            if git archive --format=tar.gz HEAD | ssh "$DEPLOY_USER@$DEPLOY_HOST" 'mkdir -p ~/agent-factory && tar -xzf - -C ~/agent-factory'; then
+              uploaded=yes
+              break
+            fi
+            echo "Upload attempt $i failed, retrying in 15 s"
+            sleep 15
+          done
+          [ "$uploaded" = yes ] || exit 1
+          # Extracting never deletes: remove the files that left the repository (e.g. a removed feature),
+          # only inside the repository's own folders (.env and anything at the top level stay untouched).
+          git ls-files > files.txt
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" 'cat > ~/agent-factory/.deployed-files' < files.txt
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" 'cd ~/agent-factory && sort .deployed-files > /tmp/af-want \
+            && grep / .deployed-files | cut -d/ -f1 | sort -u | grep -v "^\.$" > /tmp/af-dirs \
+            && xargs -r -I{} find {} -type f < /tmp/af-dirs | sort > /tmp/af-have \
+            && comm -23 /tmp/af-have /tmp/af-want | tee /tmp/af-stale | while IFS= read -r f; do rm -f -- "$f"; done \
+            && echo "Removed $(wc -l < /tmp/af-stale) file(s) no longer in the repository" && cat /tmp/af-stale'
 
       - name: Build and restart
         if: steps.gate.outputs.ok == 'true'
-        run: ssh "$DEPLOY_USER@$DEPLOY_HOST" 'sh ~/agent-factory/deploy/remote-deploy.sh'
+        run: |
+          for i in 1 2 3; do
+            ssh "$DEPLOY_USER@$DEPLOY_HOST" true && break
+            echo "SSH attempt $i failed, retrying in 15 s"
+            sleep 15
+          done
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" 'sh ~/agent-factory/deploy/remote-deploy.sh'
 
       - name: Check the public site
         if: steps.gate.outputs.ok == 'true'
