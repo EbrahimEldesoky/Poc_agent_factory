@@ -13,7 +13,6 @@ require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/agent_ops.php';
 require_once __DIR__ . '/connectors.php';
-require_once __DIR__ . '/workflow.php';
 
 /** Advisory lock class for Agent Father turns (the second key is the account). */
 const AF_TURN_LOCK_CLASS = 74_062_211;
@@ -285,7 +284,7 @@ function af_chat_out(array $chat): array
     ];
 }
 
-function af_chat_send_message(string $chatId, array $u, string $rawText, ?array $workflowCtx = null): array
+function af_chat_send_message(string $chatId, array $u, string $rawText): array
 {
     $text = trim(redact($rawText));
     if ($text === '') {
@@ -323,19 +322,6 @@ function af_chat_send_message(string $chatId, array $u, string $rawText, ?array 
         api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
     }
 
-    // Track workflow timestamps & exact MCP operations during this turn for live Ghost Cursor playback.
-    $wfBefore = [];
-    if ($workflowCtx !== null) {
-        $GLOBALS['af_turn_wf_events'] = [];
-        foreach (q('SELECT id, version, updated_at FROM workflows WHERE tenant_id=?', $u['tenant_id']) as $wr) {
-            $wfBefore[(string)$wr['id']] = (int)$wr['version'];
-        }
-    }
-    $turnPayloadText = $text;
-    if ($workflowCtx !== null) {
-        $turnPayloadText = workflow_context_prompt_block($u, $workflowCtx) . "\n\nUser request:\n" . $text;
-    }
-
     // One turn at a time per account (the tool calls of a turn find it by account), accounts in parallel.
     q('SELECT pg_advisory_lock(' . AF_TURN_LOCK_CLASS . ', hashtext(?))', $u['tenant_id']);
     $turnId = uuid4();
@@ -347,7 +333,7 @@ function af_chat_send_message(string $chatId, array $u, string $rawText, ?array 
             $u['tenant_id'],
             $u['id']
         );
-        $reply = redact(send_hermes_chat_turn($runtime, $chat['hermes_session_id'], $turnPayloadText));
+        $reply = redact(send_hermes_chat_turn($runtime, $chat['hermes_session_id'], $text));
     } finally {
         q(
             'UPDATE agentfather_chats SET active_turn_id=NULL, active_turn_expires_at=NULL WHERE id=? AND active_turn_id=?',
@@ -371,21 +357,7 @@ function af_chat_send_message(string $chatId, array $u, string $rawText, ?array 
         $u['tenant_id'],
         $u['id']
     );
-    $out = af_chat_out(af_chat_row($chat['id'], $u));
-    if ($workflowCtx !== null) {
-        $touched = [];
-        foreach (q('SELECT id, name, version FROM workflows WHERE tenant_id=? ORDER BY updated_at DESC LIMIT 10', $u['tenant_id']) as $wr) {
-            $wid = (string)$wr['id'];
-            $ver = (int)$wr['version'];
-            if (!isset($wfBefore[$wid]) || $wfBefore[$wid] !== $ver) {
-                $touched[] = ['id' => $wid, 'name' => (string)$wr['name'], 'version' => $ver, 'created' => !isset($wfBefore[$wid])];
-            }
-        }
-        $out['workflow_updates'] = $touched;
-        $out['workflow_events'] = array_values((array)($GLOBALS['af_turn_wf_events'] ?? []));
-        unset($GLOBALS['af_turn_wf_events']);
-    }
-    return $out;
+    return af_chat_out(af_chat_row($chat['id'], $u));
 }
 
 function af_apply_proposal(string $proposalId, array $u, array $body = []): array
@@ -455,19 +427,6 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
             case 'email_send':
                 $sent = connectors_email_send($u, $payload);
                 $note = "Email sent to {$sent['to']} from {$sent['from']}.";
-                break;
-            case 'workflow':
-                $wid = (string)($payload['workflow_id'] ?? '');
-                if (($payload['mode'] ?? '') === 'create') {
-                    $wf = workflow_create($u, $payload['workflow'] ?? []);
-                    $note = "Created workflow '{$wf['name']}'.";
-                } elseif (($payload['mode'] ?? '') === 'set_graph') {
-                    $wf = workflow_save($wid, $u, ['graph' => $payload['graph'] ?? [], 'name' => $payload['name'] ?? null]);
-                    $note = "Updated graph of workflow '{$wf['name']}'.";
-                } else {
-                    $res = workflow_patch_ops($wid, $u, (array)($payload['ops'] ?? []));
-                    $note = "Applied " . count($res['applied']) . " change(s) to workflow '{$res['workflow']['name']}'.";
-                }
                 break;
             default:
                 api_fail(422, 'Unsupported proposal action');
@@ -769,95 +728,6 @@ function af_mcp_tools(): array
                     'body' => ['type' => 'string', 'description' => 'Plain-text email message body'],
                 ],
                 'required' => ['to', 'subject', 'body'],
-            ],
-        ],
-        [
-            'name' => 'workflow_list',
-            'description' => 'List visual Workflows in this workspace with node/edge counts and latest run status.',
-            'inputSchema' => ['type' => 'object', 'properties' => new stdClass()],
-        ],
-        [
-            'name' => 'workflow_get',
-            'description' => 'Inspect a visual Workflow (nodes, edges, groups, validation report) by UUID or exact name.',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => ['workflow' => ['type' => 'string', 'description' => 'Workflow UUID or name']],
-                'required' => ['workflow'],
-            ],
-        ],
-        [
-            'name' => 'workflow_create',
-            'description' => 'Create a new visual Workflow (blank, from a template_id like shared-knowledge-hub, lead-triage-condition, rag-fine-tune-pipeline, skills-and-model-studio, executive-multi-source, or with a custom graph).',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => [
-                    'name' => ['type' => 'string'],
-                    'description' => ['type' => 'string'],
-                    'template_id' => ['type' => 'string'],
-                    'graph' => ['type' => 'object'],
-                ],
-                'required' => ['name'],
-            ],
-        ],
-        [
-            'name' => 'workflow_apply_ops',
-            'description' => 'Directly edit a Workflow graph using atomic ops: add_node, update_node, remove_node, move_node, replace_agent_node, connect_edge, disconnect_edge, add_group, update_group, remove_group, bypass_node, auto_layout, clear_graph. Applies immediately with client-side Undo unless require_approval=true (use when ACTIVE WORKFLOW CONTEXT sets apply_mode=proposal).',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => [
-                    'workflow' => ['type' => 'string', 'description' => 'Workflow UUID or name'],
-                    'ops' => ['type' => 'array', 'items' => ['type' => 'object']],
-                    'require_approval' => ['type' => 'boolean'],
-                ],
-                'required' => ['workflow', 'ops'],
-            ],
-        ],
-        [
-            'name' => 'workflow_set_graph',
-            'description' => 'Replace a Workflow graph cleanly with {nodes, edges, groups, viewport, settings}.',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => [
-                    'workflow' => ['type' => 'string'],
-                    'graph' => ['type' => 'object'],
-                    'require_approval' => ['type' => 'boolean'],
-                ],
-                'required' => ['workflow', 'graph'],
-            ],
-        ],
-        [
-            'name' => 'workflow_validate',
-            'description' => 'Validate a Workflow graph (port compatibility, execution cycles, missing agent/provider configs). Note: bidirectional Knowledge Endpoint links are allowed.',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => ['workflow' => ['type' => 'string']],
-                'required' => ['workflow'],
-            ],
-        ],
-        [
-            'name' => 'workflow_sync_knowledge',
-            'description' => 'Managers only: sync every knowledge_endpoint node in a Workflow to real Knowledge Circles and live shared memory.',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => [
-                    'workflow' => ['type' => 'string'],
-                    'force_redeploy' => ['type' => 'boolean'],
-                ],
-                'required' => ['workflow'],
-            ],
-        ],
-        [
-            'name' => 'workflow_run',
-            'description' => 'Execute a Workflow in dry_run (default safe validation), live (calls active agents), sync_knowledge, or from_node mode.',
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => [
-                    'workflow' => ['type' => 'string'],
-                    'mode' => ['type' => 'string', 'enum' => ['dry_run', 'live', 'sync_knowledge', 'from_node']],
-                    'input' => ['type' => 'string'],
-                    'start_node_id' => ['type' => 'string'],
-                ],
-                'required' => ['workflow'],
             ],
         ],
     ];
@@ -1259,100 +1129,6 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
                 'subject' => $subject,
                 'body' => redact($emailBody),
             ]);
-
-        case 'workflow_list':
-            return ['workflows' => workflow_list($u)];
-
-        case 'workflow_get':
-            $wfRow = wf_resolve((string)($args['workflow'] ?? ''), $u);
-            $wf = workflow_get((string)$wfRow['id'], $u);
-            return [
-                'workflow' => $wf,
-                'validation' => workflow_validate_graph($wf['graph'], wf_agents_map($u), $enabledProviders),
-            ];
-
-        case 'workflow_create':
-            $wf = workflow_create($u, [
-                'name' => (string)($args['name'] ?? 'New Workflow'),
-                'description' => (string)($args['description'] ?? ''),
-                'template_id' => !empty($args['template_id']) ? (string)$args['template_id'] : null,
-                'graph' => is_array($args['graph'] ?? null) ? $args['graph'] : null,
-            ]);
-            if (isset($GLOBALS['af_turn_wf_events']) && is_array($GLOBALS['af_turn_wf_events'])) {
-                $GLOBALS['af_turn_wf_events'][] = ['tool' => 'workflow_create', 'workflow_id' => $wf['id'], 'ops' => [['op' => 'set_graph']]];
-            }
-            return ['status' => 'created', 'workflow' => $wf];
-
-        case 'workflow_apply_ops':
-            $wfRow = wf_resolve((string)($args['workflow'] ?? ''), $u);
-            $ops = $args['ops'] ?? null;
-            if (!is_array($ops) || $ops === []) {
-                api_fail(422, 'Provide a non-empty ops array.');
-            }
-            if (!empty($args['require_approval'])) {
-                return mcp_create_proposal($ctx, null, 'workflow', "Update workflow: {$wfRow['name']}", "Apply " . count($ops) . " graph operation(s) to '{$wfRow['name']}'.", [
-                    'workflow_id' => (string)$wfRow['id'],
-                    'workflow_name' => (string)$wfRow['name'],
-                    'mode' => 'ops',
-                    'ops' => $ops,
-                ]);
-            }
-            $res = workflow_patch_ops((string)$wfRow['id'], $u, $ops);
-            if (isset($GLOBALS['af_turn_wf_events']) && is_array($GLOBALS['af_turn_wf_events'])) {
-                $GLOBALS['af_turn_wf_events'][] = ['tool' => 'workflow_apply_ops', 'workflow_id' => (string)$wfRow['id'], 'ops' => $ops];
-            }
-            return ['status' => 'applied', 'workflow_id' => (string)$wfRow['id'], 'applied' => $res['applied'], 'validation' => $res['validation'], 'version' => $res['workflow']['version']];
-
-        case 'workflow_set_graph':
-            $wfRow = wf_resolve((string)($args['workflow'] ?? ''), $u);
-            $g = $args['graph'] ?? null;
-            if (!is_array($g)) {
-                api_fail(422, 'Provide a graph object with nodes, edges, and groups.');
-            }
-            if (!empty($args['require_approval'])) {
-                return mcp_create_proposal($ctx, null, 'workflow', "Replace graph: {$wfRow['name']}", "Replace nodes & edges of '{$wfRow['name']}'.", [
-                    'workflow_id' => (string)$wfRow['id'],
-                    'workflow_name' => (string)$wfRow['name'],
-                    'mode' => 'set_graph',
-                    'graph' => $g,
-                ]);
-            }
-            $saved = workflow_save((string)$wfRow['id'], $u, ['graph' => $g]);
-            if (isset($GLOBALS['af_turn_wf_events']) && is_array($GLOBALS['af_turn_wf_events'])) {
-                $GLOBALS['af_turn_wf_events'][] = ['tool' => 'workflow_set_graph', 'workflow_id' => (string)$saved['id'], 'ops' => [['op' => 'set_graph']]];
-            }
-            return ['status' => 'updated', 'workflow_id' => (string)$saved['id'], 'version' => $saved['version'], 'validation' => workflow_validate_graph($saved['graph'], wf_agents_map($u), $enabledProviders)];
-
-        case 'workflow_validate':
-            $wfRow = wf_resolve((string)($args['workflow'] ?? ''), $u);
-            $g = json_decode((string)$wfRow['graph'], true) ?: [];
-            if (isset($GLOBALS['af_turn_wf_events']) && is_array($GLOBALS['af_turn_wf_events'])) {
-                $GLOBALS['af_turn_wf_events'][] = ['tool' => 'workflow_validate', 'workflow_id' => (string)$wfRow['id'], 'ops' => [['op' => 'validate']]];
-            }
-            return workflow_validate_graph($g, wf_agents_map($u), $enabledProviders);
-
-        case 'workflow_sync_knowledge':
-            $wfRow = wf_resolve((string)($args['workflow'] ?? ''), $u);
-            $syncRes = workflow_sync_knowledge_endpoints((string)$wfRow['id'], $u, !empty($args['force_redeploy']));
-            if (isset($GLOBALS['af_turn_wf_events']) && is_array($GLOBALS['af_turn_wf_events'])) {
-                $GLOBALS['af_turn_wf_events'][] = ['tool' => 'workflow_sync_knowledge', 'workflow_id' => (string)$wfRow['id'], 'ops' => [['op' => 'sync_knowledge']]];
-            }
-            return $syncRes;
-
-        case 'workflow_run':
-            $wfRow = wf_resolve((string)($args['workflow'] ?? ''), $u);
-            $mode = in_array((string)($args['mode'] ?? 'dry_run'), ['live', 'dry_run', 'sync_knowledge', 'from_node'], true)
-                ? (string)($args['mode'] ?? 'dry_run')
-                : 'dry_run';
-            $runRes = workflow_execute((string)$wfRow['id'], $u, [
-                'mode' => $mode,
-                'input' => (string)($args['input'] ?? ''),
-                'start_node_id' => is_string($args['start_node_id'] ?? null) ? $args['start_node_id'] : null,
-            ], $enabledProviders);
-            if (isset($GLOBALS['af_turn_wf_events']) && is_array($GLOBALS['af_turn_wf_events'])) {
-                $GLOBALS['af_turn_wf_events'][] = ['tool' => 'workflow_run', 'workflow_id' => (string)$wfRow['id'], 'ops' => [['op' => 'run', 'mode' => $mode]]];
-            }
-            return $runRes;
 
         default:
             api_fail(404, "Unknown MCP tool: $name");
