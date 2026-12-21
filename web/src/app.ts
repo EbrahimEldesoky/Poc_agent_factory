@@ -3,7 +3,7 @@
 type AgentState = 'starting' | 'active' | 'unhealthy' | 'stopping' | 'inactive' | 'failed' | 'delete_failed';
 type JobType = 'create' | 'enable' | 'disable' | 'delete' | 'reconfigure';
 type Runtime = 'openclaw' | 'hermes';
-type ViewName = 'agents' | 'workflow' | 'company' | 'skills' | 'providers' | 'agentfather' | 'team' | 'knowledge' | 'fine-tuning';
+type ViewName = 'agents' | 'company' | 'skills' | 'providers' | 'agentfather' | 'team' | 'knowledge' | 'fine-tuning';
 
 interface TeamMember { id: string; email: string; name: string; role: 'manager' | 'employee'; agents: number; must_change_password: boolean }
 
@@ -131,7 +131,7 @@ interface AfProposal {
   id: string;
   chat_id: string;
   agent_id: string | null;
-  action_type: 'create' | 'edit' | 'skills' | 'features' | 'switch' | 'redeploy' | 'delete' | 'email_send' | 'workflow';
+  action_type: 'create' | 'edit' | 'skills' | 'features' | 'switch' | 'redeploy' | 'delete' | 'email_send';
   title: string;
   summary: string;
   payload: Record<string, unknown>;
@@ -537,20 +537,16 @@ function showView(view: ViewName): void {
   syncNavActiveState($('#nav-knowledge'), view === 'knowledge');
   $('#view-fine-tuning').hidden = view !== 'fine-tuning';
   syncNavActiveState($('#nav-fine-tuning'), view === 'fine-tuning');
-  $('#view-workflow').hidden = view !== 'workflow';
-  syncNavActiveState($('#nav-workflow'), view === 'workflow');
-  $('#shell').classList.toggle('is-workflow-view', view === 'workflow');
   $('#view-agentfather').hidden = view !== 'agentfather';
   $('#af-head-controls').hidden = view !== 'agentfather';
   syncNavActiveState($('#nav-agents'), view === 'agents');
   syncNavActiveState($('#nav-providers'), view === 'providers');
   syncNavActiveState($('#side-new-chat'), view === 'agentfather');
-  if (prevView === 'workflow' && view !== 'workflow') window.afWorkflow?.onRouteLeave();
   if (prevView !== view) renderAfSessions();
   if (view !== 'agents' && side) closeSide();
   if (view !== 'providers' && activeConnectorModal !== 'whatsapp') stopWaPoll();
   else syncWaPoll();
-  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : view === 'team' ? '#team' : view === 'knowledge' ? '#knowledge' : view === 'fine-tuning' ? '#fine-tuning' : view === 'workflow' ? '#agent-studio' : '#agents';
+  const hash = view === 'providers' ? '#providers' : view === 'agentfather' ? '#agent-father' : view === 'company' ? '#company' : view === 'skills' ? '#skills' : view === 'team' ? '#team' : view === 'knowledge' ? '#knowledge' : view === 'fine-tuning' ? '#fine-tuning' : '#agents';
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + hash);
 }
 
@@ -1737,11 +1733,8 @@ function renderAgents(): void {
 async function refresh(): Promise<void> {
   try {
     const res = await api<Agent[]>('/agents');
-    const prevSig = agents.map((a) => `${a.id}:${a.name}:${a.state}:${a.model}:${a.runtime}`).join('|');
     agents = Array.isArray(res) ? res : [];
-    const nextSig = agents.map((a) => `${a.id}:${a.name}:${a.state}:${a.model}:${a.runtime}`).join('|');
     renderAgents();
-    if (prevSig !== nextSig) window.afWorkflow?.onAgentsChanged();
   } catch (e) {
     console.error(e);
     renderAgents();
@@ -1819,10 +1812,6 @@ function renderProposalDetails(p: AfProposal): string {
     if (pay.to) rows.push(['To', String(pay.to)]);
     if (pay.subject) rows.push(['Subject', String(pay.subject)]);
     if (pay.body) rows.push(['Message', String(pay.body)]);
-  } else if (p.action_type === 'workflow') {
-    if (pay.workflow_name) rows.push(['Workflow', String(pay.workflow_name)]);
-    if (pay.mode) rows.push(['Mode', String(pay.mode)]);
-    if (Array.isArray(pay.ops)) rows.push(['Operations', `${pay.ops.length} graph change(s)`]);
   }
   if (!rows.length) return '';
   return `<dl class="af-prop-details">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
@@ -3341,7 +3330,6 @@ function renderCmdSearch(query: string): void {
   const views: Array<{label: string; sub: string; action: string}> = [
     {label: 'Agent Father', sub: 'Orchestrator workspace', action: 'view:agent-father'},
     {label: 'Agents', sub: `${agents.length} agent(s)`, action: 'view:agents'},
-    {label: 'Studio', sub: 'Environment · Agent Father Studio', action: 'view:agent-studio'},
     {label: 'Company', sub: company?.name || 'Business profile', action: 'view:company'},
     {label: 'Skills & Tools', sub: 'Capabilities library', action: 'view:skills'},
     {label: 'Model providers', sub: 'API keys, Father LLM & channels', action: 'view:providers'},
@@ -6062,48 +6050,8 @@ ftView.addEventListener('drop', (e) => {
   if (files.length) void ftUploadFiles(files);
 });
 
-function openWorkflowView(): void {
-  showView('workflow');
-  if (window.afWorkflow) {
-    void window.afWorkflow.open();
-  }
-}
-
-window.afHost = {
-  api: <T>(path: string, opts?: {method?: string; body?: unknown}) => api<T>(path, opts),
-  esc: (s: string) => esc(s),
-  isManager: () => isManager(),
-  getUserEmail: () => userEmail,
-  navigate: (hash: string) => syncRoute(hash),
-  showToast: (msg: string) => showShareToast(msg, '', null),
-  refreshAgents: () => refresh(),
-  ensureAfChat: async () => {
-    try {
-      if (afChat) return afChat;
-      const savedId = loadSavedAfChatId();
-      if (savedId) {
-        try {
-          const c = await api<AfChat>(`/agent-father/chats/${savedId}`);
-          setAfChat(c);
-          return c;
-        } catch {
-          saveActiveAfChatId(null);
-        }
-      }
-      const created = await api<AfChat>('/agent-father/chats');
-      setAfChat(created);
-      return created;
-    } catch {
-      return null;
-    }
-  },
-  applyProposal: async (id: string) => { await applyAfProposal(id); },
-  rejectProposal: async (id: string) => { await rejectAfProposal(id); },
-};
-
 function syncRoute(hash: string): void {
   if (hash === '#agents') showView('agents');
-  else if (hash === '#agent-studio' || hash === '#workflow' || hash === '#workflows') openWorkflowView();
   else if (hash === '#company') openCompany();
   else if (hash === '#skills') void openSkills();
   else if (hash === '#providers') void openProviders();
@@ -6125,7 +6073,7 @@ void (async () => {
   }
 
   const initialHash = location.hash;
-  if (initialHash === '#agents' || initialHash === '#agent-studio' || initialHash === '#workflow' || initialHash === '#workflows' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers' || initialHash === '#team' || initialHash === '#knowledge' || initialHash === '#fine-tuning') {
+  if (initialHash === '#agents' || initialHash === '#company' || initialHash === '#skills' || initialHash === '#providers' || initialHash === '#team' || initialHash === '#knowledge' || initialHash === '#fine-tuning') {
     $('#view-agentfather').hidden = true;
   }
   try {

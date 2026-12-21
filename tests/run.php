@@ -15,7 +15,6 @@ require_once __DIR__ . '/../api/src/team.php';
 require_once __DIR__ . '/../api/src/knowledge.php';
 require_once __DIR__ . '/../api/src/fine_tuning.php';
 require_once __DIR__ . '/../api/src/agentfather_activity.php';
-require_once __DIR__ . '/../api/src/workflow.php';
 require_once __DIR__ . '/../broker/lib.php';
 
 $passed = 0;
@@ -3224,102 +3223,6 @@ test('fine tuning RAG: BM25 ranking, RRF fusion, reranking, context builder, ded
     // Services fail soft: unreachable embeddings/Qdrant yield null, never an exception.
     assert_true(fine_tune_embed_texts(['hello'], 2) === null, 'embeddings helper fails soft');
     assert_true(fine_tune_dense_scores('t', 'a', 'r', [['id' => 1, 'seq' => 1, 'dense_indexed' => false]], 'query') === null, 'dense scores are null when chunks are not dense-indexed');
-});
-
-// ---------------------------------------------------------------- Workflow visual graph engine tests
-test('workflow catalog, port compatibility, and bidirectional Knowledge Endpoint sharing', function () {
-    $defs = workflow_node_def_map();
-    foreach (['agent', 'agent_draft', 'agent_router', 'agent_switch', 'knowledge_endpoint', 'knowledge_circle',
-        'knowledge_doc', 'shared_memory', 'trigger_manual', 'trigger_telegram', 'trigger_whatsapp',
-        'output_preview', 'output_dispatch', 'skill_attach', 'tool_config', 'feature_config',
-        'model_provider', 'fine_tune_corpus', 'fine_tune_retrieve', 'fine_tune_train',
-        'conn_github', 'conn_email', 'conn_browser', 'company_profile', 'team_assign',
-        'logic_prompt_template', 'logic_condition', 'logic_merge', 'markdown_note'] as $t) {
-        assert_true(isset($defs[$t]), "node definition exists for $t");
-    }
-
-    assert_true(workflow_port_compatible('knowledge', 'knowledge'));
-    assert_true(workflow_port_compatible('prompt', 'context'));
-    assert_true(!workflow_port_compatible('model', 'skills'), 'model port must not wire into skills port');
-
-    // Bidirectional Knowledge Endpoint loop between two agents MUST validate as cycle-free.
-    $a1 = '11111111-1111-4111-8111-111111111111';
-    $a2 = '22222222-2222-4222-8222-222222222222';
-    $tpl = workflow_templates([
-        ['id' => $a1, 'name' => 'Sales', 'runtime' => 'openclaw', 'model' => 'claude-sonnet-4-6'],
-        ['id' => $a2, 'name' => 'Support', 'runtime' => 'hermes', 'model' => 'gemini-3-8-flash'],
-    ])[0];
-    $val = workflow_validate_graph($tpl['graph']);
-    assert_true($val['valid'], 'shared-knowledge-hub template must validate cleanly with mutual Knowledge Endpoint links');
-    assert_eq([], $val['cycle_node_ids']);
-    assert_true($val['binding_edges'] >= 4 && $val['execution_edges'] >= 2, 'separates binding and execution planes');
-
-    // Real execution-plane cycle (prompt loop between two agents) MUST fail validation.
-    $cyclic = [
-        'nodes' => [
-            ['id' => 'a', 'type' => 'agent', 'title' => 'A', 'config' => ['agent_id' => $a1]],
-            ['id' => 'b', 'type' => 'agent', 'title' => 'B', 'config' => ['agent_id' => $a2]],
-        ],
-        'edges' => [
-            ['id' => 'e1', 'source' => 'a', 'source_port' => 'response', 'target' => 'b', 'target_port' => 'prompt'],
-            ['id' => 'e2', 'source' => 'b', 'source_port' => 'response', 'target' => 'a', 'target_port' => 'prompt'],
-        ],
-        'groups' => [],
-    ];
-    $cVal = workflow_validate_graph($cyclic);
-    assert_true(!$cVal['valid'] && count($cVal['cycle_node_ids']) === 2, 'prompt cycle is caught');
-});
-
-test('workflow_apply_ops supports full Agent Father editing, replace_agent_node, groups, and auto_layout', function () {
-    $a1 = '11111111-1111-4111-8111-111111111111';
-    $a2 = '22222222-2222-4222-8222-222222222222';
-    $agents = [
-        $a1 => ['id' => $a1, 'name' => 'Alpha', 'runtime' => 'openclaw', 'model' => 'claude-sonnet-4-6', 'state' => 'active'],
-        $a2 => ['id' => $a2, 'name' => 'Beta', 'runtime' => 'hermes', 'model' => 'gemini-3-8-flash', 'state' => 'active'],
-    ];
-    $res = workflow_apply_ops(['nodes' => [], 'edges' => [], 'groups' => []], [
-        ['op' => 'add_node', 'id' => 'in', 'type' => 'trigger_manual'],
-        ['op' => 'add_node', 'id' => 'ag', 'type' => 'agent', 'agent' => 'Alpha'],
-        ['op' => 'add_node', 'id' => 'ke', 'type' => 'knowledge_endpoint', 'config' => ['endpoint_name' => 'Ops Hub']],
-        ['op' => 'add_node', 'id' => 'out', 'type' => 'output_preview'],
-        ['op' => 'connect_edge', 'source' => 'in', 'target' => 'ag'],
-        ['op' => 'connect_edge', 'source' => 'ag', 'source_port' => 'knowledge_out', 'target' => 'ke', 'target_port' => 'sources'],
-        ['op' => 'connect_edge', 'source' => 'ke', 'source_port' => 'shared_knowledge', 'target' => 'ag', 'target_port' => 'knowledge'],
-        ['op' => 'connect_edge', 'source' => 'ag', 'source_port' => 'response', 'target' => 'out', 'target_port' => 'prompt'],
-        ['op' => 'replace_agent_node', 'node_id' => 'ag', 'agent' => 'Beta'],
-        ['op' => 'add_group', 'id' => 'g1', 'title' => 'Core', 'color' => 'blue'],
-        ['op' => 'auto_layout'],
-    ], $agents);
-    assert_true($res['validation']['valid'], 'applied graph validates cleanly');
-    assert_eq(4, count($res['graph']['nodes']));
-    assert_eq(4, count($res['graph']['edges']));
-    assert_eq(1, count($res['graph']['groups']));
-    $agNode = array_values(array_filter($res['graph']['nodes'], fn($n) => $n['id'] === 'ag'))[0];
-    assert_eq('Beta', $agNode['title']);
-    assert_eq($a2, $agNode['config']['agent_id']);
-    assert_eq('hermes', $agNode['config']['runtime']);
-
-    // Safe condition & interpolation helpers (no eval).
-    assert_true(wf_eval_condition('contains', 'Urgent Order', 'urgent', false));
-    assert_true(!wf_eval_condition('contains', 'Urgent Order', 'urgent', true));
-    assert_true(wf_eval_condition('is_empty', '   ', ''));
-    assert_eq('Hello Nova!', wf_interpolate('Hello {{name}}!', ['name' => 'Nova']));
-
-    // Invalid edge ports fail cleanly.
-    assert_throws(HttpError::class, fn() => workflow_apply_ops($res['graph'], [
-        ['op' => 'add_node', 'id' => 'm1', 'type' => 'model_provider'],
-        ['op' => 'connect_edge', 'source' => 'm1', 'source_port' => 'model', 'target' => 'ag', 'target_port' => 'skills'],
-    ], $agents), 422);
-});
-
-test('workflow MCP tools are registered and Agent Father SOUL.md documents Workflow control', function () {
-    $names = array_column(af_mcp_tools(), 'name');
-    foreach (['workflow_list', 'workflow_get', 'workflow_create', 'workflow_apply_ops', 'workflow_set_graph',
-        'workflow_validate', 'workflow_sync_knowledge', 'workflow_run'] as $tool) {
-        assert_true(in_array($tool, $names, true), "MCP tool $tool registered");
-    }
-    $soul = af_soul_md();
-    assert_true(str_contains($soul, 'workflow_apply_ops') && str_contains($soul, 'knowledge_endpoint'), 'SOUL.md documents Workflow & Knowledge Endpoints');
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";

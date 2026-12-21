@@ -7,7 +7,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Libre+Baskerville:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
-<link rel="stylesheet" href="/workflow.css">
 </head>
 <body>
 <div class="shell" id="shell">
@@ -91,18 +90,6 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.9-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="17" cy="9" r="2.4"/><path d="M15.6 14.4c2.3.1 4.2 1.6 4.9 4.1"/></svg>
           </span>
           <span class="side-lbl">Team</span>
-        </a>
-      </div>
-
-      <div class="side-divider" aria-hidden="true"></div>
-
-      <div class="side-group" role="group" aria-labelledby="side-grp-environment">
-        <div class="side-group-title" id="side-grp-environment">Environment</div>
-        <a class="side-item side-nav-item" href="#agent-studio" id="nav-workflow" data-tooltip="Studio">
-          <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="4" width="6" height="6" rx="1.5"/><rect x="9" y="14" width="6" height="6" rx="1.5"/><path d="M9 7h6M6 10v2a2 2 0 0 0 2 2h1M18 10v2a2 2 0 0 1-2 2h-1"/></svg>
-          </span>
-          <span class="side-lbl">Studio</span>
         </a>
       </div>
 
@@ -367,8 +354,6 @@
             <p class="muted small prov-foot">Keys are stored encrypted/isolated in the deployment broker's secrets store and validated directly with the provider. Never stored in Postgres or shown again.</p>
           </div>
         </div>
-
-        <div id="view-workflow" class="wf-workspace" hidden></div>
 
         <div id="view-agentfather" class="af-workspace is-hero">
           <div class="af-setup-wrap">
@@ -637,6 +622,5 @@
 
 <script src="/qrcode.js"></script>
 <script src="/app.js"></script>
-<script src="/workflow.js"></script>
 </body>
 </html>

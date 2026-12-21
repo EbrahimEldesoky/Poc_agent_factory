@@ -124,10 +124,10 @@ DO $$ BEGIN
 END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agentfather_proposals_action_type_check'
-                 AND pg_get_constraintdef(oid) LIKE '%workflow%') THEN
+                 AND pg_get_constraintdef(oid) LIKE '%email_send%') THEN
     ALTER TABLE agentfather_proposals DROP CONSTRAINT IF EXISTS agentfather_proposals_action_type_check;
     ALTER TABLE agentfather_proposals ADD CONSTRAINT agentfather_proposals_action_type_check
-      CHECK (action_type IN ('create','edit','skills','features','switch','redeploy','delete','email_send','workflow'));
+      CHECK (action_type IN ('create','edit','skills','features','switch','redeploy','delete','email_send'));
   END IF;
 END $$;
 -- Company profile per account (tenant): every agent of the company is told who it works for.
@@ -238,37 +238,6 @@ ALTER TABLE fine_tune_chunks ADD COLUMN IF NOT EXISTS filename text NOT NULL DEF
 ALTER TABLE fine_tune_chunks ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT '';
 ALTER TABLE fine_tune_chunks ADD COLUMN IF NOT EXISTS dense_indexed boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS fine_tune_chunks_hash ON fine_tune_chunks (run_id, content_hash);
--- Visual Workflows: ComfyUI-style multi-agent graphs, Knowledge Endpoints, and execution runs.
-CREATE TABLE IF NOT EXISTS workflows (
-  id uuid PRIMARY KEY,
-  tenant_id uuid NOT NULL,
-  owner_user_id uuid,
-  name text NOT NULL,
-  description text NOT NULL DEFAULT '',
-  graph jsonb NOT NULL DEFAULT '{"nodes":[],"edges":[],"groups":[],"viewport":{"x":0,"y":0,"zoom":1},"settings":{}}'::jsonb,
-  version integer NOT NULL DEFAULT 1,
-  last_run_at timestamptz,
-  last_run_status text,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS workflows_tenant_updated ON workflows (tenant_id, updated_at DESC);
-CREATE TABLE IF NOT EXISTS workflow_runs (
-  id uuid PRIMARY KEY,
-  workflow_id uuid NOT NULL,
-  tenant_id uuid NOT NULL,
-  triggered_by uuid,
-  mode text NOT NULL CHECK (mode IN ('live','dry_run','sync_knowledge','from_node')),
-  status text NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled')),
-  input_text text NOT NULL DEFAULT '',
-  node_states jsonb NOT NULL DEFAULT '{}'::jsonb,
-  outputs jsonb NOT NULL DEFAULT '{}'::jsonb,
-  error text,
-  started_at timestamptz NOT NULL DEFAULT now(),
-  finished_at timestamptz,
-  duration_ms integer
-);
-CREATE INDEX IF NOT EXISTS workflow_runs_wf ON workflow_runs (workflow_id, started_at DESC);
 SQL;
 
 /** @internal Allows tests to inject a mock/fake PDO instance. */

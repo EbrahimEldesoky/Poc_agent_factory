@@ -18,7 +18,6 @@ require_once __DIR__ . '/../src/team.php';
 require_once __DIR__ . '/../src/knowledge.php';
 require_once __DIR__ . '/../src/fine_tuning.php';
 require_once __DIR__ . '/../src/connectors.php';
-require_once __DIR__ . '/../src/workflow.php';
 
 const COOKIE = 'af_session';
 const PROVIDER_IDS = ['anthropic', 'gemini', 'groq', 'tavily']; // tavily: web search key (Hermes agents)
@@ -545,58 +544,6 @@ if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/apply')) {
     json_out(fine_tune_apply($u, $m[1]));
 }
 
-// ---------------------------------------------------------------- workflows (visual multi-agent node graph)
-if ($route('GET', '/api/workflows/catalog')) {
-    json_out(workflow_catalog($u, enabled_providers()));
-}
-if ($route('GET', '/api/workflows')) {
-    json_out(workflow_list($u));
-}
-if ($route('POST', '/api/workflows')) {
-    $GLOBALS['af_enabled_providers'] = enabled_providers();
-    json_out(workflow_create($u, body()), 201);
-}
-if ($route('GET', '/api/workflows/([0-9a-f-]+)')) {
-    json_out(workflow_get($m[1], $u));
-}
-if ($route('PUT', '/api/workflows/([0-9a-f-]+)')) {
-    json_out(workflow_save($m[1], $u, body()));
-}
-if ($route('DELETE', '/api/workflows/([0-9a-f-]+)')) {
-    json_out(workflow_delete($m[1], $u));
-}
-if ($route('POST', '/api/workflows/([0-9a-f-]+)/duplicate')) {
-    json_out(workflow_duplicate($m[1], $u), 201);
-}
-if ($route('POST', '/api/workflows/([0-9a-f-]+)/ops')) {
-    $b = body();
-    $ops = $b['ops'] ?? null;
-    if (!is_array($ops) || $ops === []) {
-        fail(422, 'Provide a non-empty ops array.');
-    }
-    json_out(workflow_patch_ops($m[1], $u, $ops));
-}
-if ($route('POST', '/api/workflows/([0-9a-f-]+)/validate')) {
-    $wf = workflow_get($m[1], $u);
-    $b = optional_body();
-    $g = isset($b['graph']) && is_array($b['graph']) ? $b['graph'] : $wf['graph'];
-    json_out(workflow_validate_graph($g, wf_agents_map($u), enabled_providers()));
-}
-if ($route('POST', '/api/workflows/([0-9a-f-]+)/sync-knowledge')) {
-    $b = optional_body();
-    json_out(workflow_sync_knowledge_endpoints($m[1], $u, !empty($b['force_redeploy'])));
-}
-if ($route('POST', '/api/workflows/([0-9a-f-]+)/run')) {
-    $b = optional_body();
-    json_out(workflow_execute($m[1], $u, $b, enabled_providers()));
-}
-if ($route('GET', '/api/workflows/([0-9a-f-]+)/runs')) {
-    json_out(wf_runs_list($m[1], $u));
-}
-if ($route('POST', '/api/workflows/runs/([0-9a-f-]+)/cancel')) {
-    json_out(wf_run_cancel($m[1], $u));
-}
-
 if ($route('GET', '/api/agents/([0-9a-f-]+)')) {
     $a = get_agent($m[1], $u);
     json_out(agent_detail_payload($a, $u));
@@ -760,8 +707,7 @@ if ($route('DELETE', '/api/agent-father/chats/([0-9a-f-]+)')) {
 if ($route('POST', '/api/agent-father/chats/([0-9a-f-]+)/messages')) {
     $b = body();
     $msg = is_string($b['message'] ?? null) ? $b['message'] : '';
-    $wfCtx = is_array($b['workflow_context'] ?? null) ? $b['workflow_context'] : null;
-    json_out(af_chat_send_message($m[1], $u, $msg, $wfCtx));
+    json_out(af_chat_send_message($m[1], $u, $msg));
 }
 
 if ($route('POST', '/api/voice/transcribe')) {
