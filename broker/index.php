@@ -380,7 +380,7 @@ if ($route('POST', '/agents/([0-9a-f-]+)/create')) {
             'Labels' => $labels + ['af.runtime' => $man['runtime']],
             'Healthcheck' => [
                 'Test' => $spec['health'],
-                'Interval' => 3_000_000_000, 'Timeout' => 5_000_000_000, 'Retries' => 3, 'StartPeriod' => 5_000_000_000,
+                ...AGENT_HEALTHCHECK_TIMING,
             ],
             'HostConfig' => [
                 // Fixed by the platform, never by the request.
@@ -419,7 +419,8 @@ if ($route('POST', '/agents/([0-9a-f-]+)/start')) {
         fail(404, 'Container does not exist.');
     }
     docker_ok('POST', "/containers/$cname/start");
-    $deadline = time() + 120;
+    // OpenClaw runs its own `doctor --fix` before listening, which can take over 2 min on a busy host.
+    $deadline = time() + 240;
     while (time() < $deadline) {
         $st = container($cname)['State'] ?? [];
         if (($st['Health']['Status'] ?? '') === 'healthy') {
@@ -431,7 +432,7 @@ if ($route('POST', '/agents/([0-9a-f-]+)/start')) {
         }
         sleep(1);
     }
-    fail(504, 'Agent runtime did not become healthy within 120 seconds.');
+    fail(504, 'Agent runtime did not become healthy within 240 seconds.');
 }
 
 if ($route('POST', '/agents/([0-9a-f-]+)/stop')) {

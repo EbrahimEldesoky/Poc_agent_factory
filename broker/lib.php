@@ -1,6 +1,16 @@
 <?php
 declare(strict_types=1);
 
+/**
+ * Health check timing of every agent container. Each check starts a new process in the container
+ * (node or python), so checking every 3 s kept the machine busy for nothing: now every 30 s once
+ * running, and every 2 s only while the agent starts (StartInterval), so creation is not slower.
+ */
+const AGENT_HEALTHCHECK_TIMING = [
+    'Interval' => 30_000_000_000, 'Timeout' => 5_000_000_000, 'Retries' => 3,
+    'StartPeriod' => 180_000_000_000, 'StartInterval' => 2_000_000_000,
+];
+
 require_once __DIR__ . '/connectors.php';
 
 const SECRETS_DIR = '/secrets';
@@ -2518,7 +2528,7 @@ function ensure_agentfather_runtime(
         'Cmd' => ['gateway', 'run', '--no-supervise'],
         'Healthcheck' => [
             'Test' => ['CMD', 'python3', '-c', "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8642/health', timeout=2)"],
-            'Interval' => 3_000_000_000, 'Timeout' => 5_000_000_000, 'Retries' => 5, 'StartPeriod' => 5_000_000_000,
+            ...AGENT_HEALTHCHECK_TIMING,
         ],
         'HostConfig' => [
             'NanoCpus' => 1_000_000_000, 'Memory' => 2 * 1024 ** 3, 'PidsLimit' => 512,

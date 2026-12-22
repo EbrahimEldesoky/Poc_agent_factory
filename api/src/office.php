@@ -20,6 +20,8 @@ const OFFICE_TURN_TIMEOUT = 600;
 const OFFICE_COMPLETED_HOLD = 45;
 /** Live data older than this means the activity feed is not reaching us. */
 const OFFICE_LIVE_MAX_AGE = 30;
+/** Seconds between two activity reads of an agent that has been quiet for a few reads. */
+const OFFICE_IDLE_POLL = 20;
 
 /** Tools that browse or search the web are shown as "Searching" (with their real query/URL). */
 function office_is_search_tool(?string $tool): bool
@@ -48,11 +50,24 @@ function office_search_target(array $meta): array
 /** Pulls new events from every running agent into agent_activity (called by the worker). */
 function office_ingest(): int
 {
+    // Adaptive polling (each read starts a process in the agent's container): every 2 s while the
+    // agent is busy or was just written to, backing off to every OFFICE_IDLE_POLL s when it is quiet.
+    static $nextPoll = [];
+    static $quiet = [];
+    $now = microtime(true);
+    $hot = array_flip(array_column(q(
+        "SELECT DISTINCT agent_id FROM events WHERE agent_id IS NOT NULL AND timestamp > now() - interval '90 seconds'"
+    ), 'agent_id'));
     $added = 0;
     $rows = q("SELECT a.id, a.tenant_id, COALESCE(c.cursor, '0') AS cursor FROM agents a
                LEFT JOIN agent_activity_cursor c ON c.agent_id = a.id
                WHERE a.state IN ('active', 'unhealthy')");
     foreach ($rows as $a) {
+        $id = $a['id'];
+        if (!isset($hot[$id]) && ($nextPoll[$id] ?? 0) > $now) {
+            continue;
+        }
+        $nextPoll[$id] = $now + 10; // retried in 10 s if the read fails
         try {
             $res = broker('GET', "/agents/{$a['id']}/activity", null, ['after' => $a['cursor']], 30);
         } catch (StepError $e) {
@@ -89,6 +104,8 @@ function office_ingest(): int
             );
             $added += count($done);
         }
+        $quiet[$id] = !empty($res['events']) ? 0 : ($quiet[$id] ?? 0) + 1;
+        $nextPoll[$id] = $now + ($quiet[$id] < 3 ? 2 : OFFICE_IDLE_POLL);
         q(
             "INSERT INTO agent_activity_cursor(agent_id, cursor, live, checked_at, error) VALUES (?, ?, true, now(), NULL)
              ON CONFLICT (agent_id) DO UPDATE SET cursor=EXCLUDED.cursor, live=true, checked_at=now(), error=NULL",

@@ -15,7 +15,6 @@ if ($recovered > 0) {
 }
 fwrite(STDERR, "worker started\n");
 $lastReconcile = 0.0;
-$lastActivity = 0.0;
 while (true) {
     try {
         if ($job = claim_job()) {
@@ -23,12 +22,7 @@ while (true) {
             run_job($job);
             continue;
         }
-        // Real activity for the 3D office: every 2 s, between jobs.
-        if (microtime(true) - $lastActivity > 2) {
-            office_ingest();
-            office_ingest_agentfather();
-            $lastActivity = microtime(true);
-        }
+        // Agent activity (3D office, shared memory) is read by the separate "activity" service.
         if (microtime(true) - $lastReconcile > 5) {
             recover_interrupted_jobs(false);
             reconcile();

@@ -141,6 +141,25 @@ services:
     networks: [platform]
     restart: unless-stopped
 
+  # Activity reader: what each agent really does, for the 3D office and shared memory. Separate from the
+  # worker so that a long job (an agent creation) never freezes the office's live view.
+  activity:
+    build: ./api
+    command: ["php", "src/activity.php"]
+    mem_limit: 128m
+    cpus: 0.25
+    environment:
+      DATABASE_URL: postgresql://agentfactory:${POSTGRES_PASSWORD:-}@db:5432/agentfactory
+      BROKER_URL: http://broker:8100
+      BROKER_TOKEN: ${BROKER_TOKEN:-}
+      OWNER_EMAIL: ${OWNER_EMAIL:-owner@acme.test}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-}
+    depends_on:
+      db: { condition: service_healthy }
+      broker: { condition: service_healthy }
+    networks: [platform]
+    restart: unless-stopped
+
   # Learner: shares what agents learn in their conversations with their knowledge circle (shared memory).
   learner:
     build: ./api

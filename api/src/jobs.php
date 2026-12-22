@@ -22,8 +22,8 @@ function broker_handler(?callable $override = null, bool $replace = false): ?cal
     return $handler;
 }
 
-/** Default wait for a broker call; covers create plus the 120 s health check of start. */
-const BROKER_TIMEOUT = 150;
+/** Default wait for a broker call; covers create plus the 240 s health check of start. */
+const BROKER_TIMEOUT = 270;
 /** Image pulls: the broker gives Docker 600 s, the API waits a bit longer so it never gives up first. */
 const BROKER_PULL_TIMEOUT = 660;
 /** A job's lease must outlast the broker call of its current step, or recovery would re-run it. */
