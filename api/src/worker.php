@@ -3,8 +3,7 @@ declare(strict_types=1);
 /* Job worker: a long-running CLI process (compose service "worker", same image as the API). */
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/jobs.php';
-require_once __DIR__ . '/agentfather_activity.php';
-require_once __DIR__ . '/agent_activity.php';
+require_once __DIR__ . '/office.php';
 require_once __DIR__ . '/knowledge.php';
 require_once __DIR__ . '/fine_tuning.php';
 
@@ -24,10 +23,10 @@ while (true) {
             run_job($job);
             continue;
         }
-        // Agent Father activity feeds the workspace status indicator.
+        // Real activity for the 3D office: every 2 s, between jobs.
         if (microtime(true) - $lastActivity > 2) {
-            ingest_agent_activity();
-            agentfather_activity_ingest();
+            office_ingest();
+            office_ingest_agentfather();
             $lastActivity = microtime(true);
         }
         if (microtime(true) - $lastReconcile > 5) {

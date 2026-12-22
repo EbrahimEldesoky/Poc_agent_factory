@@ -14,7 +14,7 @@ require_once __DIR__ . '/../api/src/security.php';
 require_once __DIR__ . '/../api/src/team.php';
 require_once __DIR__ . '/../api/src/knowledge.php';
 require_once __DIR__ . '/../api/src/fine_tuning.php';
-require_once __DIR__ . '/../api/src/agentfather_activity.php';
+require_once __DIR__ . '/../api/src/office.php';
 require_once __DIR__ . '/../broker/lib.php';
 
 $passed = 0;
@@ -1005,6 +1005,35 @@ test('a failed delete switches the agent off and only Delete can retry it', func
     assert_throws(HttpError::class, fn() => switch_job_type('delete_failed', true), 409);
 });
 
+test('office status comes only from the platform state and real events', function () {
+    $now = 1_800_000_000;
+    $ev = fn(string $kind, int $age, array $meta = []) => ['kind' => $kind, 'ts' => $now - $age, 'meta' => $meta];
+    // Platform state wins: a switched-off or failing agent never looks busy.
+    assert_eq('paused', office_status('inactive', $ev('task.started', 1), true, $now)['status']);
+    assert_eq('unavailable', office_status('unhealthy', $ev('agent.thinking', 1), true, $now)['status']);
+    assert_eq('failed', office_status('delete_failed', null, false, $now)['status']);
+    // No live feed: say so instead of guessing.
+    assert_eq('unavailable', office_status('active', $ev('agent.thinking', 1), false, $now)['status']);
+    // Live, real events.
+    assert_eq('waiting', office_status('active', null, true, $now)['status']);
+    assert_eq('thinking', office_status('active', $ev('task.started', 3), true, $now)['status']);
+    assert_eq('thinking', office_status('active', $ev('agent.thinking', 3, ['reasoning' => true]), true, $now)['status']);
+    assert_eq('working', office_status('active', $ev('agent.action_started', 2, ['tool' => 'read_file']), true, $now)['status']);
+    assert_eq('searching', office_status('active', $ev('agent.action_started', 2, ['tool' => 'web_search']), true, $now)['status']);
+    assert_eq('completed', office_status('active', $ev('agent.completed', 5), true, $now)['status']);
+    assert_eq('waiting', office_status('active', $ev('agent.completed', OFFICE_COMPLETED_HOLD + 1), true, $now)['status']);
+    assert_eq('failed', office_status('active', $ev('agent.failed', 5), true, $now)['status']);
+    // A turn that never finished does not stay "thinking" forever.
+    assert_eq('waiting', office_status('active', $ev('task.started', OFFICE_TURN_TIMEOUT + 1), true, $now)['status']);
+});
+
+test('office search details come from the tool arguments, never invented', function () {
+    assert_eq(['query' => 'travel agencies albania', 'url' => null], office_search_target(['args' => '{"query":"travel agencies albania"}']));
+    assert_eq(['query' => null, 'url' => 'https://example.org'], office_search_target(['args' => '{"url":"https://example.org"}']));
+    assert_eq(['query' => null, 'url' => null], office_search_target(['args' => 'not json']));
+    assert_true(office_is_search_tool('web_fetch') && !office_is_search_tool('read_file') && !office_is_search_tool(null));
+});
+
 test('broker validates what the activity reader returns', function () {
     $out = json_encode(['cursor' => '42', 'events' => [
         ['key' => 'm:1', 'ts' => 1, 'kind' => 'task.started', 'text' => 'hi', 'meta' => []],
@@ -1024,6 +1053,73 @@ test('broker validates what the activity reader returns', function () {
     assert_eq('42', $res['cursor']);
     assert_eq(['task.started'], array_column($res['events'], 'kind'));
     assert_throws(RuntimeException::class, fn() => read_activity('af-agent-x', 'other', '0', 'u', $transport));
+});
+
+test('office messages: real reply parsing for both runtimes', function () {
+    $frame = fn(string $data) => chr(1) . "\0\0\0" . pack('N', strlen($data)) . $data;
+    $mk = function (string $stdout, int $exit = 0) use ($frame): callable {
+        return function (string $method, string $path, mixed $body = null) use ($stdout, $exit, $frame): array {
+            if (str_ends_with($path, '/exec')) {
+                // The message is one argv element, never a shell string.
+                assert_true(!in_array('sh', $body['Cmd'], true), 'no shell');
+                return [201, '{"Id":"e1"}'];
+            }
+            return str_ends_with($path, '/start') ? [200, $frame($stdout)] : [200, json_encode(['ExitCode' => $exit])];
+        };
+    };
+    $oc = '[gateway] noise' . "\n" . json_encode(['status' => 'ok', 'result' => ['payloads' => [['text' => 'Bonjour'], ['text' => 'Je suis Alex']]]]);
+    assert_eq("Bonjour\n\nJe suis Alex", message_agent('c', 'openclaw', 'Hi', '1000:1000', $mk($oc)));
+    // OpenClaw answers through its gateway's HTTP endpoint (a tiny node request, never a second OpenClaw process).
+    $http = json_encode(['status' => 200, 'body' => json_encode(['choices' => [['message' => ['content' => 'Bonjour par HTTP']]]])]);
+    assert_eq('Bonjour par HTTP', message_agent('c', 'openclaw', 'Hi', '1000:1000', $mk($http)));
+    $calls = [];
+    $fallback = function (string $method, string $path, mixed $body = null) use (&$calls, $frame, $oc): array {
+        if (str_ends_with($path, '/exec')) {
+            $calls[] = $body['Cmd'][0];
+            return [201, json_encode(['Id' => 'e' . count($calls)])];
+        }
+        if (str_ends_with($path, '/start')) {
+            return [200, $frame(end($calls) === 'node' ? json_encode(['status' => 404, 'body' => 'Not Found']) : $oc)];
+        }
+        return [200, '{"ExitCode":0}'];
+    };
+    assert_eq("Bonjour\n\nJe suis Alex", message_agent('c', 'openclaw', 'Hi', '1000:1000', $fallback), 'no endpoint yet: falls back to the CLI');
+    assert_eq(['node', 'openclaw'], $calls);
+    assert_eq('Bonjour !', message_agent('c', 'hermes', 'Hi', '10000:10000', $mk("Bonjour !\n\nsession_id: local-abc\n")));
+    assert_throws(RuntimeException::class, fn() => message_agent('c', 'hermes', 'Hi', 'u', $mk("Hermes couldn't start the model connection")));
+    assert_throws(RuntimeException::class, fn() => message_agent('c', 'openclaw', 'Hi', 'u', $mk(json_encode(['status' => 'error', 'summary' => 'x']))));
+    assert_throws(RuntimeException::class, fn() => message_agent('c', 'openclaw', 'Hi', 'u', $mk('', 1)));
+});
+
+test('office messages: refused when empty, a runtime command, agent off, or too many', function () {
+    $sent = 0;
+    $recent = 0;
+    set_pdo(new MockPdo(function (string $sql) use (&$recent): array {
+        if (str_starts_with($sql, "SELECT count(*) AS n FROM events WHERE tenant_id=? AND type='office_message'")) {
+            return ['rows' => [['n' => $recent]]];
+        }
+        return ['rows' => []];
+    }));
+    set_broker_handler(function () use (&$sent): array {
+        $sent++;
+        return ['reply' => 'Hello, my key is sk-ant-abcdefghijklmnopqrstuvwxyz'];
+    });
+    $agent = ['id' => 'a1', 'tenant_id' => 't1', 'name' => 'Alex', 'state' => 'active'];
+    assert_throws(HttpError::class, fn() => office_message($agent, '   '), 422);
+    assert_throws(HttpError::class, fn() => office_message($agent, '/model gpt'), 422);
+    // Meetings get their own session; anything else is refused before reaching the agent.
+    assert_throws(HttpError::class, fn() => office_message($agent, 'hi', 'telegram'), 422);
+    assert_throws(HttpError::class, fn() => office_message($agent, 'hi', 'meet-../../x'), 422);
+    assert_throws(HttpError::class, fn() => office_message($agent, str_repeat('a', 2001)), 422);
+    assert_throws(HttpError::class, fn() => office_message(['state' => 'inactive'] + $agent, 'hi'), 409);
+    $recent = OFFICE_MESSAGES_PER_MINUTE;
+    assert_throws(HttpError::class, fn() => office_message($agent, 'hi'), 429);
+    assert_eq(0, $sent, 'nothing reached the agent');
+    $recent = 0;
+    $out = office_message($agent, 'hi');
+    assert_eq(1, $sent);
+    assert_true(!str_contains($out['reply'], 'sk-ant-'), 'secrets in replies are masked');
+    set_broker_handler(null);
 });
 
 // ---------------------------------------------------------------- 6. Agent Father provider, skills, features, edit, MCP & proposals
@@ -1642,13 +1738,13 @@ test('Agent Father activity is filed under the account that owns the conversatio
                 ['key' => 'm:4', 'ts' => 4, 'kind' => 'task.started', 'text' => 'someone else', 'meta' => ['session' => 'af_unknown']],
             ]];
     });
-    assert_eq(2, agentfather_activity_ingest());
+    assert_eq(2, office_ingest_agentfather());
     set_broker_handler(null);
     assert_eq(['', $tb], $asked);
     assert_eq([$ta, 'chat-a', 'm:1'], array_slice($inserted[0], 0, 3));
     assert_eq([$tb, 'chat-b', "$tb:m:2"], array_slice($inserted[1], 0, 3), 'other accounts get their own event keys');
     assert_true(!isset($inserted[0][3]['session']), 'the session id is not stored');
-    assert_eq('list agents', agentfather_activity_tool('mcp__agent_factory__list_agents'));
+    assert_eq('list agents', office_af_tool('mcp__agent_factory__list_agents'));
 });
 
 test('Agent Father status comes from his real turn, question and proposals', function () {
@@ -1672,24 +1768,24 @@ test('Agent Father status comes from his real turn, question and proposals', fun
         return ['rows' => []];
     }));
     $u = ['id' => 'user-a', 'tenant_id' => 'tenant-a', 'role' => 'owner'];
-    assert_eq('waiting', agentfather_activity_snapshot($u, 0)['status']);
+    assert_eq('waiting', office_agentfather($u, 0)['status']);
     $state['busy'] = true;
-    $out = agentfather_activity_snapshot($u, 0);
+    $out = office_agentfather($u, 0);
     assert_eq('thinking', $out['status']);
     assert_eq('make me a support bot', $out['current_task']);
     $state['last'] = ['kind' => 'agent.action_started', 'meta' => json_encode(['tool' => 'mcp__agent_factory__propose_create_agent'])];
-    assert_eq('Using propose create agent', agentfather_activity_snapshot($u, 0)['status_detail']);
+    assert_eq('Using propose create agent', office_agentfather($u, 0)['status_detail']);
     $state['busy'] = false;
     $state['pending'] = [['id' => 'p1', 'action_type' => 'create', 'title' => 'Create Nova', 'created_at' => 'now']];
-    assert_eq('Waiting for your confirmation', agentfather_activity_snapshot($u, 0)['status_detail']);
+    assert_eq('Waiting for your confirmation', office_agentfather($u, 0)['status_detail']);
     $state['question'] = json_encode(['question' => 'Which language?']);
-    $out = agentfather_activity_snapshot($u, 0);
+    $out = office_agentfather($u, 0);
     assert_eq('Waiting for your answer', $out['status_detail']);
     assert_eq('Which language?', $out['question']);
     $state['question'] = null;
     $state['pending'] = [];
     $state['applied'] = ['title' => 'Create Nova', 'at' => time() - 5, 'applied_at' => gmdate('c')];
-    assert_eq('completed', agentfather_activity_snapshot($u, 0)['status']);
+    assert_eq('completed', office_agentfather($u, 0)['status']);
 });
 
 test('any agent on the shared WhatsApp number: resolve by code, private/stopped refused, per-customer session', function () {

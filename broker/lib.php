@@ -1662,6 +1662,95 @@ function container_logs(string $container, int $tail, ?callable $transport = nul
     return array_map(fn($l) => mb_substr($l, 0, 500), array_slice($lines, -$tail));
 }
 
+/** How long a message from the office may take to be answered (model call included). */
+const AGENT_MESSAGE_TIMEOUT = 120;
+
+/**
+ * Sends one message to a running agent from the 3D office and returns its real reply.
+ * It uses the runtime's own one-shot command inside the container, in a dedicated "office"
+ * session ("office", or one per meeting; separate from Telegram chats), so the agent answers with its own instructions,
+ * model and (absence of) tools. The text is passed as a single argument: no shell involved.
+ */
+function message_agent(string $container, string $runtime, string $text, string $user, ?callable $transport = null, string $session = 'office'): string
+{
+    if (!preg_match('/^[a-z0-9-]{1,40}$/', $session)) {
+        throw new RuntimeException('invalid session');
+    }
+    // OpenClaw: through the gateway's own HTTP endpoint (a second OpenClaw process next to the gateway does
+    // not fit in the container's memory and gets the agent OOM-killed). Agents deployed before have no
+    // endpoint yet: they fall back to the CLI until their next deploy.
+    if ($runtime === 'openclaw') {
+        $reply = openclaw_http_message($container, $text, $user, $transport, $session);
+        if ($reply !== null) {
+            return $reply;
+        }
+    }
+    $cmd = match ($runtime) {
+        'openclaw' => ['openclaw', 'agent', '--session-key', $session, '--json', '--timeout', (string)AGENT_MESSAGE_TIMEOUT, '--message=' . $text],
+        'hermes' => ['hermes', 'chat', '-Q', '--continue', $session, '--create-if-missing', '--query=' . $text],
+        default => throw new RuntimeException("unknown runtime $runtime"),
+    };
+    $out = exec_stdout($container, $cmd, $user, true, $transport, AGENT_MESSAGE_TIMEOUT + 30);
+    if ($runtime === 'openclaw') {
+        $json = json_decode(substr($out, (int)strpos($out, '{')), true);
+        if (!is_array($json) || ($json['status'] ?? '') !== 'ok') {
+            throw new RuntimeException('the agent did not answer: ' . substr(trim((string)($json['summary'] ?? $out)), 0, 200));
+        }
+        $parts = array_filter(array_map(fn($p) => is_array($p) ? (string)($p['text'] ?? '') : '', $json['result']['payloads'] ?? []));
+        $reply = implode("\n\n", $parts);
+    } else {
+        // Hermes prints the answer, a blank line, then "session_id: ...".
+        $reply = trim((string)preg_replace('/\n*session_id:\s*\S+\s*$/', '', trim($out)));
+        if (str_starts_with($reply, "Hermes couldn't")) {
+            throw new RuntimeException('the agent did not answer: ' . substr($reply, 0, 200));
+        }
+    }
+    if (trim($reply) === '') {
+        throw new RuntimeException('the agent returned an empty answer');
+    }
+    return mb_substr(trim($reply), 0, 8000);
+}
+
+/** Runs inside an OpenClaw container: one chat request to its own gateway (loopback, token from its env). */
+const OPENCLAW_HTTP_MESSAGE_JS = <<<'JS'
+(async () => {
+  const [session, text] = process.argv.slice(1);
+  try {
+    const r = await fetch('http://127.0.0.1:18789/v1/chat/completions', {
+      method: 'POST',
+      headers: {'content-type': 'application/json', authorization: 'Bearer ' + process.env.OPENCLAW_GATEWAY_TOKEN, 'x-openclaw-session-key': session},
+      body: JSON.stringify({model: 'openclaw', messages: [{role: 'user', content: text}]}),
+      signal: AbortSignal.timeout(115000),
+    });
+    process.stdout.write(JSON.stringify({status: r.status, body: (await r.text()).slice(0, 40000)}));
+  } catch (e) {
+    process.stdout.write(JSON.stringify({status: 0, body: String(e && e.message || e).slice(0, 300)}));
+  }
+})();
+JS;
+
+/**
+ * Messages an OpenClaw agent through its gateway's chat endpoint (about 50 MB instead of a second
+ * OpenClaw process). Null when the agent was deployed before the endpoint was turned on.
+ */
+function openclaw_http_message(string $container, string $text, string $user, ?callable $transport = null, string $session = 'office'): ?string
+{
+    $out = exec_stdout($container, ['node', '-e', OPENCLAW_HTTP_MESSAGE_JS, $session, $text], $user, false, $transport, AGENT_MESSAGE_TIMEOUT + 10);
+    $res = json_decode(trim($out), true);
+    if (!is_array($res) || in_array($res['status'] ?? 0, [404, 405], true)) {
+        return null;
+    }
+    if (($res['status'] ?? 0) !== 200) {
+        throw new RuntimeException('the agent did not answer (HTTP ' . (int)($res['status'] ?? 0) . ')');
+    }
+    $body = json_decode((string)$res['body'], true);
+    $reply = trim((string)($body['choices'][0]['message']['content'] ?? ''));
+    if ($reply === '') {
+        throw new RuntimeException('the agent returned an empty answer');
+    }
+    return mb_substr($reply, 0, 8000);
+}
+
 /** Pinned image (repo:tag@digest) for a runtime. */
 function runtime_image(string $runtime): string
 {
