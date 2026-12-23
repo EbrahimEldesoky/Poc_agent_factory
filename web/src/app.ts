@@ -5066,14 +5066,13 @@ function knImportListHtml(facts: KnImportFact[]): string {
 }
 
 function knImportAgentChipsHtml(d: KnOverview): string {
-  const items = d.agents
-    .map((a) => ({id: a.id, name: a.name, facts: knFactsForAgent(d, a.id)}))
-    .filter((x) => x.facts.length > 0);
+  const items = d.agents.map((a) => ({id: a.id, name: a.name, facts: knFactsForAgent(d, a.id)}));
   if (items.length === 0) return '';
   return items.map((item) => {
-    const active = knImportAgent === item.id;
+    const empty = item.facts.length === 0;
+    const active = !empty && knImportAgent === item.id;
     const selCount = item.facts.filter((f) => knImportSelected.has(f.id)).length;
-    return `<button type="button" class="kn-import-agent${active ? ' active' : ''}${selCount > 0 ? ' has-sel' : ''}" data-kn-import-agent="${esc(item.id)}" aria-pressed="${active ? 'true' : 'false'}">
+    return `<button type="button" class="kn-import-agent${active ? ' active' : ''}${selCount > 0 ? ' has-sel' : ''}${empty ? ' empty' : ''}" data-kn-import-agent="${esc(item.id)}" aria-pressed="${active ? 'true' : 'false'}"${empty ? ' disabled title="No shared facts yet"' : ''}>
       <span class="kn-import-agent-name">${esc(item.name)}</span>
       <span class="kn-import-agent-cnt">${selCount > 0 ? `${selCount}/${item.facts.length}` : `${item.facts.length}`}</span>
     </button>`;
