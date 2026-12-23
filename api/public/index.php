@@ -502,6 +502,9 @@ if ($route('DELETE', '/api/knowledge/circles/([0-9a-f-]+)')) {
 if ($route('POST', '/api/knowledge/circles/([0-9a-f-]+)/memories')) {
     json_out(knowledge_memory_add_manual($u, $m[1], body()), 201);
 }
+if ($route('PATCH', '/api/knowledge/memories/([0-9a-f-]+)')) {
+    json_out(knowledge_memory_update_visibility($u, $m[1], body()));
+}
 if ($route('DELETE', '/api/knowledge/memories/([0-9a-f-]+)')) {
     json_out(knowledge_memory_forget($u, $m[1]));
 }

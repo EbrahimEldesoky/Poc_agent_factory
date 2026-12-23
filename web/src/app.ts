@@ -4762,7 +4762,7 @@ interface KnAgent {
   id: string; name: string; job: string; state: AgentState; used: number; budget: number; learns: KnLearn[];
   teammates: number; up_to_date: boolean; docs: KnDoc[]; memory: {reviewed_at: string | null; error: string | null; sync?: KnAgentSync | null} | null;
 }
-interface KnFact { id: string; fact: string; by: string | null; created_at: string }
+interface KnFact { id: string; fact: string; by: string | null; hidden_from?: string[]; created_at: string }
 interface KnCircle {
   id: string; name: string; color: string; pool: boolean; memory: boolean; memory_personal: boolean; agents: {id: string; name: string}[]; docs: KnDoc[];
   facts: KnFact[]; facts_total: number; sync?: {synced: number; pending: number; error: number};
@@ -4779,6 +4779,7 @@ let knData: KnOverview | null = null;
 let knEditCircle: string | null = null; // 'new', a circle id, or null
 let knUploadTarget: string | null = null; // "agent:<id>" or "circle:<id>"
 let knNoteOpen: string | null = null;
+let knFactVisOpen: string | null = null; // fact id whose per-agent visibility chips are expanded
 const knBusy = new Map<string, string>(); // target -> what is happening
 
 const knColor = (c: string): string => KN_COLORS[c] ?? KN_COLORS.violet;
@@ -4966,11 +4967,29 @@ function knMemoryBlock(c: KnCircle, manage: boolean): string {
     return manage ? `<p class="muted small kn-mem-off">🧠 Shared memory is off. <button type="button" class="link-btn" data-kn-memory-on="${esc(c.id)}">Turn it on</button>
       so what one agent learns in conversations, the others know too.</p>` : '';
   }
-  const facts = c.facts.map((f) => `<li class="kn-fact">
+  const facts = c.facts.map((f) => {
+    const hidden = new Set(f.hidden_from ?? []);
+    const hiddenNames = c.agents.filter((a) => hidden.has(a.id)).map((a) => a.name);
+    const visOpen = manage && knFactVisOpen === f.id;
+    const hiddenNote = hiddenNames.length
+      ? ` · <span class="kn-fact-hidden">hidden from ${esc(hiddenNames.length <= 2 ? hiddenNames.join(', ') : `${hiddenNames.length} agents`)}</span>`
+      : '';
+    const chips = visOpen && c.agents.length
+      ? `<div class="kn-fact-vis">${c.agents.map((a) => {
+          const isHidden = hidden.has(a.id);
+          return `<button type="button" class="kn-vis-chip${isHidden ? ' hidden' : ''}" data-kn-vis-agent="${esc(a.id)}" data-kn-vis-fact="${esc(f.id)}" title="${isHidden ? `Hidden from ${esc(a.name)} — click to share again` : `Shared with ${esc(a.name)} — click to hide`}">${isHidden ? '🚫' : '✓'} ${esc(a.name)}</button>`;
+        }).join('')}</div>`
+      : '';
+    return `<li class="kn-fact${hiddenNames.length ? ' has-hidden' : ''}">
       <span class="kn-fact-text">${esc(f.fact)}</span>
-      <span class="kn-fact-meta">${f.by ? `learned by ${esc(f.by)}` : 'added by your team'} · ${timeAgo(knIso(f.created_at))}</span>
-      ${manage ? `<button type="button" class="kn-doc-x" data-kn-forget="${esc(f.id)}" aria-label="Forget this">✕</button>` : ''}
-    </li>`).join('');
+      <span class="kn-fact-meta">${f.by ? `learned by ${esc(f.by)}` : 'added by your team'} · ${timeAgo(knIso(f.created_at))}${hiddenNote}</span>
+      ${manage ? `<div class="kn-fact-actions">
+        ${c.agents.length ? `<button type="button" class="kn-vis-btn${hiddenNames.length ? ' active' : ''}" data-kn-vis-toggle="${esc(f.id)}" aria-expanded="${visOpen ? 'true' : 'false'}" title="Hide from specific agents">${hiddenNames.length ? `Hidden (${hiddenNames.length})` : 'Hide'}</button>` : ''}
+        <button type="button" class="kn-doc-x" data-kn-forget="${esc(f.id)}" aria-label="Forget this" title="Delete for all agents">✕</button>
+      </div>` : ''}
+      ${chips}
+    </li>`;
+  }).join('');
   const sync = c.sync;
   const syncBadge = sync && (sync.pending > 0 || sync.error > 0)
     ? `<span class="kn-badge ${sync.error > 0 ? 'bad' : 'warn'}">${sync.error > 0 ? `${sync.error} retrying` : `syncing ${sync.pending}`}</span>`
@@ -5174,9 +5193,42 @@ knView.addEventListener('click', (e) => {
     }
     return;
   }
+  const visToggle = hit('[data-kn-vis-toggle]');
+  if (visToggle) {
+    const fid = visToggle.dataset.knVisToggle ?? '';
+    knFactVisOpen = knFactVisOpen === fid ? null : fid;
+    renderKnCircles();
+    return;
+  }
+  const visAgent = hit<HTMLButtonElement>('[data-kn-vis-agent]');
+  if (visAgent && knData) {
+    const fid = visAgent.dataset.knVisFact ?? '';
+    const aid = visAgent.dataset.knVisAgent ?? '';
+    const factObj = knData.circles.flatMap((c) => c.facts).find((f) => f.id === fid);
+    if (!factObj || !aid) return;
+    const prev = [...(factObj.hidden_from ?? [])];
+    const next = prev.includes(aid) ? prev.filter((x) => x !== aid) : [...prev, aid];
+    // Optimistic update for instant feel; rollback on error.
+    factObj.hidden_from = next;
+    renderKnCircles();
+    void api<{ok: boolean; hidden_from: string[]}>(`/knowledge/memories/${encodeURIComponent(fid)}`, {method: 'PATCH', body: {hidden_from: next}})
+      .then((res) => {
+        factObj.hidden_from = res.hidden_from;
+        showKnError(null);
+        renderKnCircles();
+      })
+      .catch((err) => {
+        factObj.hidden_from = prev;
+        showKnError((err as Error).message);
+        renderKnCircles();
+      });
+    return;
+  }
   const forget = hit('[data-kn-forget]');
   if (forget) {
-    void api(`/knowledge/memories/${encodeURIComponent(forget.dataset.knForget ?? '')}`, {method: 'DELETE'})
+    const fid = forget.dataset.knForget ?? '';
+    if (knFactVisOpen === fid) knFactVisOpen = null;
+    void api(`/knowledge/memories/${encodeURIComponent(fid)}`, {method: 'DELETE'})
       .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
     return;
   }
@@ -5256,7 +5308,7 @@ window.addEventListener('resize', () => { if (currentView === 'knowledge') rende
 // New facts arrive on their own (shared memory): refresh the page while it is open and idle.
 setInterval(() => {
   const typing = knView.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '');
-  if (currentView === 'knowledge' && !document.hidden && knEditCircle === null && knNoteOpen === null && knBusy.size === 0 && !typing) {
+  if (currentView === 'knowledge' && !document.hidden && knEditCircle === null && knNoteOpen === null && knFactVisOpen === null && knBusy.size === 0 && !typing) {
     void loadKnowledge();
   }
 }, 20000);

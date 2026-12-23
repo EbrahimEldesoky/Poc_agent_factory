@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS knowledge_memories (
   created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
 ALTER TABLE knowledge_memories ADD COLUMN IF NOT EXISTS fact_key text NOT NULL DEFAULT '';
 ALTER TABLE knowledge_memories ADD COLUMN IF NOT EXISTS personal boolean NOT NULL DEFAULT false;
+ALTER TABLE knowledge_memories ADD COLUMN IF NOT EXISTS hidden_from jsonb NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS knowledge_memories_circle ON knowledge_memories (circle_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS knowledge_memories_circle_key
   ON knowledge_memories (circle_id, fact_key) WHERE fact_key <> '';
