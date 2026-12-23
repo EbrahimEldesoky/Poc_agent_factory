@@ -517,9 +517,14 @@ function knowledge_overview(array $u): array
         ];
     }
     $facts = [];
-    foreach (q('SELECT m.id, m.circle_id, m.agent_id, m.fact, m.created_at, a.name AS agent_name FROM knowledge_memories m
+    foreach (q('SELECT m.id, m.circle_id, m.agent_id, m.fact, m.hidden_from, m.created_at, a.name AS agent_name FROM knowledge_memories m
                 LEFT JOIN agents a ON a.id = m.agent_id WHERE m.tenant_id=? ORDER BY m.created_at DESC', $u['tenant_id']) as $f) {
-        $facts[$f['circle_id']][] = ['id' => $f['id'], 'fact' => $f['fact'], 'by' => $f['agent_name'], 'created_at' => $f['created_at']];
+        $circleMembers = $data['circles'][$f['circle_id']]['agent_ids'] ?? [];
+        $hidden = array_values(array_intersect(knowledge_hidden_ids($f['hidden_from'] ?? null), $circleMembers));
+        $facts[$f['circle_id']][] = [
+            'id' => $f['id'], 'fact' => $f['fact'], 'by' => $f['agent_name'],
+            'hidden_from' => $hidden, 'created_at' => $f['created_at'],
+        ];
     }
     $circlesOut = [];
     foreach ($data['circles'] as $cid => $c) {
@@ -1016,6 +1021,29 @@ function knowledge_new_facts(array $facts, array $known): array
     return $out;
 }
 
+/** Parses hidden_from (jsonb string, PHP array, or null) into unique agent UUID strings. */
+function knowledge_hidden_ids(mixed $raw): array
+{
+    if (is_string($raw)) {
+        $raw = trim($raw);
+        if ($raw === '' || $raw === '[]') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        $raw = is_array($decoded) ? $decoded : [];
+    }
+    if (!is_array($raw)) {
+        return [];
+    }
+    $out = [];
+    foreach ($raw as $v) {
+        if (is_string($v) && $v !== '') {
+            $out[$v] = true;
+        }
+    }
+    return array_keys($out);
+}
+
 /**
  * The shared memory facts for an agent:
  * - $limitFacts defaults to KNOWLEDGE_MEMORY_PROMPT_FACTS and respects $maxChars for prompt injection.
@@ -1029,17 +1057,22 @@ function knowledge_memory_for_agent(
 ): array {
     $sqlLimit = max(300, $limitFacts * 2);
     $rows = q(
-        'SELECT m.fact, c.name AS circle, a.name AS by_name FROM knowledge_memories m
+        "SELECT m.fact, m.hidden_from, c.name AS circle, a.name AS by_name FROM knowledge_memories m
          JOIN knowledge_circles c ON c.id = m.circle_id AND c.memory
          JOIN knowledge_circle_agents ca ON ca.circle_id = m.circle_id AND ca.agent_id = ?
          LEFT JOIN agents a ON a.id = m.agent_id
-         WHERE m.tenant_id = ? ORDER BY m.created_at DESC LIMIT ' . (int)$sqlLimit,
-        $agentId, $tenantId
+         WHERE m.tenant_id = ?
+           AND NOT (COALESCE(m.hidden_from, '[]'::jsonb) @> jsonb_build_array(?::text))
+         ORDER BY m.created_at DESC LIMIT " . (int)$sqlLimit,
+        $agentId, $tenantId, $agentId
     );
     $out = [];
     $seen = [];
     $chars = 0;
     foreach ($rows as $r) {
+        if (in_array($agentId, knowledge_hidden_ids($r['hidden_from'] ?? null), true)) {
+            continue;
+        }
         $k = knowledge_fact_key($r['fact']);
         if ($k === '' || isset($seen[$k])) {
             continue;
@@ -1577,7 +1610,7 @@ function knowledge_search(array $u, string $query, ?string $agentId = null, int 
         $cids = array_keys($allowedCircleIds);
         $ph = implode(',', array_fill(0, count($cids), '?'));
         $memRows = q(
-            "SELECT m.id, m.circle_id, m.fact, m.created_at, a.name AS agent_name
+            "SELECT m.id, m.circle_id, m.fact, m.hidden_from, m.created_at, a.name AS agent_name
              FROM knowledge_memories m
              LEFT JOIN agents a ON a.id = m.agent_id
              WHERE m.tenant_id = ? AND m.circle_id IN ($ph)
@@ -1586,6 +1619,14 @@ function knowledge_search(array $u, string $query, ?string $agentId = null, int 
         );
         $seenFacts = [];
         foreach ($memRows as $m) {
+            $hidden = knowledge_hidden_ids($m['hidden_from'] ?? null);
+            if ($hidden !== []) {
+                // Only include the fact if at least one targeted agent in this circle can see it.
+                $circleMembers = array_intersect($targetAgentIds, $data['circles'][$m['circle_id']]['agent_ids'] ?? []);
+                if ($circleMembers !== [] && array_diff($circleMembers, $hidden) === []) {
+                    continue;
+                }
+            }
             $fk = knowledge_fact_key($m['fact']);
             if ($fk === '' || isset($seenFacts[$fk])) {
                 continue;
@@ -1626,6 +1667,48 @@ function knowledge_memory_add_manual(array $u, string $circleId, array $b): arra
     }
     $new = knowledge_memory_add($u['tenant_id'], [$c['id']], null, [$fact], $u['id'] ?? null, false);
     return ['added' => count($new), 'sync_queued' => $new !== [] ? count(knowledge_circle_member_ids([$c['id']])) : 0];
+}
+
+/**
+ * Updates which circle members a shared memory fact is hidden from.
+ * The fact stays in the circle (so it is never re-learned and unhidden automatically),
+ * and async live sync is queued ONLY for the agents whose visibility actually changed.
+ */
+function knowledge_memory_update_visibility(array $u, string $id, array $b): array
+{
+    require_manager($u, "change a circle's shared memory");
+    $m = is_uuid($id) ? q1('SELECT * FROM knowledge_memories WHERE id=? AND tenant_id=?', $id, $u['tenant_id']) : null;
+    if (!$m) {
+        api_fail(404, 'Fact not found');
+    }
+    $raw = $b['hidden_from'] ?? null;
+    if (!is_array($raw) || count($raw) > 100) {
+        api_fail(422, 'hidden_from: a list of agent ids');
+    }
+    $circleMembers = knowledge_circle_member_ids([$m['circle_id']]);
+    $memberMap = array_fill_keys($circleMembers, true);
+    $after = [];
+    foreach ($raw as $aid) {
+        $aid = is_string($aid) ? trim($aid) : '';
+        if (!is_uuid($aid) || !isset($memberMap[$aid])) {
+            api_fail(422, 'One of the chosen agents is not in this circle.');
+        }
+        $after[$aid] = true;
+    }
+    $after = array_keys($after);
+    $before = knowledge_hidden_ids($m['hidden_from'] ?? null);
+    $changed = array_values(array_unique([...array_diff($before, $after), ...array_diff($after, $before)]));
+    $json = json_encode($after, JSON_UNESCAPED_UNICODE);
+    tx(function () use ($u, $m, $json, $changed): void {
+        q('UPDATE knowledge_memories SET hidden_from=?::jsonb WHERE id=? AND tenant_id=?', $json, $m['id'], $u['tenant_id']);
+        if ($changed !== []) {
+            knowledge_enqueue_sync($u['tenant_id'], $changed, false);
+        }
+    });
+    if ($changed !== []) {
+        knowledge_notify_sync();
+    }
+    return ['ok' => true, 'id' => $m['id'], 'hidden_from' => $after, 'sync_queued' => count($changed)];
 }
 
 /** Forgets a fact: removed from the circle atomically and queued for async removal from all members. */

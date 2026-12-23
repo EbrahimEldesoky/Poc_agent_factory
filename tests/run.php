@@ -2568,6 +2568,77 @@ test('shared memory async engine: Arabic normalization, per-circle dedup, parall
     ], 600, 120000)));
     $pluginPy = hermes_memory_plugin_files()['plugins/af-shared-memory/__init__.py'];
     assert_true(str_contains($pluginPy, 'shared_memory_facts.json') && str_contains($pluginPy, '_recall_extra'));
+
+    // 6. Per-agent shared memory visibility (hide/block from specific agents without deleting)
+    assert_eq([], knowledge_hidden_ids(null));
+    assert_eq([], knowledge_hidden_ids('[]'));
+    assert_eq([$a2], knowledge_hidden_ids(json_encode([$a2, $a2, ''])));
+    assert_eq([$a1, $a2], knowledge_hidden_ids([$a1, $a2]));
+
+    $memId = '33333333-3333-4333-8333-333333333333';
+    $updatedJson = null;
+    $visEnqueued = [];
+    $visNotified = 0;
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($tid, $c1, $a1, $a2, $a3, $memId, &$updatedJson, &$visEnqueued, &$visNotified): array {
+        if (str_starts_with($sql, 'SELECT * FROM knowledge_memories WHERE id=?')) {
+            return ['rows' => [['id' => $memId, 'tenant_id' => $tid, 'circle_id' => $c1, 'fact' => 'Secret salary rule', 'hidden_from' => json_encode([$a3])]]];
+        }
+        if (str_starts_with($sql, 'SELECT DISTINCT agent_id FROM knowledge_circle_agents')) {
+            return ['rows' => [['agent_id' => $a1], ['agent_id' => $a2], ['agent_id' => $a3]]];
+        }
+        if (str_starts_with($sql, 'UPDATE knowledge_memories SET hidden_from=')) {
+            $updatedJson = $p[0];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO knowledge_sync_queue(')) {
+            $visEnqueued[] = $p[0];
+            return ['rows' => []];
+        }
+        if (str_contains($sql, 'pg_notify')) {
+            $visNotified++;
+            return ['rows' => []];
+        }
+        if (str_contains($sql, 'FROM knowledge_memories m') && str_contains($sql, 'c.memory')) {
+            return ['rows' => [
+                ['fact' => 'Secret salary rule', 'hidden_from' => json_encode([$a2]), 'circle' => 'Team', 'by_name' => 'Lea'],
+                ['fact' => 'Public office hours', 'hidden_from' => '[]', 'circle' => 'Team', 'by_name' => 'Lea'],
+            ]];
+        }
+        if (str_starts_with($sql, 'SELECT id, name, job, channel_account, state, knowledge_hash FROM agents')) {
+            return ['rows' => [
+                ['id' => $a1, 'name' => 'Lea', 'job' => 'Sales', 'channel_account' => '', 'state' => 'active', 'knowledge_hash' => ''],
+                ['id' => $a2, 'name' => 'Sam', 'job' => 'Support', 'channel_account' => '', 'state' => 'active', 'knowledge_hash' => ''],
+            ]];
+        }
+        if (str_starts_with($sql, 'SELECT id, name, color, pool, memory, memory_personal FROM knowledge_circles')) {
+            return ['rows' => [['id' => $c1, 'name' => 'Team', 'color' => 'blue', 'pool' => true, 'memory' => true, 'memory_personal' => false]]];
+        }
+        if (str_starts_with($sql, 'SELECT circle_id, agent_id FROM knowledge_circle_agents')) {
+            return ['rows' => [['circle_id' => $c1, 'agent_id' => $a1], ['circle_id' => $c1, 'agent_id' => $a2]]];
+        }
+        if (str_contains($sql, 'FROM knowledge_memories m')) {
+            return ['rows' => [
+                ['id' => $memId, 'circle_id' => $c1, 'fact' => 'Secret salary rule', 'hidden_from' => json_encode([$a2]), 'created_at' => '2026-01-01', 'agent_name' => 'Lea'],
+            ]];
+        }
+        return ['rows' => []];
+    }));
+
+    $visRes = knowledge_memory_update_visibility($u, $memId, ['hidden_from' => [$a2]]);
+    assert_eq(true, $visRes['ok']);
+    assert_eq([$a2], $visRes['hidden_from']);
+    assert_eq(json_encode([$a2]), $updatedJson);
+    assert_eq([$a3, $a2], $visEnqueued, 'only agents whose visibility changed are queued for sync');
+    assert_eq(1, $visNotified);
+
+    $forA1 = knowledge_memory_for_agent($tid, $a1);
+    $forA2 = knowledge_memory_for_agent($tid, $a2);
+    assert_eq(2, count($forA1), 'agent a1 still sees the fact');
+    assert_eq(1, count($forA2), 'agent a2 does NOT see the hidden fact');
+    assert_eq('Public office hours', $forA2[0]['fact']);
+
+    assert_eq(1, knowledge_search($u, 'salary', $a1)['total'], 'search for a1 finds the fact');
+    assert_eq(0, knowledge_search($u, 'salary', $a2)['total'], 'search for a2 hides the fact');
 });
 
 // ---------------------------------------------------------------- 7. Fine Tuning

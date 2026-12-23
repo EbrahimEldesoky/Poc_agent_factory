@@ -2593,10 +2593,19 @@ dialog h3 { margin: 0 0 8px; }
 .kn-live::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--green); margin-right: 4px; vertical-align: 1px; animation: kn-blink 1.6s ease-in-out infinite; }
 @keyframes kn-blink { 50% { opacity: .25; } }
 .kn-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow: auto; }
-.kn-fact { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; padding: 6px 8px; border-radius: 8px; background: var(--bg-surface-2); font-size: 13px; }
+.kn-fact { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 8px; border-radius: 8px; background: var(--bg-surface-2); font-size: 13px; }
+.kn-fact.has-hidden { border-left: 2px solid var(--amber, #f5bf4f); }
 .kn-fact-text { grid-column: 1; }
 .kn-fact-meta { grid-column: 1; color: var(--muted); font-size: 11.5px; }
-.kn-fact .kn-doc-x { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.kn-fact-hidden { color: var(--amber, #f5bf4f); font-weight: 500; }
+.kn-fact-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; gap: 4px; align-self: center; }
+.kn-vis-btn { border: 1px solid var(--border-default); border-radius: 6px; padding: 2px 7px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; transition: background .12s, color .12s, border-color .12s; }
+.kn-vis-btn:hover { background: var(--bg-hover, rgba(255,255,255,.06)); color: var(--text); }
+.kn-vis-btn.active { border-color: rgba(245, 191, 79, .45); color: var(--amber, #f5bf4f); background: rgba(245, 191, 79, .1); }
+.kn-fact-vis { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; padding-top: 5px; border-top: 1px dashed var(--border-subtle, var(--border-default)); }
+.kn-vis-chip { border: 1px solid var(--border-default); border-radius: 999px; padding: 2px 9px; background: var(--bg-input); color: var(--text); font: inherit; font-size: 11.5px; cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
+.kn-vis-chip:hover { border-color: var(--accent); }
+.kn-vis-chip.hidden { border-color: rgba(245, 191, 79, .45); background: rgba(245, 191, 79, .12); color: var(--amber, #f5bf4f); text-decoration: line-through; }
 .kn-fact-form { display: flex; gap: 6px; }
 .kn-fact-form input { flex: 1; min-width: 0; border: 1px solid var(--border-default); border-radius: 9px; padding: 7px 10px; background: var(--bg-input); color: var(--text); font: inherit; font-size: 13px; outline: none; }
 .kn-mem-off { margin: 6px 0 0; }
