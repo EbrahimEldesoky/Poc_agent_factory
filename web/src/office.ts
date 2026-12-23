@@ -221,6 +221,7 @@ let stairsGroup: THREE.Group | null = null;
 // The building seen from outside: every floor at once, click one to go in.
 let buildingMode = false;
 let tower: Tower | null = null;
+let openedOnce = false;
 let towerSig = '';
 let towerBuiltAt = 0;
 let towerOther: THREE.Group | null = null;
@@ -335,7 +336,7 @@ function rebuild(list: OfficeAgent[]): void {
       const v = defaultView(L);
       camera.position.copy(v.pos);
       controls.target.copy(v.target);
-      intro(v.pos, v.target);
+      // The page opens on the building view (see poll): no swoop onto the first floor.
     }
   }
   layout = L;
@@ -1354,6 +1355,16 @@ async function poll(): Promise<void> {
     rebuild(onFloor());
     if (selected && selected !== FATHER && !seats.has(selected)) closePanel();
     renderFloors();
+    // Opening the 3D office shows the whole building first; click a floor to go in.
+    if (!openedOnce) {
+      openedOnce = true;
+      setBuildingMode(true);
+      // First visit of the session: the camera swoops down onto the building.
+      if (tower) {
+        const v = tower.view(viewW / viewH);
+        intro(v.pos, v.target);
+      }
+    }
   }
   agents = snap.agents;
   $('#empty').hidden = agents.length > 0;
