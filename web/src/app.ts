@@ -4593,14 +4593,15 @@ $('#pw-form').addEventListener('submit', (e) => {
 // ---------------------------------------------------------------- knowledge (files + circles)
 interface KnDoc { id: string; title: string; filename: string; chars: number; created_at: string; agent_id: string | null; circle_id: string | null }
 interface KnLearn { id: string; title: string; source: string; status: 'full' | 'cut' | 'left_out'; chars: number }
+interface KnAgentSync { status: 'pending' | 'syncing' | 'synced' | 'error'; pending: boolean; attempts: number; error: string | null; last_synced_at: string | null }
 interface KnAgent {
   id: string; name: string; job: string; state: AgentState; used: number; budget: number; learns: KnLearn[];
-  teammates: number; up_to_date: boolean; docs: KnDoc[]; memory: {reviewed_at: string | null; error: string | null} | null;
+  teammates: number; up_to_date: boolean; docs: KnDoc[]; memory: {reviewed_at: string | null; error: string | null; sync?: KnAgentSync | null} | null;
 }
 interface KnFact { id: string; fact: string; by: string | null; created_at: string }
 interface KnCircle {
   id: string; name: string; color: string; pool: boolean; memory: boolean; memory_personal: boolean; agents: {id: string; name: string}[]; docs: KnDoc[];
-  facts: KnFact[]; facts_total: number;
+  facts: KnFact[]; facts_total: number; sync?: {synced: number; pending: number; error: number};
 }
 interface KnOverview {
   circles: KnCircle[]; agents: KnAgent[]; can_manage_circles: boolean; budget: number; colors: string[];
@@ -4806,10 +4807,14 @@ function knMemoryBlock(c: KnCircle, manage: boolean): string {
       <span class="kn-fact-meta">${f.by ? `learned by ${esc(f.by)}` : 'added by your team'} · ${timeAgo(knIso(f.created_at))}</span>
       ${manage ? `<button type="button" class="kn-doc-x" data-kn-forget="${esc(f.id)}" aria-label="Forget this">✕</button>` : ''}
     </li>`).join('');
+  const sync = c.sync;
+  const syncBadge = sync && (sync.pending > 0 || sync.error > 0)
+    ? `<span class="kn-badge ${sync.error > 0 ? 'bad' : 'warn'}">${sync.error > 0 ? `${sync.error} retrying` : `syncing ${sync.pending}`}</span>`
+    : `<span class="kn-live">live</span>`;
   return `<div class="kn-memory">
-    <h4>🧠 Shared memory <span class="kn-live">live</span></h4>
+    <h4>🧠 Shared memory ${syncBadge}${manage && sync && (sync.pending > 0 || sync.error > 0) ? ` <button type="button" class="link-btn small" data-kn-circle-sync="${esc(c.id)}">Retry sync</button>` : ''}</h4>
     <p class="small kn-mem-scope">${c.memory_personal ? '👥 Internal team: also what people say about themselves' : '🏢 Business knowledge only (nothing personal about customers)'}</p>
-    <p class="muted small">What ${c.agents.length > 1 ? 'these agents learn' : 'this agent learns'} in conversations is shared with the others within a few minutes, without restarting them.</p>
+    <p class="muted small">What ${c.agents.length > 1 ? 'these agents learn' : 'this agent learns'} in conversations is shared asynchronously with the others in parallel within seconds, without restarting them.</p>
     <ul class="kn-facts">${facts || '<li class="muted small">Nothing learned yet. Talk to one of these agents: the others will know it soon.</li>'}</ul>
     ${c.facts_total > c.facts.length ? `<p class="muted small">… and ${c.facts_total - c.facts.length} older facts.</p>` : ''}
     ${manage ? `<form class="kn-fact-form" data-kn-fact-form="${esc(c.id)}">
@@ -4839,9 +4844,13 @@ function renderKnAgents(): void {
       <div class="kn-meter" title="${esc(knChars(a.used))} of ${esc(knChars(a.budget))}"><i style="width:${pct}%"></i></div>
       <p class="muted small">Knows ${esc(knChars(a.used))} of documents (${pct}% of what it can hold)</p>
       ${circles.length ? `<div class="kn-members">${circles.map((c) => `<span class="kn-chip" style="--kn-c:${knColor(c.color)}">● ${esc(c.name)}${c.memory ? ' 🧠' : ''}</span>`).join('')}</div>` : ''}
-      ${a.memory ? `<p class="small kn-mem-status${a.memory.error ? ' err' : ''}">🧠 ${a.memory.error
+      ${a.memory ? `<p class="small kn-mem-status${a.memory.error || a.memory.sync?.status === 'error' ? ' err' : ''}">🧠 ${a.memory.error
         ? `Could not review its conversations: ${esc(a.memory.error)}`
-        : a.memory.reviewed_at ? `Shares what it learns · last review ${timeAgo(knIso(a.memory.reviewed_at))}` : 'Shares what it learns · first review after its next conversation'}</p>` : ''}
+        : a.memory.sync?.status === 'error'
+          ? `Sync retrying (attempt ${a.memory.sync.attempts}): ${esc(a.memory.sync.error ?? 'temporarily unreachable')}`
+          : a.memory.sync?.pending
+            ? 'Syncing latest shared memory asynchronously…'
+            : a.memory.reviewed_at ? `Shares what it learns · last review ${timeAgo(knIso(a.memory.reviewed_at))}` : 'Shares what it learns · first review after its next conversation'}</p>` : ''}
       <h4>Own files</h4>
       <ul class="kn-docs">${a.docs.map((doc) => knDocRow(doc, true, learnById.get(doc.id))).join('') || '<li class="muted small">None yet.</li>'}</ul>
       ${knDrop(`agent:${a.id}`)}
@@ -5010,6 +5019,12 @@ knView.addEventListener('click', (e) => {
   const memOn = hit('[data-kn-memory-on]');
   if (memOn) {
     void api(`/knowledge/circles/${encodeURIComponent(memOn.dataset.knMemoryOn ?? '')}`, {method: 'PATCH', body: {memory: true}})
+      .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
+    return;
+  }
+  const cSync = hit('[data-kn-circle-sync]');
+  if (cSync) {
+    void api(`/knowledge/circles/${encodeURIComponent(cSync.dataset.knCircleSync ?? '')}/sync`, {method: 'POST'})
       .then(loadKnowledge).catch((err) => showKnError((err as Error).message));
     return;
   }

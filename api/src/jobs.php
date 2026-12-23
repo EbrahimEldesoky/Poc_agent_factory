@@ -67,6 +67,88 @@ function broker(string $method, string $path, ?array $json = null, array $query 
 }
 
 /**
+ * Sends multiple broker HTTP requests concurrently using curl_multi.
+ * Falls back to the injected broker_handler() sequentially when mocked in tests.
+ *
+ * @param array<string, array{method: string, path: string, json?: ?array, query?: array}> $requests keyed by arbitrary id
+ * @return array<string, array{ok: bool, data?: array, error?: string, code?: int}>
+ */
+function broker_multi(array $requests, int $timeout = 20): array
+{
+    if ($requests === []) {
+        return [];
+    }
+    $custom = broker_handler();
+    if ($custom !== null) {
+        $out = [];
+        foreach ($requests as $key => $req) {
+            try {
+                $data = $custom($req['method'], $req['path'], $req['json'] ?? null, $req['query'] ?? [], $timeout);
+                $out[$key] = ['ok' => true, 'data' => is_array($data) ? $data : []];
+            } catch (StepError $e) {
+                $out[$key] = ['ok' => false, 'error' => $e->getMessage(), 'code' => $e->getCode()];
+            }
+        }
+        return $out;
+    }
+
+    $baseUrl = rtrim((string)getenv('BROKER_URL'), '/');
+    $token = (string)getenv('BROKER_TOKEN');
+    $mh = curl_multi_init();
+    $handles = [];
+    foreach ($requests as $key => $req) {
+        $query = $req['query'] ?? [];
+        $url = $baseUrl . $req['path'] . ($query ? '?' . http_build_query($query) : '');
+        $ch = curl_init($url);
+        $headers = ['X-Broker-Token: ' . $token];
+        $opts = [
+            CURLOPT_CUSTOMREQUEST => $req['method'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_CONNECTTIMEOUT => 5,
+        ];
+        if (array_key_exists('json', $req) && $req['json'] !== null) {
+            $headers[] = 'Content-Type: application/json';
+            $opts[CURLOPT_POSTFIELDS] = json_encode($req['json'], JSON_UNESCAPED_UNICODE);
+        }
+        $opts[CURLOPT_HTTPHEADER] = $headers;
+        curl_setopt_array($ch, $opts);
+        curl_multi_add_handle($mh, $ch);
+        $handles[$key] = $ch;
+    }
+
+    $running = null;
+    do {
+        $status = curl_multi_exec($mh, $running);
+        if ($running > 0) {
+            curl_multi_select($mh, 0.25);
+        }
+    } while ($running > 0 && $status === CURLM_OK);
+
+    $out = [];
+    foreach ($handles as $key => $ch) {
+        $body = curl_multi_getcontent($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $err = curl_error($ch);
+        curl_multi_remove_handle($mh, $ch);
+        curl_close($ch);
+        if ($body === false || $code === 0) {
+            $out[$key] = ['ok' => false, 'error' => $err !== '' ? $err : 'Deployment broker unreachable', 'code' => 0];
+            continue;
+        }
+        $data = json_decode((string)$body, true);
+        if ($code >= 400) {
+            $detail = is_array($data) && is_string($data['detail'] ?? null) ? $data['detail'] : "broker error HTTP $code";
+            $out[$key] = ['ok' => false, 'error' => $detail, 'code' => $code];
+            continue;
+        }
+        $out[$key] = ['ok' => true, 'data' => is_array($data) ? $data : []];
+    }
+    curl_multi_close($mh);
+    return $out;
+}
+
+/**
  * Enqueues a job for an agent.
  * Returns null ONLY on unique-index violation (SQLSTATE 23505 on one_active_job_per_agent).
  * Other PDO errors are logged safely and rethrown.

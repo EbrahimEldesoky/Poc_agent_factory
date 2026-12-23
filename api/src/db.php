@@ -192,9 +192,32 @@ ALTER TABLE knowledge_circles ADD COLUMN IF NOT EXISTS memory_personal boolean N
 CREATE TABLE IF NOT EXISTS knowledge_memories (
   id uuid PRIMARY KEY, tenant_id uuid NOT NULL, circle_id uuid NOT NULL, agent_id uuid, fact text NOT NULL,
   created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
-CREATE INDEX IF NOT EXISTS knowledge_memories_circle ON knowledge_memories (circle_id, created_at);
+ALTER TABLE knowledge_memories ADD COLUMN IF NOT EXISTS fact_key text NOT NULL DEFAULT '';
+ALTER TABLE knowledge_memories ADD COLUMN IF NOT EXISTS personal boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS knowledge_memories_circle ON knowledge_memories (circle_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS knowledge_memories_circle_key
+  ON knowledge_memories (circle_id, fact_key) WHERE fact_key <> '';
 CREATE TABLE IF NOT EXISTS knowledge_memory_cursor (
   agent_id uuid PRIMARY KEY, last_id bigint NOT NULL DEFAULT 0, reviewed_at timestamptz, error text);
+ALTER TABLE knowledge_memory_cursor ADD COLUMN IF NOT EXISTS locked_until timestamptz;
+-- Durable async outbox for live shared-memory fan-out across 2, 3, or N agents (at-least-once with backoff).
+CREATE TABLE IF NOT EXISTS knowledge_sync_queue (
+  agent_id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  version bigint NOT NULL DEFAULT 1,
+  synced_version bigint NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','syncing','synced','error')),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  locked_until timestamptz,
+  last_error text,
+  last_synced_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS knowledge_sync_queue_due
+  ON knowledge_sync_queue (next_attempt_at, updated_at)
+  WHERE status IN ('pending','error','syncing');
+CREATE INDEX IF NOT EXISTS knowledge_sync_queue_tenant
+  ON knowledge_sync_queue (tenant_id, status);
 -- Fingerprint of the knowledge an agent learned at its last deploy ('' = none): tells which agents must re-learn.
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS knowledge_hash text NOT NULL DEFAULT '';
 -- Fine tuning: reproducible runs that extract, chunk, index, train, verify and publish a per-agent corpus.
@@ -282,6 +305,29 @@ function q(string $sql, mixed ...$args): array
 function q1(string $sql, mixed ...$args): ?array
 {
     return q($sql, ...$args)[0] ?? null;
+}
+
+/**
+ * Runs $fn inside a database transaction (rolls back on any Throwable).
+ * Falls back safely if already inside a transaction (nested calls share the outer tx).
+ */
+function tx(callable $fn): mixed
+{
+    $db = pdo();
+    if ($db->inTransaction()) {
+        return $fn();
+    }
+    $db->beginTransaction();
+    try {
+        $res = $fn();
+        $db->commit();
+        return $res;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+        throw $e;
+    }
 }
 
 function uuid4(): string

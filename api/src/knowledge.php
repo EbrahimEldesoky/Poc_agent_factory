@@ -24,9 +24,16 @@ const KNOWLEDGE_MEMORY_MARK = '[memory-review]';  // starts the platform's reque
 const KNOWLEDGE_MEMORY_SHOW = 60;          // facts listed per circle on the page
 const KNOWLEDGE_MEMORY_PROMPT_FACTS = 80;  // newest facts written into one agent's instructions
 const KNOWLEDGE_MEMORY_PROMPT_CHARS = 12000;
+const KNOWLEDGE_MEMORY_INDEX_FACTS = 500;  // facts indexed for query-relevant recall on Hermes
 const KNOWLEDGE_MEMORY_FACT_MAX = 300;
-const KNOWLEDGE_MEMORY_INTERVAL = 180;     // seconds between two reviews of the same agent
-const KNOWLEDGE_MEMORY_QUIET = 60;         // seconds of silence before a conversation is reviewed
+const KNOWLEDGE_MEMORY_INTERVAL = 20;      // seconds between two reviews of the same agent (was 180)
+const KNOWLEDGE_MEMORY_QUIET = 8;          // seconds of silence before a conversation is reviewed (was 60)
+const KNOWLEDGE_SYNC_BATCH = 25;           // max agents pushed concurrently per drain cycle
+const KNOWLEDGE_SYNC_TIMEOUT = 20;         // per-agent broker timeout during parallel fan-out
+const KNOWLEDGE_SYNC_MAX_ATTEMPTS = 8;     // exponential backoff retries before pausing as error
+const KNOWLEDGE_SYNC_LEASE_SECONDS = 45;
+const KNOWLEDGE_REVIEW_LEASE_SECONDS = 240;
+const KNOWLEDGE_NOTIFY_CHANNEL = 'knowledge_sync';
 const KNOWLEDGE_COLORS = ['violet', 'blue', 'teal', 'green', 'amber', 'rose'];
 const KNOWLEDGE_TEXT_EXT = ['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'ini', 'html', 'htm'];
 const KNOWLEDGE_EXT = [...KNOWLEDGE_TEXT_EXT, 'pdf', 'docx', 'pptx', 'xlsx', 'odt'];
@@ -480,17 +487,33 @@ function knowledge_overview(array $u): array
     foreach (q('SELECT c.agent_id, c.reviewed_at, c.error FROM knowledge_memory_cursor c JOIN agents a ON a.id = c.agent_id WHERE a.tenant_id=?', $u['tenant_id']) as $r) {
         $reviews[$r['agent_id']] = $r;
     }
+    $syncRows = [];
+    foreach (q('SELECT agent_id, version, synced_version, status, attempts, last_error, last_synced_at, updated_at FROM knowledge_sync_queue WHERE tenant_id=?', $u['tenant_id']) as $s) {
+        $syncRows[$s['agent_id']] = $s;
+    }
     foreach ($visible as $id => $a) {
         $c = knowledge_compile($id, $data);
         $inMemory = (bool)array_filter($data['circles'], fn($ci) => $ci['memory'] && in_array($id, $ci['agent_ids'], true));
         $learned = (string)($a['knowledge_hash'] ?? '');
+        $sr = $syncRows[$id] ?? null;
+        $syncOut = $inMemory ? [
+            'status' => $sr['status'] ?? 'synced',
+            'pending' => $sr ? (int)$sr['version'] > (int)$sr['synced_version'] : false,
+            'attempts' => (int)($sr['attempts'] ?? 0),
+            'error' => $sr['last_error'] ?? null,
+            'last_synced_at' => $sr['last_synced_at'] ?? null,
+        ] : null;
         $agentsOut[] = [
             'id' => $id, 'name' => $a['name'], 'job' => $a['job'], 'state' => $a['state'],
             'used' => $c['used'], 'budget' => KNOWLEDGE_AGENT_BUDGET, 'learns' => $c['docs'],
             'teammates' => count($c['knowledge']['team'] ?? []),
             'up_to_date' => $learned === knowledge_hash($c['knowledge']),
             'docs' => array_values(array_map('knowledge_doc_out', array_filter($data['docs'], fn($d) => ($d['agent_id'] ?? '') === $id))),
-            'memory' => $inMemory ? ['reviewed_at' => $reviews[$id]['reviewed_at'] ?? null, 'error' => $reviews[$id]['error'] ?? null] : null,
+            'memory' => $inMemory ? [
+                'reviewed_at' => $reviews[$id]['reviewed_at'] ?? null,
+                'error' => $reviews[$id]['error'] ?? null,
+                'sync' => $syncOut,
+            ] : null,
         ];
     }
     $facts = [];
@@ -503,11 +526,23 @@ function knowledge_overview(array $u): array
         if (!$manager && !array_intersect($c['agent_ids'], array_keys($visible))) {
             continue;
         }
+        $syncCounts = ['synced' => 0, 'pending' => 0, 'error' => 0];
+        foreach ($c['agent_ids'] as $aid) {
+            $sr = $syncRows[$aid] ?? null;
+            if (!$sr || ($sr['status'] === 'synced' && (int)$sr['version'] <= (int)$sr['synced_version'])) {
+                $syncCounts['synced']++;
+            } elseif ($sr['status'] === 'error') {
+                $syncCounts['error']++;
+            } else {
+                $syncCounts['pending']++;
+            }
+        }
         $circlesOut[] = [
             'id' => $cid, 'name' => $c['name'], 'color' => $c['color'], 'pool' => $c['pool'], 'memory' => $c['memory'], 'memory_personal' => $c['memory_personal'],
             'facts' => array_slice($facts[$cid] ?? [], 0, KNOWLEDGE_MEMORY_SHOW), 'facts_total' => count($facts[$cid] ?? []),
             'agents' => array_values(array_map(fn($id) => ['id' => $id, 'name' => $data['agents'][$id]['name']], $c['agent_ids'])),
             'docs' => array_values(array_map('knowledge_doc_out', array_filter($data['docs'], fn($d) => ($d['circle_id'] ?? '') === $cid))),
+            'sync' => $syncCounts,
         ];
     }
     return [
@@ -684,13 +719,19 @@ function knowledge_circle_create(array $u, array $b): array
         api_fail(409, 'A circle with this name already exists.');
     }
     $id = uuid4();
-    q('INSERT INTO knowledge_circles(id, tenant_id, name, color, pool, memory, memory_personal, created_by) VALUES (?,?,?,?,?,?,?,?)',
-        $id, $u['tenant_id'], $f['name'], $f['color'], $f['pool'], $f['memory'], $f['memory_personal'], $u['id'] ?? null);
-    knowledge_set_circle_agents($u, $id, $ids);
-    if ($f['memory']) {
-        knowledge_memory_start($ids);
+    tx(function () use ($u, $id, $f, $ids): void {
+        q('INSERT INTO knowledge_circles(id, tenant_id, name, color, pool, memory, memory_personal, created_by) VALUES (?,?,?,?,?,?,?,?)',
+            $id, $u['tenant_id'], $f['name'], $f['color'], $f['pool'], $f['memory'], $f['memory_personal'], $u['id'] ?? null);
+        knowledge_set_circle_agents($u, $id, $ids);
+        if ($f['memory']) {
+            knowledge_memory_start($ids);
+            knowledge_enqueue_sync($u['tenant_id'], $ids, false);
+        }
+    });
+    if ($f['memory'] && $ids !== []) {
+        knowledge_notify_sync();
     }
-    return ['id' => $id];
+    return ['id' => $id, 'sync_queued' => $f['memory'] ? count($ids) : 0];
 }
 
 function knowledge_circle_update(array $u, string $id, array $b): array
@@ -701,33 +742,56 @@ function knowledge_circle_update(array $u, string $id, array $b): array
     if (isset($f['name']) && q1('SELECT 1 FROM knowledge_circles WHERE tenant_id=? AND lower(name)=lower(?) AND id<>?', $u['tenant_id'], $f['name'], $c['id'])) {
         api_fail(409, 'A circle with this name already exists.');
     }
-    foreach ($f as $k => $v) {
-        q("UPDATE knowledge_circles SET $k=? WHERE id=? AND tenant_id=?", $v, $c['id'], $u['tenant_id']);
+    $affected = tx(function () use ($u, $c, $f, $b): array {
+        foreach ($f as $k => $v) {
+            q("UPDATE knowledge_circles SET $k=? WHERE id=? AND tenant_id=?", $v, $c['id'], $u['tenant_id']);
+        }
+        $before = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
+        if (array_key_exists('agents', $b)) {
+            knowledge_set_circle_agents($u, $c['id'], knowledge_circle_agents_in($u, $b['agents']));
+        }
+        $after = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
+        if ($f['memory'] ?? knowledge_bool($c['memory'])) {
+            knowledge_memory_start($after);
+        }
+        $all = array_values(array_unique([...$before, ...$after]));
+        // Who knows what changed: queue async shared-memory rewrite for every agent that was or is in the circle.
+        knowledge_enqueue_sync($u['tenant_id'], $all, false);
+        return $all;
+    });
+    if ($affected !== []) {
+        knowledge_notify_sync();
     }
-    $before = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
-    if (array_key_exists('agents', $b)) {
-        knowledge_set_circle_agents($u, $c['id'], knowledge_circle_agents_in($u, $b['agents']));
-    }
-    $after = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
-    if ($f['memory'] ?? knowledge_bool($c['memory'])) {
-        knowledge_memory_start($after);
-    }
-    // Who knows what changed: rewrite the shared memory of every agent that was or is in the circle.
-    knowledge_push_memory($u['tenant_id'], array_values(array_unique([...$before, ...$after])));
-    return ['ok' => true];
+    return ['ok' => true, 'sync_queued' => count($affected)];
 }
 
 function knowledge_circle_delete(array $u, string $id): array
 {
     require_manager($u, 'delete knowledge circles');
     $c = knowledge_circle_row($u, $id);
-    $members = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
-    q('DELETE FROM knowledge_circle_agents WHERE circle_id=?', $c['id']);
-    q('DELETE FROM knowledge_memories WHERE circle_id=? AND tenant_id=?', $c['id'], $u['tenant_id']);
-    q('DELETE FROM knowledge_docs WHERE circle_id=? AND tenant_id=?', $c['id'], $u['tenant_id']);
-    q('DELETE FROM knowledge_circles WHERE id=? AND tenant_id=?', $c['id'], $u['tenant_id']);
-    knowledge_push_memory($u['tenant_id'], $members);
-    return ['ok' => true];
+    $members = tx(function () use ($u, $c): array {
+        $members = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
+        q('DELETE FROM knowledge_circle_agents WHERE circle_id=?', $c['id']);
+        q('DELETE FROM knowledge_memories WHERE circle_id=? AND tenant_id=?', $c['id'], $u['tenant_id']);
+        q('DELETE FROM knowledge_docs WHERE circle_id=? AND tenant_id=?', $c['id'], $u['tenant_id']);
+        q('DELETE FROM knowledge_circles WHERE id=? AND tenant_id=?', $c['id'], $u['tenant_id']);
+        knowledge_enqueue_sync($u['tenant_id'], $members, false);
+        return $members;
+    });
+    if ($members !== []) {
+        knowledge_notify_sync();
+    }
+    return ['ok' => true, 'sync_queued' => count($members)];
+}
+
+/** Forces an immediate async shared-memory sync for all members of a circle. */
+function knowledge_circle_sync_now(array $u, string $id): array
+{
+    require_manager($u, 'sync knowledge circles');
+    $c = knowledge_circle_row($u, $id);
+    $members = knowledge_circle_member_ids([$c['id']]);
+    $queued = knowledge_enqueue_sync($u['tenant_id'], $members, true);
+    return ['ok' => true, 'sync_queued' => $queued];
 }
 
 /**
@@ -897,12 +961,46 @@ function knowledge_parse_facts(string $reply, bool $withKind = false): array
     return $out;
 }
 
-function knowledge_fact_key(string $f): string
+/** Normalizes Arabic and Latin text for reliable deduplication and relevance search. */
+function knowledge_normalize_text(string $s): string
 {
-    return mb_strtolower(preg_replace('/[^\p{L}\p{N}]+/u', '', $f) ?? '');
+    $s = mb_strtolower($s, 'UTF-8');
+    // Remove Arabic diacritics (tashkeel) and tatweel
+    $s = preg_replace('/[\x{0610}-\x{061A}\x{064B}-\x{065F}\x{0670}\x{0640}]/u', '', $s) ?? $s;
+    // Normalize common Arabic character variants
+    $s = str_replace(['أ', 'إ', 'آ', 'ٱ'], 'ا', $s);
+    $s = str_replace(['ى'], 'ي', $s);
+    $s = str_replace(['ة'], 'ه', $s);
+    $s = str_replace(['ؤ'], 'و', $s);
+    $s = str_replace(['ئ'], 'ي', $s);
+    return $s;
 }
 
-/** Facts not already known (compared without case, spaces or punctuation). */
+function knowledge_fact_key(string $f): string
+{
+    return preg_replace('/[^\p{L}\p{N}]+/u', '', knowledge_normalize_text($f)) ?? '';
+}
+
+/** Tokenizes normalized text into unique meaningful terms (Arabic + English). */
+function knowledge_tokens(string $s): array
+{
+    $norm = knowledge_normalize_text($s);
+    $parts = preg_split('/[^\p{L}\p{N}]+/u', $norm, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $stop = ['the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was', 'one', 'our', 'out',
+        'this', 'that', 'with', 'from', 'have', 'what', 'when', 'where', 'who', 'how', 'is', 'in', 'on', 'at', 'to', 'of', 'a', 'an',
+        'في', 'من', 'على', 'الى', 'عن', 'مع', 'هذا', 'هذه', 'ذلك', 'التي', 'الذي', 'كان', 'هو', 'هي', 'ما', 'هل', 'او', 'ثم', 'ان', 'لا'];
+    $stopMap = array_fill_keys($stop, true);
+    $out = [];
+    foreach ($parts as $p) {
+        if (mb_strlen($p) < 2 || isset($stopMap[$p])) {
+            continue;
+        }
+        $out[$p] = true;
+    }
+    return array_keys($out);
+}
+
+/** Facts not already known (compared normalized without case, tashkeel, spaces or punctuation). */
 function knowledge_new_facts(array $facts, array $known): array
 {
     $seen = array_fill_keys(array_map('knowledge_fact_key', $known), true);
@@ -918,15 +1016,24 @@ function knowledge_new_facts(array $facts, array $known): array
     return $out;
 }
 
-/** The shared memory written into an agent's instructions: the newest facts of its memory circles. */
-function knowledge_memory_for_agent(string $tenantId, string $agentId): array
-{
+/**
+ * The shared memory facts for an agent:
+ * - $limitFacts defaults to KNOWLEDGE_MEMORY_PROMPT_FACTS and respects $maxChars for prompt injection.
+ * - Pass higher limits (e.g. KNOWLEDGE_MEMORY_INDEX_FACTS, 0) for full-recall search indexing on Hermes.
+ */
+function knowledge_memory_for_agent(
+    string $tenantId,
+    string $agentId,
+    int $limitFacts = KNOWLEDGE_MEMORY_PROMPT_FACTS,
+    int $maxChars = KNOWLEDGE_MEMORY_PROMPT_CHARS
+): array {
+    $sqlLimit = max(300, $limitFacts * 2);
     $rows = q(
         'SELECT m.fact, c.name AS circle, a.name AS by_name FROM knowledge_memories m
          JOIN knowledge_circles c ON c.id = m.circle_id AND c.memory
          JOIN knowledge_circle_agents ca ON ca.circle_id = m.circle_id AND ca.agent_id = ?
          LEFT JOIN agents a ON a.id = m.agent_id
-         WHERE m.tenant_id = ? ORDER BY m.created_at DESC LIMIT 300',
+         WHERE m.tenant_id = ? ORDER BY m.created_at DESC LIMIT ' . (int)$sqlLimit,
         $agentId, $tenantId
     );
     $out = [];
@@ -934,40 +1041,240 @@ function knowledge_memory_for_agent(string $tenantId, string $agentId): array
     $chars = 0;
     foreach ($rows as $r) {
         $k = knowledge_fact_key($r['fact']);
-        if (isset($seen[$k])) {
+        if ($k === '' || isset($seen[$k])) {
             continue;
         }
-        if (count($out) >= KNOWLEDGE_MEMORY_PROMPT_FACTS || $chars + mb_strlen($r['fact']) > KNOWLEDGE_MEMORY_PROMPT_CHARS) {
+        $flen = mb_strlen($r['fact']);
+        if (count($out) >= $limitFacts || ($maxChars > 0 && $chars + $flen > $maxChars)) {
             break;
         }
         $seen[$k] = true;
-        $chars += mb_strlen($r['fact']);
+        $chars += $flen;
         $out[] = ['fact' => $r['fact'], 'by' => mb_substr((string)($r['by_name'] ?: 'your team'), 0, 40), 'circle' => mb_substr($r['circle'], 0, 40)];
     }
     return array_reverse($out);
 }
 
-/** Rewrites the shared memory of running agents, live (stopped ones get it at their next deploy). */
+/** Builds the broker PUT /agents/{id}/shared-memory payload for one agent. */
+function knowledge_memory_payload(string $tenantId, string $agentId): array
+{
+    $circles = knowledge_memory_circles_of($agentId);
+    $allFacts = knowledge_memory_for_agent($tenantId, $agentId, KNOWLEDGE_MEMORY_INDEX_FACTS, 0);
+    $promptFacts = [];
+    $chars = 0;
+    foreach (array_reverse($allFacts) as $f) {
+        $flen = mb_strlen($f['fact']);
+        if (count($promptFacts) >= KNOWLEDGE_MEMORY_PROMPT_FACTS || $chars + $flen > KNOWLEDGE_MEMORY_PROMPT_CHARS) {
+            break;
+        }
+        $chars += $flen;
+        $promptFacts[] = $f;
+    }
+    $promptFacts = array_reverse($promptFacts);
+    return [
+        'facts' => $promptFacts,
+        'all_facts' => $allFacts,
+        'circles' => array_column($circles, 'name'),
+        'personal' => (bool)array_filter($circles, fn($c) => knowledge_bool($c['memory_personal'] ?? false)),
+    ];
+}
+
+/**
+ * Fires a lightweight PostgreSQL NOTIFY event so the learner daemon wakes up immediately
+ * (sub-second latency instead of waiting for a sleep interval). Best-effort; never throws.
+ */
+function knowledge_notify_sync(): void
+{
+    try {
+        q("SELECT pg_notify(?, 'sync')", KNOWLEDGE_NOTIFY_CHANNEL);
+    } catch (Throwable) {
+        // Ignored on mock PDOs or transient notify errors; learner poll loop still drains the queue.
+    }
+}
+
+/**
+ * Enqueues async shared-memory sync for the given agents by atomically bumping their target version
+ * in knowledge_sync_queue. Multiple updates before the learner wakes coalesce into a single push.
+ */
+function knowledge_enqueue_sync(string $tenantId, array $agentIds, bool $notify = true): int
+{
+    $unique = array_values(array_unique(array_filter(array_map('strval', $agentIds), fn($id) => $id !== '')));
+    if ($unique === []) {
+        return 0;
+    }
+    foreach ($unique as $aid) {
+        q(
+            "INSERT INTO knowledge_sync_queue(agent_id, tenant_id, version, synced_version, status, attempts, next_attempt_at, last_error, updated_at)
+             VALUES (?, ?, 1, 0, 'pending', 0, now(), NULL, now())
+             ON CONFLICT (agent_id) DO UPDATE SET
+               tenant_id = EXCLUDED.tenant_id,
+               version = knowledge_sync_queue.version + 1,
+               status = 'pending',
+               attempts = 0,
+               next_attempt_at = now(),
+               last_error = NULL,
+               updated_at = now()",
+            $aid, $tenantId
+        );
+    }
+    if ($notify) {
+        knowledge_notify_sync();
+    }
+    return count($unique);
+}
+
+/** Exponential backoff in seconds: 2, 4, 8, 16, 30, 60... */
+function knowledge_retry_delay_seconds(int $attempts): int
+{
+    $delays = [2, 4, 8, 16, 30, 60];
+    $idx = max(0, min(count($delays) - 1, $attempts - 1));
+    return $delays[$idx];
+}
+
+/**
+ * Rewrites the shared memory of running agents concurrently (parallel curl_multi fan-out).
+ * Kept for direct callers / tests; production write paths use knowledge_enqueue_sync() + knowledge_sync_drain().
+ */
 function knowledge_push_memory(string $tenantId, array $agentIds): array
 {
-    $pushed = [];
-    foreach (array_values(array_unique($agentIds)) as $aid) {
+    $unique = array_values(array_unique(array_filter(array_map('strval', $agentIds), fn($id) => $id !== '')));
+    if ($unique === []) {
+        return [];
+    }
+    $requests = [];
+    foreach ($unique as $aid) {
         $a = q1('SELECT id, state FROM agents WHERE id=? AND tenant_id=?', $aid, $tenantId);
         if (!$a || !in_array($a['state'], ['active', 'unhealthy'], true)) {
             continue;
         }
-        try {
-            broker('PUT', "/agents/$aid/shared-memory", [
-                'facts' => knowledge_memory_for_agent($tenantId, $aid),
-                'circles' => array_column(knowledge_memory_circles_of($aid), 'name'),
-                'personal' => knowledge_memory_personal($aid),
-            ], [], 40);
+        $requests[$aid] = [
+            'method' => 'PUT',
+            'path' => "/agents/$aid/shared-memory",
+            'json' => knowledge_memory_payload($tenantId, $aid),
+        ];
+    }
+    if ($requests === []) {
+        return [];
+    }
+    $results = broker_multi($requests, KNOWLEDGE_SYNC_TIMEOUT);
+    $pushed = [];
+    foreach ($results as $aid => $res) {
+        if ($res['ok']) {
             $pushed[] = $aid;
-        } catch (StepError $e) {
-            error_log("shared memory push to agent $aid failed: " . $e->getMessage());
+        } else {
+            error_log("shared memory push to agent $aid failed: " . ($res['error'] ?? 'unknown error'));
         }
     }
     return $pushed;
+}
+
+/**
+ * Drains pending shared-memory sync jobs in parallel batches.
+ * Safe for multiple concurrent learner replicas via FOR UPDATE SKIP LOCKED leases.
+ * Returns ['synced' => int, 'failed' => int, 'skipped' => int].
+ */
+function knowledge_sync_drain(int $batchSize = KNOWLEDGE_SYNC_BATCH): array
+{
+    $lease = max(10, KNOWLEDGE_SYNC_LEASE_SECONDS);
+    $claimed = q(
+        "WITH due AS (
+            SELECT agent_id FROM knowledge_sync_queue
+            WHERE status IN ('pending', 'error', 'syncing')
+              AND version > synced_version
+              AND attempts < ?
+              AND next_attempt_at <= now()
+              AND (locked_until IS NULL OR locked_until < now())
+            ORDER BY updated_at ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE knowledge_sync_queue q
+        SET status = 'syncing',
+            locked_until = now() + (? * interval '1 second'),
+            updated_at = now()
+        FROM due
+        WHERE q.agent_id = due.agent_id
+        RETURNING q.agent_id, q.tenant_id, q.version, q.attempts",
+        KNOWLEDGE_SYNC_MAX_ATTEMPTS,
+        $batchSize,
+        $lease
+    );
+    if ($claimed === []) {
+        return ['synced' => 0, 'failed' => 0, 'skipped' => 0];
+    }
+
+    $requests = [];
+    $meta = [];
+    $skipped = 0;
+    foreach ($claimed as $row) {
+        $aid = (string)$row['agent_id'];
+        $tid = (string)$row['tenant_id'];
+        $ver = (int)$row['version'];
+        $a = q1('SELECT id, state FROM agents WHERE id=? AND tenant_id=?', $aid, $tid);
+        if (!$a || $a['state'] === 'deleted') {
+            q("UPDATE knowledge_sync_queue SET synced_version=GREATEST(synced_version, ?), status='synced', locked_until=NULL, last_error=NULL, last_synced_at=now(), updated_at=now() WHERE agent_id=?",
+                $ver, $aid);
+            $skipped++;
+            continue;
+        }
+        if (!in_array($a['state'], ['active', 'unhealthy'], true)) {
+            // Stopped/starting agent: keep pending without burning retry attempts; it receives full memory on deploy.
+            q("UPDATE knowledge_sync_queue SET status='pending', locked_until=NULL, next_attempt_at=now() + interval '15 seconds', updated_at=now() WHERE agent_id=?", $aid);
+            $skipped++;
+            continue;
+        }
+        $meta[$aid] = ['version' => $ver, 'attempts' => (int)$row['attempts']];
+        $requests[$aid] = [
+            'method' => 'PUT',
+            'path' => "/agents/$aid/shared-memory",
+            'json' => knowledge_memory_payload($tid, $aid),
+        ];
+    }
+
+    if ($requests === []) {
+        return ['synced' => 0, 'failed' => 0, 'skipped' => $skipped];
+    }
+
+    $results = broker_multi($requests, KNOWLEDGE_SYNC_TIMEOUT);
+    $synced = 0;
+    $failed = 0;
+    foreach ($results as $aid => $res) {
+        $ver = $meta[$aid]['version'];
+        if ($res['ok']) {
+            // If version bumped again while this push was in flight, status automatically returns to 'pending'!
+            q(
+                "UPDATE knowledge_sync_queue
+                 SET synced_version = GREATEST(synced_version, ?),
+                     status = CASE WHEN version > GREATEST(synced_version, ?) THEN 'pending' ELSE 'synced' END,
+                     attempts = CASE WHEN version > GREATEST(synced_version, ?) THEN attempts ELSE 0 END,
+                     locked_until = NULL,
+                     last_error = NULL,
+                     last_synced_at = now(),
+                     updated_at = now()
+                 WHERE agent_id = ?",
+                $ver, $ver, $ver, $aid
+            );
+            $synced++;
+        } else {
+            $nextAttempts = $meta[$aid]['attempts'] + 1;
+            $delay = knowledge_retry_delay_seconds($nextAttempts);
+            $err = mb_substr((string)($res['error'] ?? 'sync failed'), 0, 300);
+            q(
+                "UPDATE knowledge_sync_queue
+                 SET status = 'error',
+                     attempts = ?,
+                     next_attempt_at = now() + (? * interval '1 second'),
+                     locked_until = NULL,
+                     last_error = ?,
+                     updated_at = now()
+                 WHERE agent_id = ?",
+                $nextAttempts, $delay, $err, $aid
+            );
+            error_log("async shared memory sync to agent $aid failed (attempt $nextAttempts): $err");
+            $failed++;
+        }
+    }
+    return ['synced' => $synced, 'failed' => $failed, 'skipped' => $skipped];
 }
 
 /** Starts reviewing these agents from their last 2 hours of conversations (no-op when already started). */
@@ -997,70 +1304,112 @@ function knowledge_memory_personal(string $agentId): bool
 
 function knowledge_circle_member_ids(array $circleIds): array
 {
-    $ids = [];
-    foreach ($circleIds as $cid) {
-        foreach (q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $cid) as $r) {
-            $ids[$r['agent_id']] = true;
-        }
+    if ($circleIds === []) {
+        return [];
     }
-    return array_keys($ids);
-}
-
-/** Stores facts in circles and shares them live with every member. Returns the facts that were new. */
-function knowledge_memory_add(string $tenantId, array $circleIds, ?string $agentId, array $facts, ?string $userId = null): array
-{
-    $known = [];
-    foreach ($circleIds as $cid) {
-        foreach (q('SELECT fact FROM knowledge_memories WHERE circle_id=?', $cid) as $r) {
-            $known[] = $r['fact'];
-        }
-    }
-    $new = knowledge_new_facts($facts, $known);
-    foreach ($circleIds as $cid) {
-        foreach ($new as $f) {
-            q('INSERT INTO knowledge_memories(id, tenant_id, circle_id, agent_id, fact, created_by) VALUES (?,?,?,?,?,?)',
-                uuid4(), $tenantId, $cid, $agentId, $f, $userId);
-        }
-    }
-    if ($new !== []) {
-        knowledge_push_memory($tenantId, knowledge_circle_member_ids($circleIds));
-    }
-    return $new;
+    $placeholders = implode(',', array_fill(0, count($circleIds), '?'));
+    $rows = q("SELECT DISTINCT agent_id FROM knowledge_circle_agents WHERE circle_id IN ($placeholders)", ...$circleIds);
+    return array_column($rows, 'agent_id');
 }
 
 /**
- * One pass of the learner: each running member of a memory circle whose conversations moved (and went
- * quiet for a moment) is asked which new facts it learned; they are shared with its circles.
+ * Stores facts per circle (deduplicating per circle with normalized fact_key + DB unique index)
+ * and immediately queues async fan-out to every member of the affected circles (2, 3, or N agents).
+ * Returns the facts that were newly inserted into at least one circle.
+ */
+function knowledge_memory_add(string $tenantId, array $circleIds, ?string $agentId, array $facts, ?string $userId = null, bool $personal = false): array
+{
+    $circleIds = array_values(array_unique(array_filter(array_map('strval', $circleIds), fn($id) => $id !== '')));
+    if ($circleIds === [] || $facts === []) {
+        return [];
+    }
+    $result = tx(function () use ($tenantId, $circleIds, $agentId, $facts, $userId, $personal): array {
+        $insertedFacts = [];
+        $dirtyCircles = [];
+        foreach ($circleIds as $cid) {
+            $known = array_column(q('SELECT fact FROM knowledge_memories WHERE circle_id=?', $cid), 'fact');
+            $newForCircle = knowledge_new_facts($facts, $known);
+            if ($newForCircle === []) {
+                continue;
+            }
+            foreach ($newForCircle as $f) {
+                $fk = knowledge_fact_key($f);
+                q(
+                    'INSERT INTO knowledge_memories(id, tenant_id, circle_id, agent_id, fact, fact_key, personal, created_by)
+                     VALUES (?,?,?,?,?,?,?,?)
+                     ON CONFLICT (circle_id, fact_key) WHERE fact_key <> \'\' DO NOTHING',
+                    uuid4(), $tenantId, $cid, $agentId, $f, $fk, $personal, $userId
+                );
+                $insertedFacts[$fk] = $f;
+            }
+            $dirtyCircles[] = $cid;
+        }
+        if ($dirtyCircles !== []) {
+            knowledge_enqueue_sync($tenantId, knowledge_circle_member_ids($dirtyCircles), false);
+        }
+        return array_values($insertedFacts);
+    });
+    if ($result !== []) {
+        knowledge_notify_sync();
+    }
+    return $result;
+}
+
+/**
+ * One pass of the learner:
+ *  1. First drains any pending async shared-memory fan-outs (fast parallel curl_multi).
+ *  2. Then claims eligible agents with FOR UPDATE SKIP LOCKED leases so multiple learner replicas never duplicate work.
  */
 function knowledge_memory_tick(): int
 {
+    knowledge_sync_drain();
+
+    $interval = max(5, KNOWLEDGE_MEMORY_INTERVAL);
+    $quiet = max(2, KNOWLEDGE_MEMORY_QUIET);
     $agents = q(
         "SELECT DISTINCT a.id, a.tenant_id, a.name FROM agents a
          JOIN knowledge_circle_agents ca ON ca.agent_id = a.id
          JOIN knowledge_circles c ON c.id = ca.circle_id AND c.memory
          LEFT JOIN knowledge_memory_cursor k ON k.agent_id = a.id
-         WHERE a.state = 'active' AND (k.reviewed_at IS NULL OR k.reviewed_at < now() - (? * interval '1 second'))",
-        KNOWLEDGE_MEMORY_INTERVAL
+         WHERE a.state = 'active'
+           AND (k.reviewed_at IS NULL OR k.reviewed_at < now() - (? * interval '1 second'))
+           AND (k.locked_until IS NULL OR k.locked_until < now())
+         LIMIT 10",
+        $interval
     );
     $learned = 0;
     foreach ($agents as $a) {
         knowledge_memory_start([$a['id']]);
-        $cur = (int)(q1('SELECT last_id FROM knowledge_memory_cursor WHERE agent_id=?', $a['id'])['last_id'] ?? 0);
+        // Acquire a short DB lease on this agent's cursor so concurrent learners skip it.
+        $leased = q1(
+            "UPDATE knowledge_memory_cursor
+             SET locked_until = now() + (? * interval '1 second')
+             WHERE agent_id = ? AND (locked_until IS NULL OR locked_until < now())
+             RETURNING last_id",
+            KNOWLEDGE_REVIEW_LEASE_SECONDS,
+            $a['id']
+        );
+        if (!$leased) {
+            continue;
+        }
+        $cur = (int)($leased['last_id'] ?? 0);
         $rows = q(
             "SELECT id, source_key, ts, kind, text, meta FROM agent_activity
              WHERE agent_id=? AND id > ? AND kind IN ('task.started', 'agent.completed') ORDER BY id LIMIT 300",
             $a['id'], $cur
         );
         if ($rows === []) {
+            q('UPDATE knowledge_memory_cursor SET locked_until=NULL WHERE agent_id=?', $a['id']);
             continue;
         }
         $last = end($rows);
-        if (count($rows) < 300 && time() - (int)strtotime((string)$last['ts']) < KNOWLEDGE_MEMORY_QUIET) {
-            continue; // still talking: review once the conversation pauses
+        if (count($rows) < 300 && time() - (int)strtotime((string)$last['ts']) < $quiet) {
+            q('UPDATE knowledge_memory_cursor SET locked_until=NULL WHERE agent_id=?', $a['id']);
+            continue; // still talking: review once the conversation pauses briefly
         }
         $done = fn(?string $err = null) => q(
-            'INSERT INTO knowledge_memory_cursor(agent_id, last_id, reviewed_at, error) VALUES (?, ?, now(), ?)
-             ON CONFLICT (agent_id) DO UPDATE SET last_id=EXCLUDED.last_id, reviewed_at=now(), error=EXCLUDED.error',
+            'INSERT INTO knowledge_memory_cursor(agent_id, last_id, reviewed_at, error, locked_until) VALUES (?, ?, now(), ?, NULL)
+             ON CONFLICT (agent_id) DO UPDATE SET last_id=EXCLUDED.last_id, reviewed_at=now(), error=EXCLUDED.error, locked_until=NULL',
             $a['id'], $err === null ? (int)$last['id'] : $cur, $err
         );
         $reviewSessions = [];
@@ -1077,7 +1426,7 @@ function knowledge_memory_tick(): int
             continue;
         }
         $known = array_column(q(
-            'SELECT fact FROM knowledge_memories WHERE circle_id IN (' . implode(',', array_fill(0, count($circles), '?')) . ') ORDER BY created_at DESC LIMIT 40',
+            'SELECT fact FROM knowledge_memories WHERE circle_id IN (' . implode(',', array_fill(0, count($circles), '?')) . ') ORDER BY created_at DESC LIMIT 60',
             ...array_column($circles, 'id')
         ), 'fact');
         $personalIds = array_column(array_filter($circles, fn($c) => knowledge_bool($c['memory_personal'] ?? false)), 'id');
@@ -1085,7 +1434,7 @@ function knowledge_memory_tick(): int
             $reply = (string)(broker('POST', "/agents/{$a['id']}/message", [
                 'text' => knowledge_review_prompt(array_column($circles, 'name'), $known, $transcript, $personalIds !== []),
                 'session' => 'memory-' . bin2hex(random_bytes(6)),
-            ], [], 200)['reply'] ?? '');
+            ], [], 120)['reply'] ?? '');
         } catch (StepError $e) {
             $done(mb_substr($e->getMessage(), 0, 300));
             continue;
@@ -1093,21 +1442,180 @@ function knowledge_memory_tick(): int
         $facts = knowledge_parse_facts($reply, true);
         // Business facts go to every memory circle; what people said about themselves only to the internal-team ones.
         $new = knowledge_memory_add($a['tenant_id'], array_column($circles, 'id'), $a['id'],
-            array_column(array_filter($facts, fn($f) => !$f['personal']), 'fact'));
+            array_column(array_filter($facts, fn($f) => !$f['personal']), 'fact'), null, false);
         if ($personalIds !== []) {
             $new = [...$new, ...knowledge_memory_add($a['tenant_id'], $personalIds, $a['id'],
-                array_column(array_filter($facts, fn($f) => $f['personal']), 'fact'))];
+                array_column(array_filter($facts, fn($f) => $f['personal']), 'fact'), null, true)];
         }
         $done();
-        $learned += count($new);
         if ($new !== []) {
-            fwrite(STDERR, 'learner: ' . count($new) . " new fact(s) from agent {$a['id']}\n");
+            // Immediately fan out the newly learned facts to all circle members in parallel!
+            knowledge_sync_drain();
+            $learned += count($new);
+            fwrite(STDERR, 'learner: ' . count($new) . " new fact(s) from agent {$a['id']} queued & fanned out\n");
         }
     }
     return $learned;
 }
 
-/** A fact a manager writes into a circle's shared memory. */
+/**
+ * Fast bilingual (Arabic + English) relevance search across an agent's documents (own, circle, pooled)
+ * and ALL shared memory facts (not limited to the newest 80).
+ */
+function knowledge_search(array $u, string $query, ?string $agentId = null, int $limit = 15): array
+{
+    $qTrim = trim($query);
+    if ($qTrim === '') {
+        return ['query' => '', 'results' => [], 'total' => 0];
+    }
+    $qNorm = knowledge_normalize_text($qTrim);
+    $qTokens = knowledge_tokens($qTrim);
+    $limit = max(1, min(50, $limit));
+
+    $data = knowledge_tenant_data($u['tenant_id']);
+    $visibleAgents = array_filter($data['agents'], fn($a) => agent_visible_to($a + ['tenant_id' => $u['tenant_id']], $u));
+
+    if ($agentId !== null) {
+        if (!is_uuid($agentId) || !isset($visibleAgents[$agentId])) {
+            api_fail(404, 'Agent not found');
+        }
+        $targetAgentIds = [$agentId];
+    } else {
+        $targetAgentIds = array_keys($visibleAgents);
+    }
+
+    // Collect relevant doc IDs (with source labels) and circle IDs
+    $allowedDocSources = [];
+    $allowedCircleIds = [];
+    foreach ($targetAgentIds as $aid) {
+        foreach ($data['docs'] as $d) {
+            if (($d['agent_id'] ?? '') === $aid) {
+                $allowedDocSources[$d['id']] = 'own';
+            }
+        }
+        foreach ($data['circles'] as $cid => $c) {
+            if (!in_array($aid, $c['agent_ids'], true)) {
+                continue;
+            }
+            $allowedCircleIds[$cid] = $c['name'];
+            foreach ($data['docs'] as $d) {
+                if (($d['circle_id'] ?? '') === $cid) {
+                    $allowedDocSources[$d['id']] ??= "shared in \"{$c['name']}\"";
+                }
+            }
+            if ($c['pool']) {
+                foreach ($c['agent_ids'] as $peer) {
+                    if ($peer === $aid || !isset($data['agents'][$peer])) {
+                        continue;
+                    }
+                    foreach ($data['docs'] as $d) {
+                        if (($d['agent_id'] ?? '') === $peer) {
+                            $allowedDocSources[$d['id']] ??= "from teammate {$data['agents'][$peer]['name']}";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    $scoreText = static function (string $haystack) use ($qNorm, $qTokens): float {
+        $hNorm = knowledge_normalize_text($haystack);
+        $score = 0.0;
+        if ($qNorm !== '' && mb_strpos($hNorm, $qNorm) !== false) {
+            $score += 10.0;
+        }
+        if ($qTokens !== []) {
+            $matched = 0;
+            foreach ($qTokens as $tok) {
+                if (mb_strpos($hNorm, $tok) !== false) {
+                    $matched++;
+                    $score += 2.0;
+                }
+            }
+            if ($matched === count($qTokens)) {
+                $score += 4.0;
+            }
+        }
+        return $score;
+    };
+
+    $results = [];
+
+    // 1. Score matching documents
+    foreach ($data['docs'] as $d) {
+        if (!isset($allowedDocSources[$d['id']])) {
+            continue;
+        }
+        $s = $scoreText($d['title'] . "\n" . $d['content']);
+        if ($s <= 0) {
+            continue;
+        }
+        $snippet = mb_substr((string)$d['content'], 0, 260);
+        if ($qTokens !== []) {
+            $normContent = knowledge_normalize_text((string)$d['content']);
+            foreach ($qTokens as $tok) {
+                $pos = mb_strpos($normContent, $tok);
+                if ($pos !== false) {
+                    $start = max(0, $pos - 80);
+                    $snippet = ($start > 0 ? '…' : '') . trim(mb_substr((string)$d['content'], $start, 240)) . (mb_strlen((string)$d['content']) > $start + 240 ? '…' : '');
+                    break;
+                }
+            }
+        }
+        $results[] = [
+            'type' => 'doc',
+            'id' => $d['id'],
+            'title' => $d['title'],
+            'snippet' => $snippet,
+            'source' => $allowedDocSources[$d['id']],
+            'score' => round($s, 2),
+        ];
+    }
+
+    // 2. Score ALL matching shared memory facts in the agent's/user's circles
+    if ($allowedCircleIds !== []) {
+        $cids = array_keys($allowedCircleIds);
+        $ph = implode(',', array_fill(0, count($cids), '?'));
+        $memRows = q(
+            "SELECT m.id, m.circle_id, m.fact, m.created_at, a.name AS agent_name
+             FROM knowledge_memories m
+             LEFT JOIN agents a ON a.id = m.agent_id
+             WHERE m.tenant_id = ? AND m.circle_id IN ($ph)
+             ORDER BY m.created_at DESC LIMIT 1000",
+            $u['tenant_id'], ...$cids
+        );
+        $seenFacts = [];
+        foreach ($memRows as $m) {
+            $fk = knowledge_fact_key($m['fact']);
+            if ($fk === '' || isset($seenFacts[$fk])) {
+                continue;
+            }
+            $s = $scoreText($m['fact']);
+            if ($s <= 0) {
+                continue;
+            }
+            $seenFacts[$fk] = true;
+            $results[] = [
+                'type' => 'memory',
+                'id' => $m['id'],
+                'title' => mb_substr($m['fact'], 0, 80),
+                'snippet' => $m['fact'],
+                'source' => 'shared memory in "' . ($allowedCircleIds[$m['circle_id']] ?? 'circle') . '"' . ($m['agent_name'] ? " (by {$m['agent_name']})" : ''),
+                'created_at' => $m['created_at'],
+                'score' => round($s + 0.5, 2),
+            ];
+        }
+    }
+
+    usort($results, fn($a, $b) => $b['score'] <=> $a['score']);
+    return [
+        'query' => $qTrim,
+        'total' => count($results),
+        'results' => array_slice($results, 0, $limit),
+    ];
+}
+
+/** A fact a manager writes into a circle's shared memory (stored & queued async immediately). */
 function knowledge_memory_add_manual(array $u, string $circleId, array $b): array
 {
     require_manager($u, "change a circle's shared memory");
@@ -1116,11 +1624,11 @@ function knowledge_memory_add_manual(array $u, string $circleId, array $b): arra
     if (mb_strlen($fact) < 3 || mb_strlen($fact) > KNOWLEDGE_MEMORY_FACT_MAX) {
         api_fail(422, 'Write the fact (3 to ' . KNOWLEDGE_MEMORY_FACT_MAX . ' characters).');
     }
-    $new = knowledge_memory_add($u['tenant_id'], [$c['id']], null, [$fact], $u['id'] ?? null);
-    return ['added' => count($new)];
+    $new = knowledge_memory_add($u['tenant_id'], [$c['id']], null, [$fact], $u['id'] ?? null, false);
+    return ['added' => count($new), 'sync_queued' => $new !== [] ? count(knowledge_circle_member_ids([$c['id']])) : 0];
 }
 
-/** Forgets a fact: removed from the circle and from its members' instructions right away. */
+/** Forgets a fact: removed from the circle atomically and queued for async removal from all members. */
 function knowledge_memory_forget(array $u, string $id): array
 {
     require_manager($u, "change a circle's shared memory");
@@ -1128,7 +1636,14 @@ function knowledge_memory_forget(array $u, string $id): array
     if (!$m) {
         api_fail(404, 'Fact not found');
     }
-    q('DELETE FROM knowledge_memories WHERE id=?', $m['id']);
-    knowledge_push_memory($u['tenant_id'], knowledge_circle_member_ids([$m['circle_id']]));
-    return ['ok' => true];
+    $members = tx(function () use ($u, $m): array {
+        q('DELETE FROM knowledge_memories WHERE id=?', $m['id']);
+        $members = knowledge_circle_member_ids([$m['circle_id']]);
+        knowledge_enqueue_sync($u['tenant_id'], $members, false);
+        return $members;
+    });
+    if ($members !== []) {
+        knowledge_notify_sync();
+    }
+    return ['ok' => true, 'sync_queued' => count($members)];
 }

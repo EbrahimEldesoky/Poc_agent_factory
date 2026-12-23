@@ -508,6 +508,20 @@ if ($route('DELETE', '/api/knowledge/memories/([0-9a-f-]+)')) {
 if ($route('POST', '/api/knowledge/sync')) {
     json_out(knowledge_sync($u));
 }
+if ($route('POST', '/api/knowledge/circles/([0-9a-f-]+)/sync')) {
+    json_out(knowledge_circle_sync_now($u, $m[1]));
+}
+if ($route('GET', '/api/knowledge/search')) {
+    $qText = (string)($_GET['q'] ?? '');
+    $agentId = isset($_GET['agent_id']) && $_GET['agent_id'] !== '' ? (string)$_GET['agent_id'] : null;
+    $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 15;
+    json_out(knowledge_search($u, $qText, $agentId, $limit));
+}
+if ($route('GET', '/api/agents/([0-9a-f-]+)/knowledge/search')) {
+    $qText = (string)($_GET['q'] ?? '');
+    $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 15;
+    json_out(knowledge_search($u, $qText, $m[1], $limit));
+}
 
 // ---------------------------------------------------------------- fine tuning (per-agent training pipeline)
 if ($route('GET', '/api/fine-tuning')) {

@@ -454,10 +454,10 @@ function validate_memory_circles(mixed $names): array
 }
 
 /** Facts learned by the agents of a circle: [{fact, by, circle}]. */
-function validate_shared_memory(mixed $facts): array
+function validate_shared_memory(mixed $facts, int $maxCount = 120, int $maxTotalChars = 15000): array
 {
     $len = fn($v, $min, $max) => is_string($v) && mb_strlen($v) >= $min && mb_strlen($v) <= $max;
-    if (!is_array($facts) || count($facts) > 120) {
+    if (!is_array($facts) || count($facts) > $maxCount) {
         fail(422, 'manifest: invalid shared memory');
     }
     $out = [];
@@ -469,7 +469,7 @@ function validate_shared_memory(mixed $facts): array
         $total += mb_strlen($f['fact']);
         $out[] = ['fact' => $f['fact'], 'by' => $f['by'], 'circle' => $f['circle']];
     }
-    if ($total > 15000) {
+    if ($total > $maxTotalChars) {
         fail(422, 'manifest: shared memory is too long');
     }
     return $out;
@@ -652,6 +652,7 @@ function replace_shared_memory(string $doc, array $facts, array $circleNames = [
 
 const HERMES_MEMORY_PLUGIN = 'af-shared-memory';
 const HERMES_MEMORY_FILE = 'shared_memory.md';
+const HERMES_MEMORY_INDEX_FILE = 'shared_memory_facts.json';
 const HERMES_FINE_TUNE_PLUGIN = 'af-fine-tune';
 const HERMES_FINE_TUNE_CHUNKS = 'fine_tune_chunks.json';
 const HERMES_FINE_TUNE_FILE = 'fine_tune.md';
@@ -878,17 +879,102 @@ PY,
     ];
 }
 
-/** The Hermes plugin that injects the shared memory file into every message (read fresh each turn). */
+/** The Hermes plugin that injects shared memory + relevant older facts into every message (read fresh each turn). */
 function hermes_memory_plugin_files(): array
 {
     $dir = 'plugins/' . HERMES_MEMORY_PLUGIN;
     return [
-        "$dir/plugin.yaml" => "name: " . HERMES_MEMORY_PLUGIN . "\nversion: \"1.0.0\"\n"
-            . "description: Agent Factory shared memory of the agent's knowledge circles, added to every message.\nhooks: [pre_llm_call]\n",
+        "$dir/plugin.yaml" => "name: " . HERMES_MEMORY_PLUGIN . "\nversion: \"1.1.0\"\n"
+            . "description: Agent Factory shared memory of the agent's knowledge circles with bilingual relevance recall, added to every message.\nhooks: [pre_llm_call]\n",
         "$dir/__init__.py" => <<<'PY'
+import json
 import os
+import re
 
-_PATH = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "shared_memory.md")
+_BASE = os.environ.get("HERMES_HOME") or "/opt/data"
+_PATH = os.path.join(_BASE, "shared_memory.md")
+_INDEX_PATH = os.path.join(_BASE, "shared_memory_facts.json")
+
+_AR_DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u0640]")
+_NON_WORD = re.compile(r"[^\w\u0600-\u06FF]+", re.UNICODE)
+_STOP = {
+    "the", "and", "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our",
+    "this", "that", "with", "from", "have", "what", "when", "where", "who", "how", "is", "in", "on", "at", "to", "of",
+    "في", "من", "على", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "التي", "الذي", "كان", "هو", "هي", "ما", "هل", "او", "ثم", "ان", "لا",
+}
+
+
+def _norm(s):
+    s = (s or "").lower()
+    s = _AR_DIACRITICS.sub("", s)
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ٱ", "ا")
+    s = s.replace("ى", "ي").replace("ة", "ه").replace("ؤ", "و").replace("ئ", "ي")
+    return s
+
+
+def _tokens(s):
+    parts = [p for p in _NON_WORD.split(_norm(s)) if len(p) >= 2 and p not in _STOP]
+    return list(dict.fromkeys(parts))
+
+
+def _extract_query(kwargs):
+    for key in ("user_message", "message", "prompt", "query", "text"):
+        val = kwargs.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    msgs = kwargs.get("messages")
+    if isinstance(msgs, list):
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "user":
+                c = m.get("content")
+                if isinstance(c, str) and c.strip():
+                    return c.strip()
+    return ""
+
+
+def _recall_extra(query, base_text):
+    if not query:
+        return ""
+    try:
+        with open(_INDEX_PATH, encoding="utf-8") as f:
+            facts = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(facts, list) or not facts:
+        return ""
+    q_norm = _norm(query)
+    q_toks = _tokens(query)
+    if not q_toks:
+        return ""
+    base_norm = _norm(base_text)
+    scored = []
+    for item in facts:
+        if not isinstance(item, dict):
+            continue
+        fact = str(item.get("fact", "")).strip()
+        if not fact:
+            continue
+        f_norm = _norm(fact)
+        if f_norm in base_norm:
+            continue  # already shown in shared_memory.md
+        score = 0.0
+        if q_norm and q_norm in f_norm:
+            score += 8.0
+        hits = sum(1 for t in q_toks if t in f_norm)
+        if hits == 0:
+            continue
+        score += hits * 2.0 + (3.0 if hits == len(q_toks) else 0.0)
+        scored.append((score, item))
+    if not scored:
+        return ""
+    scored.sort(key=lambda x: x[0], reverse=True)
+    lines = ["", "### Relevant earlier shared notes"]
+    for _, item in scored[:12]:
+        by = str(item.get("by", "your team")).strip()
+        circle = str(item.get("circle", "")).strip()
+        suffix = f" ({circle}, learned by {by})" if circle else f" (learned by {by})"
+        lines.append(f"- {item.get('fact', '').strip()} _{suffix}_")
+    return "\n".join(lines)
 
 
 def _inject(**kwargs):
@@ -897,7 +983,10 @@ def _inject(**kwargs):
         with open(_PATH, encoding="utf-8") as f:
             text = f.read().strip()
     except OSError:
-        return None
+        text = ""
+    extra = _recall_extra(_extract_query(kwargs), text)
+    if extra:
+        text = (text + "\n" + extra).strip()
     return {"context": text} if text else None
 
 
@@ -1912,7 +2001,8 @@ function runtime_spec(array $m, string $vname): array
     $searchEnv = search_env($m);
     if ($m['runtime'] === 'hermes') {
         $files = ['config.yaml' => hermes_config($m), 'SOUL.md' => agents_md($m), ...hermes_memory_plugin_files(),
-            HERMES_MEMORY_FILE => shared_memory_md($m['knowledge']['memory'] ?? [], $m['knowledge']['memory_circles'] ?? [], $m['knowledge']['memory_personal'] ?? false)];
+            HERMES_MEMORY_FILE => shared_memory_md($m['knowledge']['memory'] ?? [], $m['knowledge']['memory_circles'] ?? [], $m['knowledge']['memory_personal'] ?? false),
+            HERMES_MEMORY_INDEX_FILE => json_encode($m['knowledge']['memory'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)];
         if (isset($m['fine_tune'])) {
             $files += hermes_fine_tune_plugin_files();
             $files[HERMES_FINE_TUNE_CHUNKS] = json_encode($m['fine_tune']['chunks'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
