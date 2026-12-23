@@ -1102,6 +1102,46 @@ code {
   line-height: 1.65;
   word-break: break-word;
 }
+
+.af-md.is-streaming {
+  cursor: pointer;
+}
+
+.af-md.is-streaming > :last-child::after,
+.af-md.is-streaming:empty::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-inline-start: 4px;
+  vertical-align: -0.18em;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #a78bfa, #60a5fa);
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.75);
+  animation: afCursorPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes afCursorPulse {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.25; transform: scaleY(0.86); }
+}
+
+.af-msg.assistant {
+  animation: afMsgFadeIn 0.28s ease-out;
+}
+
+@keyframes afMsgFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .af-md.is-streaming > :last-child::after,
+  .af-md.is-streaming:empty::after,
+  .af-msg.assistant {
+    animation: none;
+  }
+}
 .af-md > :first-child { margin-top: 0; }
 .af-md > :last-child { margin-bottom: 0; }
 .af-md p { margin: 0 0 10px; }
