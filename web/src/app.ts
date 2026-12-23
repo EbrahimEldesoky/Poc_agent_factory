@@ -2104,6 +2104,87 @@ function syncComposerState(): void {
   inp.style.height = `${Math.min(Math.max(inp.scrollHeight, 50), 180)}px`;
 }
 
+// Magical progressive typewriter state for the newest Agent Father reply.
+let afRevealTimer: number | null = null;
+let afRevealKey: string | null = null;
+let afRevealFull = '';
+let afRevealPos = 0;
+let afRevealDeferredProposals = false;
+
+function stopAfReveal(): void {
+  if (afRevealTimer !== null) {
+    window.clearTimeout(afRevealTimer);
+    afRevealTimer = null;
+  }
+  afRevealKey = null;
+  afRevealFull = '';
+  afRevealPos = 0;
+  afRevealDeferredProposals = false;
+}
+
+function afRevealTokens(text: string): string[] {
+  // Split into whole words + trailing whitespace or line breaks so Arabic cursive shaping stays intact.
+  return text.match(/\S+\s*|\n+|\s+/g) ?? [text];
+}
+
+function startAfReveal(chatId: string, msgIndex: number, fullText: string): void {
+  stopAfReveal();
+  if (!fullText.trim()) return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const tokens = afRevealTokens(fullText);
+  if (tokens.length <= 1) return;
+
+  afRevealKey = `${chatId}:${msgIndex}`;
+  afRevealFull = fullText;
+  afRevealPos = 0;
+  afRevealDeferredProposals = true;
+
+  // Adaptive magical pacing: graceful and slightly slow on normal replies, gently faster on very long ones.
+  const totalWords = tokens.length;
+  const baseMs = totalWords > 220 ? 28 : totalWords > 120 ? 40 : totalWords > 50 ? 52 : 68;
+
+  const tick = (): void => {
+    afRevealTimer = null;
+    if (!afChat || afRevealKey !== `${afChat.id}:${msgIndex}`) {
+      stopAfReveal();
+      return;
+    }
+    const chunkSize = totalWords > 260 ? 2 : 1;
+    afRevealPos = Math.min(totalWords, afRevealPos + chunkSize);
+    const partial = tokens.slice(0, afRevealPos).join('');
+    const el = document.querySelector<HTMLElement>('.af-msg.assistant[data-af-streaming="1"] .af-md');
+    const threadWrap = document.getElementById('af-thread-wrap');
+    const nearBottom = threadWrap ? threadWrap.scrollHeight - threadWrap.scrollTop - threadWrap.clientHeight < 160 : false;
+
+    if (afRevealPos >= totalWords) {
+      stopAfReveal();
+      renderAfChat();
+      return;
+    }
+
+    if (el) {
+      el.innerHTML = formatChatText(partial);
+      el.classList.add('is-streaming');
+      if (threadWrap && nearBottom) {
+        threadWrap.scrollTop = threadWrap.scrollHeight;
+      }
+    }
+
+    const lastTok = tokens[afRevealPos - 1] ?? '';
+    let delay = baseMs + Math.round(Math.random() * 18);
+    if (/\n/.test(lastTok)) {
+      delay += 170;
+    } else if (/[.!?؟…]\s*$/.test(lastTok)) {
+      delay += 190;
+    } else if (/[,،:;]\s*$/.test(lastTok)) {
+      delay += 95;
+    }
+    afRevealTimer = window.setTimeout(tick, delay);
+  };
+
+  afRevealTimer = window.setTimeout(tick, 45);
+}
+
 function renderAfChat(): void {
   const workspace = $('#view-agentfather');
   const hero = $('#af-hero');
@@ -2111,6 +2192,7 @@ function renderAfChat(): void {
   const body = $('#af-chat-body');
 
   if (!afChat) {
+    stopAfReveal();
     const showErr = afChatError && afChatError !== backendNotice ? afChatError : null;
     workspace.classList.add('is-hero');
     hero.hidden = false;
@@ -2131,15 +2213,23 @@ function renderAfChat(): void {
 
   if (active) {
     const msgs = visibleAfMessages(afChat);
-    let html = msgs.map((m) => {
+    const streamingNow = afRevealKey !== null && afRevealKey.startsWith(`${afChat.id}:`);
+    let html = msgs.map((m, i) => {
       if (m.role === 'user') {
         return `<div class="af-msg user"><div class="af-msg-bubble" dir="auto">${esc(m.content)}</div></div>`;
+      }
+      const isThisStreaming = afRevealKey === `${afChat!.id}:${i}` && afRevealFull === m.content;
+      if (isThisStreaming) {
+        const partial = afRevealTokens(m.content).slice(0, afRevealPos).join('');
+        return `<div class="af-msg assistant" data-af-streaming="1" title="Click to show full reply">
+          <div class="af-md is-streaming">${formatChatText(partial)}</div>
+        </div>`;
       }
       return `<div class="af-msg assistant">
         <div class="af-md">${formatChatText(m.content)}</div>
       </div>`;
     }).join('');
-    if (afChat.proposals.length) {
+    if (afChat.proposals.length && !(streamingNow && afRevealDeferredProposals)) {
       html += afChat.proposals.map(renderProposalCard).join('');
     }
     if (afBusy) {
@@ -2159,7 +2249,7 @@ function renderAfChat(): void {
   renderAfSessions();
   renderAfQuestionDock();
   syncComposerState();
-  if (active) {
+  if (active && afRevealKey === null) {
     threadWrap.scrollTop = threadWrap.scrollHeight;
   }
 }
@@ -2852,6 +2942,7 @@ async function switchAfChat(chatId: string): Promise<void> {
     showView('agentfather');
   }
   if (chatId === afChat?.id) return;
+  stopAfReveal();
   afChatError = null;
   try {
     setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}`));
@@ -2863,6 +2954,7 @@ async function switchAfChat(chatId: string): Promise<void> {
 
 async function deleteAfChatById(targetId: string): Promise<void> {
   if (!targetId || afBusy) return;
+  stopAfReveal();
   afChatError = null;
   try {
     await api(`/agent-father/chats/${targetId}`, {method: 'DELETE'});
@@ -2881,15 +2973,18 @@ async function deleteAfChatById(targetId: string): Promise<void> {
 
 async function sendAfMessage(text: string): Promise<void> {
   if (!afChat || afBusy || !text.trim()) return;
+  stopAfReveal();
   closeTopAndComposerPopovers();
   const clean = text.trim();
   afBusy = true;
   afThinkingText = describeAfThinking();
   afChatError = null;
   const chatId = afChat.id;
+  const prevAssistantCount = visibleAfMessages(afChat).filter((m) => m.role === 'assistant').length;
   const optimistic = [...afChat.messages, {role: 'user' as const, content: clean}];
   afChat = {...afChat, messages: optimistic};
   renderAfChat();
+  let newReplyToReveal: {index: number; content: string} | null = null;
   const pollTimer = setInterval(() => {
     if (!afBusy) return;
     void api<{agent_father?: {status_detail?: string}}>('/office?after=0&after_af=0')
@@ -2918,10 +3013,17 @@ async function sendAfMessage(text: string): Promise<void> {
       .catch(() => undefined);
   }, 1200);
   try {
-    setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}/messages`, {
+    const updated = await api<AfChat>(`/agent-father/chats/${chatId}/messages`, {
       method: 'POST',
       body: {message: clean},
-    }));
+    });
+    setAfChat(updated);
+    const vis = visibleAfMessages(updated);
+    const lastAssistantIdx = vis.map((m, i) => (m.role === 'assistant' ? i : -1)).filter((i) => i >= 0).pop() ?? -1;
+    const newAssistantCount = vis.filter((m) => m.role === 'assistant').length;
+    if (lastAssistantIdx >= 0 && newAssistantCount > prevAssistantCount) {
+      newReplyToReveal = {index: lastAssistantIdx, content: vis[lastAssistantIdx].content};
+    }
     afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
     void refresh();
   } catch (e) {
@@ -2935,6 +3037,9 @@ async function sendAfMessage(text: string): Promise<void> {
     clearInterval(pollTimer);
     afBusy = false;
     afThinkingText = describeAfThinking();
+    if (newReplyToReveal && afChat && afChat.id === chatId) {
+      startAfReveal(chatId, newReplyToReveal.index, newReplyToReveal.content);
+    }
     renderAfChat();
   }
 }
@@ -4104,6 +4209,11 @@ $('#af-input').addEventListener('keydown', (e) => {
 });
 $('#af-chat-body').addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
+  if (afRevealKey !== null && el.closest('[data-af-streaming="1"]') && !window.getSelection()?.toString()) {
+    stopAfReveal();
+    renderAfChat();
+    return;
+  }
   const applyId = el.closest<HTMLElement>('[data-prop-apply]')?.dataset.propApply;
   if (applyId) void applyAfProposal(applyId);
   const rejectId = el.closest<HTMLElement>('[data-prop-reject]')?.dataset.propReject;
