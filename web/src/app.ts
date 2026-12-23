@@ -1858,6 +1858,9 @@ function proposalWhatsappLinks(p: AfProposal): {code: string; name: string; chat
   return {code, name, chatUrl, shareUrl: `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`};
 }
 
+let afEditMenuProposal: string | null = null;
+let afEditingProposal: string | null = null;
+
 function renderProposalCard(p: AfProposal): string {
   const applying = afApplyingProposal.has(p.id);
   const typeCls = p.action_type === 'delete' ? 'delete' : '';
@@ -1866,13 +1869,7 @@ function renderProposalCard(p: AfProposal): string {
     : p.status === 'rejected'
       ? '<span class="badge inactive">Dismissed</span>'
       : '<span class="badge starting">Pending confirmation</span>';
-  const tokenField = p.status === 'pending' && p.action_type === 'create'
-    ? `<div class="af-prop-token">
-        <span>Telegram bot token (sent straight to secrets store)</span>
-        <div class="helper">${qrSvg('https://t.me/BotFather')}<span>Create or pick a bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> (<code>/newbot</code>) and paste its token below.</span></div>
-        <input type="password" data-prop-token="${p.id}" autocomplete="off" spellcheck="false" placeholder="123456789:AA…" ${applying ? 'disabled' : ''}>
-      </div>`
-    : '';
+  const cfg = ((p.payload?.config ?? {}) as Partial<AgentConfig>);
   const wa = p.action_type === 'create' && p.status !== 'rejected' ? proposalWhatsappLinks(p) : null;
   const waBtns = wa
     ? `${wa.chatUrl
@@ -1883,9 +1880,32 @@ function renderProposalCard(p: AfProposal): string {
   const waHint = wa
     ? `<p class="af-wa-note muted small">WhatsApp code: <code>#${esc(wa.code)}</code>${p.status === 'pending'
         ? (whatsappNumber
-            ? ' · Same code stays active once approved — send it to your linked WhatsApp number to chat with this agent.'
+            ? ' · Click Approve & Apply to start immediately — no Telegram token needed.'
             : ' · Link your WhatsApp number in <a href="#providers">Model providers</a> to enable direct WhatsApp chat.')
         : (whatsappNumber ? ' · Send this code on WhatsApp to talk directly to this agent.' : ' · Link WhatsApp in <a href="#providers">Model providers</a>.')}</p>`
+    : '';
+  const editMenuOpen = afEditMenuProposal === p.id;
+  const editBtn = p.action_type === 'create' && p.status !== 'rejected'
+    ? `<div class="af-prop-edit-wrap">
+        <button class="btn small" type="button" data-prop-edit-menu="${esc(p.id)}" aria-haspopup="menu" aria-expanded="${editMenuOpen ? 'true' : 'false'}" ${applying ? 'disabled' : ''}>Edit ▾</button>
+        ${editMenuOpen ? `<div class="af-prop-edit-menu" role="menu">
+          <button type="button" role="menuitem" data-prop-edit-manual="${esc(p.id)}">✏️ Edit manually</button>
+          <button type="button" role="menuitem" data-prop-edit-af="${esc(p.id)}">🤖 Edit with Agent Father</button>
+        </div>` : ''}
+      </div>`
+    : '';
+  const isManualEdit = p.status === 'pending' && p.action_type === 'create' && afEditingProposal === p.id;
+  const editForm = isManualEdit
+    ? `<form class="af-prop-edit-form" data-prop-edit-form="${esc(p.id)}">
+        <label>Name<input name="name" required minlength="2" maxlength="60" value="${esc(cfg.name ?? '')}"></label>
+        <label>Job<input name="job" required maxlength="200" value="${esc(cfg.job ?? '')}"></label>
+        <label>Instructions<textarea name="instructions" required rows="5" maxlength="8000">${esc(cfg.instructions ?? '')}</textarea></label>
+        <label>Red lines (one per line)<textarea name="prohibited_tasks" rows="2">${esc((cfg.prohibited_tasks ?? []).join('\n'))}</textarea></label>
+        <div class="row-btns">
+          <button class="btn small" type="button" data-prop-edit-cancel>Cancel</button>
+          <button class="btn small primary" type="submit" ${applying ? 'disabled' : ''}>Save changes</button>
+        </div>
+      </form>`
     : '';
   const createdAgent = p.status === 'applied' && p.action_type === 'create' && p.agent_id
     ? agents.find((x) => x.id === p.agent_id)
@@ -1894,14 +1914,16 @@ function renderProposalCard(p: AfProposal): string {
     ? `<div class="af-prop-applied-actions">
         ${createdAgent ? `<button class="btn small" type="button" data-share-agent="${esc(createdAgent.id)}" aria-haspopup="menu" aria-expanded="false">Share ${esc(createdAgent.name)}</button>` : ''}
         ${waBtns}
+        ${editBtn}
       </div>`
     : '';
   const buttons = p.status === 'pending'
-    ? `<div class="row-btns af-prop-actions">
+    ? (isManualEdit ? '' : `<div class="row-btns af-prop-actions">
         ${waBtns}
+        ${editBtn}
         <button class="btn small" type="button" data-prop-reject="${p.id}" ${applying ? 'disabled' : ''}>Dismiss</button>
         <button class="btn small ${p.action_type === 'delete' ? 'danger' : 'primary'}" type="button" data-prop-apply="${p.id}" ${applying ? 'disabled' : ''}>${applying ? 'Applying…' : p.action_type === 'email_send' ? 'Approve & Send' : 'Approve & Apply'}</button>
-      </div>`
+      </div>`)
     : `${p.result_note ? `<p class="muted small">${esc(p.result_note)}</p>` : ''}${shareAction}`;
   return `<div class="af-proposal-card ${p.status}">
     <div class="af-prop-top">
@@ -1910,8 +1932,7 @@ function renderProposalCard(p: AfProposal): string {
     </div>
     <div class="af-prop-title">${esc(p.title)}</div>
     <p class="af-prop-summary">${esc(p.summary)}</p>
-    ${renderProposalDetails(p)}
-    ${tokenField}
+    ${isManualEdit ? editForm : renderProposalDetails(p)}
     ${waHint}
     ${buttons}
   </div>`;
@@ -4305,13 +4326,77 @@ $('#af-chat-body').addEventListener('click', (e) => {
     return;
   }
   const applyId = el.closest<HTMLElement>('[data-prop-apply]')?.dataset.propApply;
-  if (applyId) void applyAfProposal(applyId);
+  if (applyId) { afEditMenuProposal = null; void applyAfProposal(applyId); return; }
   const rejectId = el.closest<HTMLElement>('[data-prop-reject]')?.dataset.propReject;
-  if (rejectId) void rejectAfProposal(rejectId);
+  if (rejectId) { afEditMenuProposal = null; void rejectAfProposal(rejectId); return; }
+  const editMenuId = el.closest<HTMLElement>('[data-prop-edit-menu]')?.dataset.propEditMenu;
+  if (editMenuId) {
+    afEditMenuProposal = afEditMenuProposal === editMenuId ? null : editMenuId;
+    renderAfChat();
+    return;
+  }
+  const editManualId = el.closest<HTMLElement>('[data-prop-edit-manual]')?.dataset.propEditManual;
+  if (editManualId && afChat) {
+    afEditMenuProposal = null;
+    const prop = afChat.proposals.find((x) => x.id === editManualId);
+    if (prop?.status === 'applied' && prop.agent_id) {
+      openEditModal(prop.agent_id);
+    } else if (prop) {
+      afEditingProposal = editManualId;
+      renderAfChat();
+    }
+    return;
+  }
+  const editAfId = el.closest<HTMLElement>('[data-prop-edit-af]')?.dataset.propEditAf;
+  if (editAfId && afChat) {
+    afEditMenuProposal = null;
+    const prop = afChat.proposals.find((x) => x.id === editAfId);
+    const name = String(((prop?.payload?.config ?? {}) as Partial<AgentConfig>).name ?? prop?.title ?? 'agent').trim();
+    const input = $<HTMLTextAreaElement>('#af-input');
+    input.value = prop?.status === 'applied'
+      ? `Edit agent "${name}": `
+      : `Edit the proposed agent "${name}": `;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    renderAfChat();
+    return;
+  }
+  if (el.closest('[data-prop-edit-cancel]')) {
+    afEditingProposal = null;
+    renderAfChat();
+    return;
+  }
   const shareBtn = el.closest<HTMLElement>('[data-share-agent]');
   if (shareBtn?.dataset.shareAgent) {
     openShareMenu(shareBtn.dataset.shareAgent, shareBtn);
   }
+});
+
+$('#af-chat-body').addEventListener('submit', (e) => {
+  const form = (e.target as HTMLElement).closest<HTMLFormElement>('[data-prop-edit-form]');
+  if (!form || !afChat) return;
+  e.preventDefault();
+  const id = form.dataset.propEditForm ?? '';
+  if (!id || afApplyingProposal.has(id)) return;
+  const data = new FormData(form);
+  const body = {
+    name: String(data.get('name') ?? '').trim(),
+    job: String(data.get('job') ?? '').trim(),
+    instructions: String(data.get('instructions') ?? '').trim(),
+    prohibited_tasks: String(data.get('prohibited_tasks') ?? ''),
+  };
+  afApplyingProposal.add(id);
+  afChatError = null;
+  renderAfChat();
+  void api<{proposal: AfProposal}>(`/agent-father/proposals/${encodeURIComponent(id)}`, {method: 'PATCH', body})
+    .then((res) => {
+      if (afChat) {
+        afChat = {...afChat, proposals: afChat.proposals.map((item) => (item.id === id ? res.proposal : item))};
+      }
+      afEditingProposal = null;
+    })
+    .catch((err) => { afChatError = (err as Error).message; })
+    .finally(() => { afApplyingProposal.delete(id); renderAfChat(); });
 });
 
 $('#edit-dlg-close').addEventListener('click', () => $<HTMLDialogElement>('#edit-agent-dlg').close());

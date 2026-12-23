@@ -290,11 +290,27 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
    * Picks the agent a message asks for: its code (anyone with the agent's link) or "@Name" (only people
    * allowed to use Agent Father). Returns { route, body } or null when the message names no agent.
    */
-  async function pickAgent(text, canUseAgentFather) {
+  async function pickAgent(text, canUseAgentFather, chatId = null) {
     const code = parseAgentCode(text);
     if (code) {
-      const res = await apiClient.resolveAgent({ code });
-      return { route: { agent_id: res.agent_id, name: res.name }, body: stripAgentCode(text) };
+      let lastErr = null;
+      // If a newly created agent is still starting up, retry quietly for a few seconds so the user
+      // connects smoothly without seeing a premature "not running" error.
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          const res = await apiClient.resolveAgent({ code });
+          return { route: { agent_id: res.agent_id, name: res.name }, body: stripAgentCode(text) };
+        } catch (err) {
+          lastErr = err;
+          if (err?.status === 409 && /starting up/i.test(String(err?.message || '')) && attempt < 5) {
+            if (chatId) await sock?.sendPresenceUpdate('composing', chatId).catch(() => {});
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr;
     }
     const mention = canUseAgentFather ? parseAgentMention(text) : null;
     if (mention) {
@@ -323,11 +339,14 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
     }
     let picked = null;
     try {
-      picked = await pickAgent(text, canUseAgentFather);
+      picked = await pickAgent(text, canUseAgentFather, chatId);
     } catch (err) {
       // Unknown code from someone who may not use Agent Father: stay silent (it may not be meant for us,
       // e.g. another Agent Factory linked to the same number).
       if (err?.status === 404 && !canUseAgentFather && !current) return true;
+      // The user explicitly tried to switch to another agent code that isn't ready: clear the stale
+      // previous route so their next message ("Hi") doesn't get answered by the wrong old agent.
+      if (parseAgentCode(text)) agentRoutes.delete(chatId);
       // The sender explicitly asked for an agent: say why it is not available.
       await sendWhatsAppReply(chatId, `⚠️ ${err?.message || 'This agent is not available right now.'}`, isSelfChat);
       return true;

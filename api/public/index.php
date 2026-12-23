@@ -775,6 +775,9 @@ if ($route('POST', '/api/voice/transcribe')) {
     json_out(broker('POST', '/voice/transcribe', $payload, key_scope_query(), 45));
 }
 
+if ($route('PATCH', '/api/agent-father/proposals/([0-9a-f-]+)')) {
+    json_out(af_update_proposal($m[1], $u, body()));
+}
 if ($route('POST', '/api/agent-father/proposals/([0-9a-f-]+)/apply')) {
     $GLOBALS['af_enabled_providers'] = enabled_providers();
     json_out(af_apply_proposal($m[1], $u, optional_body()));

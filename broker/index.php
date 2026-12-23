@@ -335,7 +335,7 @@ if ($route('POST', '/images/([a-z]+)/pull')) {
 if ($route('POST', '/agents/([0-9a-f-]+)/create')) {
     $id = agent_id($m[1]);
     $man = validate_manifest(body(), $id);
-    $token = read_secret($man['secret_ref']);
+    $token = $man['secret_ref'] !== '' ? read_secret($man['secret_ref']) : '';
     [$cname, $vname, $nname] = names($id);
     $spec = runtime_spec($man, $vname);
     $image = $spec['image'];
@@ -368,7 +368,7 @@ if ($route('POST', '/agents/([0-9a-f-]+)/create')) {
         $proxy = 'http://' . ($internet ? open_egress_container() : $egress) . ':8888';
         $env = [
             ...$spec['env'],
-            "TELEGRAM_BOT_TOKEN=$token",
+            ...($token !== '' ? ["TELEGRAM_BOT_TOKEN=$token"] : []),
             "HTTPS_PROXY=$proxy", "HTTP_PROXY=$proxy", "https_proxy=$proxy", "http_proxy=$proxy",
             'NO_PROXY=127.0.0.1,localhost', 'no_proxy=127.0.0.1,localhost',
         ];

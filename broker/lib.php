@@ -308,10 +308,14 @@ function validate_manifest(array $m, string $id): array
             fail(422, 'manifest: invalid prohibited task');
         }
     }
-    if ($m['channel_type'] !== 'telegram') {
+    if (!in_array($m['channel_type'], ['telegram', 'whatsapp'], true)) {
         fail(422, 'manifest: channel not supported');
     }
-    if (!is_string($m['secret_ref']) || !preg_match(SECRET_REF_RE, $m['secret_ref'])) {
+    if ($m['channel_type'] === 'telegram') {
+        if (!is_string($m['secret_ref']) || !preg_match(SECRET_REF_RE, $m['secret_ref'])) {
+            fail(422, 'manifest: invalid secret_ref');
+        }
+    } elseif (!is_string($m['secret_ref']) || ($m['secret_ref'] !== '' && !preg_match(SECRET_REF_RE, $m['secret_ref']))) {
         fail(422, 'manifest: invalid secret_ref');
     }
     if (!in_array($m['runtime'], RUNTIMES, true)) {
@@ -1419,7 +1423,7 @@ function openclaw_config(array $m): string
             default => new stdClass(),
         },
         'tools' => $toolsCfg + ($web ? ['web' => $web] : []),
-        'channels' => ['telegram' => $telegram],
+        'channels' => $m['channel_type'] === 'telegram' ? ['telegram' => $telegram] : new stdClass(),
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 }
 
@@ -2011,6 +2015,7 @@ function runtime_spec(array $m, string $vname): array
         foreach ($enabledSkills as $sk) {
             $files["skills/{$sk['id']}/SKILL.md"] = skill_md($sk);
         }
+        $isTelegram = ($m['channel_type'] ?? 'telegram') === 'telegram';
         return [
             'image' => runtime_image('hermes'), 'uid' => 10000, 'dir' => '/opt/data',
             'env' => [
@@ -2019,8 +2024,11 @@ function runtime_spec(array $m, string $vname): array
                 $m['allowed_users'] ? 'TELEGRAM_ALLOWED_USERS=' . implode(',', $m['allowed_users']) : 'GATEWAY_ALLOW_ALL_USERS=true',
                 ...$searchEnv,
             ],
-            'entrypoint' => ['hermes'], 'cmd' => ['gateway', 'run', '--no-supervise'],
-            'health' => ['CMD', 'python3', '-c', "import json,sys; d=json.load(open('/opt/data/gateway_state.json')); sys.exit(0 if d['platforms']['telegram']['state']=='connected' else 1)"],
+            'entrypoint' => $isTelegram ? ['hermes'] : ['sleep'],
+            'cmd' => $isTelegram ? ['gateway', 'run', '--no-supervise'] : ['infinity'],
+            'health' => $isTelegram
+                ? ['CMD', 'python3', '-c', "import json,sys; d=json.load(open('/opt/data/gateway_state.json')); sys.exit(0 if d['platforms']['telegram']['state']=='connected' else 1)"]
+                : ['CMD-SHELL', 'test -f /opt/data/SOUL.md'],
             'tmpfs' => ['/tmp' => 'rw,size=256m,uid=10000,gid=10000,mode=1777'],
             'files' => $files,
         ];

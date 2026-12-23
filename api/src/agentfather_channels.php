@@ -742,6 +742,9 @@ function wa_agent_unavailable(array $a): ?string
         return "{$a['name']} is private (only some Telegram users may talk to it), so it is not available on WhatsApp.";
     }
     if (!in_array($a['state'], ['active', 'unhealthy'], true)) {
+        if ($a['state'] === 'starting') {
+            return "{$a['name']} is starting up right now. Try again in a few seconds.";
+        }
         return "{$a['name']} is not running right now. Try again later.";
     }
     return null;

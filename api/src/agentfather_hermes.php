@@ -393,9 +393,14 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
         switch ($p['action_type']) {
             case 'create':
                 $token = trim((string)($body['telegram_token'] ?? ''));
+                $cfg = is_array($payload['config'] ?? null) ? $payload['config'] : [];
+                if ($token === '') {
+                    // WhatsApp-only deploy: no Telegram bot token or QR code required.
+                    $cfg['channel_type'] = 'whatsapp';
+                }
                 $agent = provision_new_agent(
                     $u,
-                    $payload['config'],
+                    $cfg,
                     $token,
                     $payload['skills'] ?? [],
                     $payload['features'] ?? [],
@@ -404,7 +409,9 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
                     (string)$p['id']
                 );
                 $targetAgentId = $agent['id'];
-                $note = "Created agent {$agent['name']} ({$agent['channel_account']}). Deployment started.";
+                $note = $token === ''
+                    ? "Created agent {$agent['name']} (WhatsApp code #{$agent['id'][0]}{$agent['id'][1]}{$agent['id'][2]}{$agent['id'][3]}{$agent['id'][4]}{$agent['id'][5]}{$agent['id'][6]}{$agent['id'][7]}). Deployment started."
+                    : "Created agent {$agent['name']} ({$agent['channel_account']}). Deployment started.";
                 break;
             case 'edit':
                 $agent = edit_agent((string)$p['agent_id'], $u, $payload['patch']);
@@ -454,6 +461,70 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
         }
         throw $e;
     }
+}
+
+/** Allows manually editing a pending create proposal directly from the Action Card. */
+function af_update_proposal(string $proposalId, array $u, array $body): array
+{
+    if (!is_uuid($proposalId)) {
+        api_fail(404, 'Proposal not found');
+    }
+    $p = q1(
+        'SELECT * FROM agentfather_proposals WHERE id=? AND tenant_id=? AND user_id=?',
+        $proposalId,
+        $u['tenant_id'],
+        $u['id']
+    );
+    if (!$p) {
+        api_fail(404, 'Proposal not found');
+    }
+    if ($p['status'] !== 'pending' || $p['action_type'] !== 'create') {
+        api_fail(409, 'Only pending create proposals can be edited here.');
+    }
+    $payload = is_string($p['payload']) ? json_decode($p['payload'], true) : $p['payload'];
+    $cfg = is_array($payload['config'] ?? null) ? $payload['config'] : [];
+    if (array_key_exists('name', $body)) {
+        $name = trim((string)$body['name']);
+        if (mb_strlen($name) < 2 || mb_strlen($name) > 60) {
+            api_fail(422, 'Name must be 2 to 60 characters.');
+        }
+        $cfg['name'] = $name;
+    }
+    if (array_key_exists('job', $body)) {
+        $job = trim((string)$body['job']);
+        if ($job === '' || mb_strlen($job) > 200) {
+            api_fail(422, 'Job description must be 1 to 200 characters.');
+        }
+        $cfg['job'] = $job;
+    }
+    if (array_key_exists('instructions', $body)) {
+        $inst = trim((string)$body['instructions']);
+        if ($inst === '' || mb_strlen($inst) > 8000) {
+            api_fail(422, 'Instructions must be 1 to 8000 characters.');
+        }
+        $cfg['instructions'] = $inst;
+    }
+    if (array_key_exists('prohibited_tasks', $body)) {
+        $raw = $body['prohibited_tasks'];
+        if (is_string($raw)) {
+            $raw = array_values(array_filter(array_map('trim', preg_split('/[\r\n;]+/', $raw) ?: [])));
+        }
+        if (!is_array($raw)) {
+            api_fail(422, 'Red lines must be a list of rules.');
+        }
+        $cfg['prohibited_tasks'] = array_values(array_slice(array_filter(array_map('strval', $raw), fn($s) => trim($s) !== ''), 0, 20));
+    }
+    $payload['config'] = $cfg;
+    $title = 'Create ' . ($cfg['name'] ?? 'agent');
+    $updated = q1(
+        'UPDATE agentfather_proposals SET title=?, payload=?::jsonb WHERE id=? AND tenant_id=? AND user_id=? RETURNING *',
+        $title,
+        json_encode($payload, JSON_UNESCAPED_UNICODE),
+        $p['id'],
+        $u['tenant_id'],
+        $u['id']
+    );
+    return ['proposal' => af_proposal_out($updated)];
 }
 
 function af_reject_proposal(string $proposalId, array $u): array
