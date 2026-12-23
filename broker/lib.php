@@ -2021,6 +2021,7 @@ function runtime_spec(array $m, string $vname): array
             'env' => [
                 $modelEnv,
                 'HERMES_GATEWAY_NO_SUPERVISE=1',
+                'MALLOC_ARENA_MAX=2',
                 $m['allowed_users'] ? 'TELEGRAM_ALLOWED_USERS=' . implode(',', $m['allowed_users']) : 'GATEWAY_ALLOW_ALL_USERS=true',
                 ...$searchEnv,
             ],
@@ -2046,6 +2047,7 @@ function runtime_spec(array $m, string $vname): array
             $modelEnv,
             'OPENCLAW_GATEWAY_TOKEN=' . bin2hex(random_bytes(24)),
             'NODE_USE_ENV_PROXY=1',
+            'NODE_OPTIONS=--max-old-space-size=896',
             ...$searchEnv,
         ],
         'entrypoint' => null, 'cmd' => null,
@@ -2609,6 +2611,7 @@ function ensure_agentfather_runtime(
     $env = [
         af_provider_env($cred),
         'HERMES_GATEWAY_NO_SUPERVISE=1',
+        'MALLOC_ARENA_MAX=2',
         'API_SERVER_ENABLED=true',
         'API_SERVER_HOST=0.0.0.0',
         'API_SERVER_PORT=8642',

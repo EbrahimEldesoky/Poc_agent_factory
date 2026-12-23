@@ -20,5 +20,6 @@ while (true) {
     } catch (Throwable $e) {
         fwrite(STDERR, 'activity loop error: ' . get_class($e) . "\n");
     }
-    sleep(2);
+    $sleep = max(2, min(15, (int)(getenv('ACTIVITY_POLL_SECONDS') ?: 3)));
+    sleep($sleep);
 }

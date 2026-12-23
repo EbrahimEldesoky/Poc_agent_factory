@@ -21,7 +21,7 @@ const OFFICE_COMPLETED_HOLD = 45;
 /** Live data older than this means the activity feed is not reaching us. */
 const OFFICE_LIVE_MAX_AGE = 30;
 /** Seconds between two activity reads of an agent that has been quiet for a few reads. */
-const OFFICE_IDLE_POLL = 20;
+const OFFICE_IDLE_POLL = 30;
 
 /** Tools that browse or search the web are shown as "Searching" (with their real query/URL). */
 function office_is_search_tool(?string $tool): bool
@@ -359,18 +359,35 @@ const OFFICE_AF_CURSOR = '00000000-0000-4000-8000-00000000af00';
  * Reads new events from each account's Agent Father container and files each one under that account
  * (matched by Hermes session id; events of unknown sessions are dropped). The owner's account keeps the
  * original container, cursor and event keys; other accounts' keys are prefixed with the account id.
+ * Adaptive polling avoids spawning a Python process inside an idle Agent Father container every few seconds.
  */
-function office_ingest_agentfather(): int
+function office_ingest_agentfather(bool $force = false): int
 {
-    $chats = q('SELECT id, tenant_id, hermes_session_id FROM agentfather_chats');
+    static $nextPoll = [];
+    static $quiet = [];
+    $now = microtime(true);
+    $chats = q('SELECT id, tenant_id, hermes_session_id, active_turn_id, updated_at FROM agentfather_chats');
     $byTenant = [];
+    $hotTenants = [];
     foreach ($chats as $c) {
-        $byTenant[$c['tenant_id']][$c['hermes_session_id']] = $c;
+        $tid = $c['tenant_id'];
+        $byTenant[$tid][$c['hermes_session_id']] = $c;
+        $updated = isset($c['updated_at']) ? strtotime((string)$c['updated_at']) : 0;
+        if (!empty($c['active_turn_id']) || ($updated !== false && $updated > time() - 90)) {
+            $hotTenants[$tid] = true;
+        }
     }
     $added = 0;
     foreach ($byTenant as $tenant => $bySession) {
         $scope = key_scope_for((string)$tenant);
-        $added += office_ingest_agentfather_scope($scope, $bySession);
+        $key = $scope === '' ? OFFICE_AF_CURSOR : $scope;
+        if (!$force && !isset($hotTenants[$tenant]) && ($nextPoll[$key] ?? 0) > $now) {
+            continue;
+        }
+        $n = office_ingest_agentfather_scope($scope, $bySession);
+        $added += $n;
+        $quiet[$key] = $n > 0 ? 0 : ($quiet[$key] ?? 0) + 1;
+        $nextPoll[$key] = $now + (isset($hotTenants[$tenant]) || $quiet[$key] < 3 ? 3 : OFFICE_IDLE_POLL);
     }
     return $added;
 }
