@@ -4779,6 +4779,7 @@ let knUploadTarget: string | null = null; // "agent:<id>" or "circle:<id>"
 let knNoteOpen: string | null = null;
 let knFactVisOpen: string | null = null; // fact id whose per-agent visibility chips are expanded
 const knImportSelected = new Set<string>(); // shared memory fact ids to copy into a newly created circle
+let knImportAgent: string | null = null; // agent id whose known facts are currently expanded
 let knImportFilter = '';
 const knBusy = new Map<string, string>(); // target -> what is happening
 
@@ -5014,9 +5015,11 @@ function renderKnAgents(): void {
   // Replaced by the embedded Fine Tuning section (#kn-ft-section) below Circles.
 }
 
+interface KnImportFact { id: string; fact: string; by: string | null; circleName: string; circleColor: string }
+
 /** Collects all shared memory facts from existing circles so a new circle can import any (or all) of them. */
-function knAllCircleFacts(d: KnOverview): {id: string; fact: string; by: string | null; circleName: string; circleColor: string}[] {
-  const out: {id: string; fact: string; by: string | null; circleName: string; circleColor: string}[] = [];
+function knAllCircleFacts(d: KnOverview): KnImportFact[] {
+  const out: KnImportFact[] = [];
   for (const ci of d.circles) {
     for (const f of ci.facts) {
       out.push({id: f.id, fact: f.fact, by: f.by, circleName: ci.name, circleColor: ci.color});
@@ -5025,10 +5028,28 @@ function knAllCircleFacts(d: KnOverview): {id: string; fact: string; by: string 
   return out;
 }
 
-function knImportListHtml(d: KnOverview): string {
-  const all = knAllCircleFacts(d);
+/** Facts that a specific agent knows (all facts in its circles that are not hidden from it). */
+function knFactsForAgent(d: KnOverview, agentId: string): KnImportFact[] {
+  const seen = new Set<string>();
+  const out: KnImportFact[] = [];
+  const agent = d.agents.find((a) => a.id === agentId);
+  for (const ci of d.circles) {
+    const isMember = ci.agents.some((a) => a.id === agentId);
+    for (const f of ci.facts) {
+      const hidden = f.hidden_from ?? [];
+      if (hidden.includes(agentId)) continue;
+      if (!isMember && !(agent && f.by === agent.name)) continue;
+      if (seen.has(f.id)) continue;
+      seen.add(f.id);
+      out.push({id: f.id, fact: f.fact, by: f.by, circleName: ci.name, circleColor: ci.color});
+    }
+  }
+  return out;
+}
+
+function knImportListHtml(facts: KnImportFact[]): string {
   const q = knImportFilter.trim().toLowerCase();
-  const visible = q ? all.filter((f) => f.fact.toLowerCase().includes(q) || f.circleName.toLowerCase().includes(q) || (f.by ?? '').toLowerCase().includes(q)) : all;
+  const visible = q ? facts.filter((f) => f.fact.toLowerCase().includes(q) || f.circleName.toLowerCase().includes(q) || (f.by ?? '').toLowerCase().includes(q)) : facts;
   if (visible.length === 0) {
     return '<p class="muted small kn-import-empty">No matching facts.</p>';
   }
@@ -5044,10 +5065,62 @@ function knImportListHtml(d: KnOverview): string {
   </label>`).join('');
 }
 
+function knImportAgentChipsHtml(d: KnOverview): string {
+  const items = d.agents
+    .map((a) => ({id: a.id, name: a.name, facts: knFactsForAgent(d, a.id)}))
+    .filter((x) => x.facts.length > 0);
+  if (items.length === 0) return '';
+  return items.map((item) => {
+    const active = knImportAgent === item.id;
+    const selCount = item.facts.filter((f) => knImportSelected.has(f.id)).length;
+    return `<button type="button" class="kn-import-agent${active ? ' active' : ''}${selCount > 0 ? ' has-sel' : ''}" data-kn-import-agent="${esc(item.id)}" aria-pressed="${active ? 'true' : 'false'}">
+      <span class="kn-import-agent-name">${esc(item.name)}</span>
+      <span class="kn-import-agent-cnt">${selCount > 0 ? `${selCount}/${item.facts.length}` : `${item.facts.length}`}</span>
+    </button>`;
+  }).join('');
+}
+
+function knImportPanelHtml(d: KnOverview): string {
+  if (!knImportAgent) return '';
+  const agent = d.agents.find((a) => a.id === knImportAgent);
+  if (!agent) return '';
+  const facts = knFactsForAgent(d, agent.id);
+  if (facts.length === 0) return '';
+  const allAgentSel = facts.every((f) => knImportSelected.has(f.id));
+  return `<div class="kn-import-panel">
+    <div class="kn-import-panel-head">
+      <span class="kn-import-panel-title"><b>${esc(agent.name)}</b>'s facts <span class="muted small">(${facts.length})</span></span>
+      <div class="kn-import-actions">
+        <button type="button" class="btn small" data-kn-import-agent-all="${esc(agent.id)}">${allAgentSel ? 'Clear' : 'Select all'}</button>
+        <button type="button" class="kn-doc-x" data-kn-import-close aria-label="Close">✕</button>
+      </div>
+    </div>
+    ${facts.length > 5 ? `<input type="search" class="kn-import-search" id="kn-import-search" value="${esc(knImportFilter)}" placeholder="Filter ${esc(agent.name)}'s facts…">` : ''}
+    <div class="kn-import-list" id="kn-import-list">${knImportListHtml(facts)}</div>
+  </div>`;
+}
+
+function knImportSyncUi(d: KnOverview): void {
+  const all = knAllCircleFacts(d);
+  const cnt = document.getElementById('kn-import-count');
+  if (cnt) cnt.textContent = `${knImportSelected.size} / ${all.length} selected`;
+  const allBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-all]');
+  if (allBtn) allBtn.textContent = all.length > 0 && all.every((x) => knImportSelected.has(x.id)) ? 'Clear all' : 'Select all';
+  const chips = document.getElementById('kn-import-agents');
+  if (chips) chips.innerHTML = knImportAgentChipsHtml(d);
+  if (knImportAgent) {
+    const facts = knFactsForAgent(d, knImportAgent);
+    const agentAllBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-agent-all]');
+    if (agentAllBtn) agentAllBtn.textContent = facts.length > 0 && facts.every((f) => knImportSelected.has(f.id)) ? 'Clear' : 'Select all';
+  }
+}
+
 function knImportSectionHtml(d: KnOverview): string {
   const all = knAllCircleFacts(d);
   if (all.length === 0) return '';
   const allSelected = all.length > 0 && all.every((f) => knImportSelected.has(f.id));
+  const chips = knImportAgentChipsHtml(d);
+  if (!chips) return '';
   return `<fieldset class="kn-import">
     <div class="kn-import-head">
       <legend>Share existing facts from other circles <span class="kn-import-count" id="kn-import-count">${knImportSelected.size} / ${all.length} selected</span></legend>
@@ -5055,9 +5128,9 @@ function knImportSectionHtml(d: KnOverview): string {
         <button type="button" class="btn small" data-kn-import-all>${allSelected ? 'Clear all' : 'Select all'}</button>
       </div>
     </div>
-    <p class="muted small kn-import-sub">Selected facts are copied into this new circle and stay intact in their original circles.</p>
-    ${all.length > 5 ? `<input type="search" class="kn-import-search" id="kn-import-search" value="${esc(knImportFilter)}" placeholder="Filter facts by text, circle, or agent…">` : ''}
-    <div class="kn-import-list" id="kn-import-list">${knImportListHtml(d)}</div>
+    <p class="muted small kn-import-sub">Click an agent to view and choose from the facts it knows. Selected facts are copied into this new circle and stay intact in their original circles.</p>
+    <div class="kn-import-agents" id="kn-import-agents">${chips}</div>
+    <div id="kn-import-panel-wrap">${knImportPanelHtml(d)}</div>
   </fieldset>`;
 }
 
@@ -5151,7 +5224,7 @@ async function knShowDoc(id: string): Promise<void> {
 }
 
 $('#kn-doc-close').addEventListener('click', () => $<HTMLDialogElement>('#kn-doc-dialog').close());
-$('#kn-new-circle').addEventListener('click', () => { knImportSelected.clear(); knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); });
+$('#kn-new-circle').addEventListener('click', () => { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); });
 $('#kn-file').addEventListener('change', () => {
   const input = $<HTMLInputElement>('#kn-file');
   const files = Array.from(input.files ?? []);
@@ -5164,19 +5237,15 @@ $('#kn-circle-form').addEventListener('change', (e) => {
   if (input.name !== 'import_memory_ids' || !knData) return;
   if (input.checked) knImportSelected.add(input.value);
   else knImportSelected.delete(input.value);
-  const all = knAllCircleFacts(knData);
-  const cnt = document.getElementById('kn-import-count');
-  if (cnt) cnt.textContent = `${knImportSelected.size} / ${all.length} selected`;
-  const allBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-all]');
-  if (allBtn) allBtn.textContent = all.length > 0 && all.every((x) => knImportSelected.has(x.id)) ? 'Clear all' : 'Select all';
+  knImportSyncUi(knData);
 });
 
 $('#kn-circle-form').addEventListener('input', (e) => {
   const input = e.target as HTMLInputElement;
-  if (input.id !== 'kn-import-search' || !knData) return;
+  if (input.id !== 'kn-import-search' || !knData || !knImportAgent) return;
   knImportFilter = input.value;
   const list = document.getElementById('kn-import-list');
-  if (list) list.innerHTML = knImportListHtml(knData);
+  if (list) list.innerHTML = knImportListHtml(knFactsForAgent(knData, knImportAgent));
 });
 
 $('#kn-circle-form').addEventListener('submit', (e) => {
@@ -5194,7 +5263,7 @@ $('#kn-circle-form').addEventListener('submit', (e) => {
   const btn = f.querySelector<HTMLButtonElement>('button[type=submit]');
   if (btn) btn.disabled = true;
   void api(editing ? `/knowledge/circles/${encodeURIComponent(editing)}` : '/knowledge/circles', {method: editing ? 'PATCH' : 'POST', body})
-    .then(async () => { knImportSelected.clear(); knImportFilter = ''; knEditCircle = null; await loadKnowledge(); })
+    .then(async () => { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = null; await loadKnowledge(); })
     .catch((err) => { showKnError((err as Error).message); if (btn) btn.disabled = false; });
 });
 
@@ -5202,19 +5271,46 @@ const knView = $('#view-knowledge');
 knView.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const hit = <T extends HTMLElement = HTMLElement>(sel: string): T | null => el.closest<T>(sel);
-  if (hit('[data-kn-new]')) { knImportSelected.clear(); knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); return; }
-  if (hit('[data-kn-cancel]')) { knImportSelected.clear(); knImportFilter = ''; knEditCircle = null; renderKnCircleForm(); return; }
+  if (hit('[data-kn-new]')) { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); return; }
+  if (hit('[data-kn-cancel]')) { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = null; renderKnCircleForm(); return; }
+  const importAgentBtn = hit('[data-kn-import-agent]');
+  if (importAgentBtn && knData) {
+    const aid = importAgentBtn.dataset.knImportAgent ?? '';
+    knImportAgent = knImportAgent === aid ? null : aid;
+    knImportFilter = '';
+    const wrap = document.getElementById('kn-import-panel-wrap');
+    if (wrap) wrap.innerHTML = knImportPanelHtml(knData);
+    knImportSyncUi(knData);
+    return;
+  }
+  if (hit('[data-kn-import-close]') && knData) {
+    knImportAgent = null;
+    knImportFilter = '';
+    const wrap = document.getElementById('kn-import-panel-wrap');
+    if (wrap) wrap.innerHTML = '';
+    knImportSyncUi(knData);
+    return;
+  }
+  const importAgentAll = hit('[data-kn-import-agent-all]');
+  if (importAgentAll && knData) {
+    const aid = importAgentAll.dataset.knImportAgentAll ?? '';
+    const facts = knFactsForAgent(knData, aid);
+    const allSel = facts.length > 0 && facts.every((f) => knImportSelected.has(f.id));
+    if (allSel) facts.forEach((f) => knImportSelected.delete(f.id));
+    else facts.forEach((f) => knImportSelected.add(f.id));
+    const list = document.getElementById('kn-import-list');
+    if (list && knImportAgent === aid) list.innerHTML = knImportListHtml(facts);
+    knImportSyncUi(knData);
+    return;
+  }
   if (hit('[data-kn-import-all]') && knData) {
     const all = knAllCircleFacts(knData);
     const allSelected = all.length > 0 && all.every((x) => knImportSelected.has(x.id));
     if (allSelected) knImportSelected.clear();
     else all.forEach((x) => knImportSelected.add(x.id));
     const list = document.getElementById('kn-import-list');
-    if (list) list.innerHTML = knImportListHtml(knData);
-    const cnt = document.getElementById('kn-import-count');
-    if (cnt) cnt.textContent = `${knImportSelected.size} / ${all.length} selected`;
-    const allBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-all]');
-    if (allBtn) allBtn.textContent = allSelected ? 'Select all' : 'Clear all';
+    if (list && knImportAgent) list.innerHTML = knImportListHtml(knFactsForAgent(knData, knImportAgent));
+    knImportSyncUi(knData);
     return;
   }
   const edit = hit('[data-kn-edit]');

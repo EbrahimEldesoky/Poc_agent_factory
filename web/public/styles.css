@@ -2626,6 +2626,16 @@ dialog h3 { margin: 0 0 8px; }
 .kn-import-head legend { padding: 0; margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .kn-import-count { font-size: 11.5px; font-weight: 500; color: var(--muted); background: var(--bg-input); border: 1px solid var(--border-subtle, var(--border-default)); border-radius: 999px; padding: 1px 8px; }
 .kn-import-sub { margin: -2px 0 0; }
+.kn-import-agents { display: flex; flex-wrap: wrap; gap: 6px; }
+.kn-import-agent { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--border-default); background: var(--bg-input); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: border-color .12s, background .12s; }
+.kn-import-agent:hover { border-color: var(--accent); }
+.kn-import-agent.active { border-color: var(--accent); background: var(--blue-bg); font-weight: 600; }
+.kn-import-agent.has-sel .kn-import-agent-cnt { background: var(--accent); color: #fff; }
+.kn-import-agent-cnt { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--bg-surface-2); color: var(--muted); font-weight: 500; }
+.kn-import-panel { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border-subtle, var(--border-default)); background: var(--bg-surface, var(--bg-input)); }
+.kn-import-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.kn-import-panel-title { font-size: 12.5px; }
+.kn-import-actions { display: flex; align-items: center; gap: 6px; }
 .kn-import-search { width: 100%; border: 1px solid var(--border-default); border-radius: 8px; padding: 6px 10px; background: var(--bg-input); color: var(--text); font: inherit; font-size: 12.5px; outline: none; }
 .kn-import-search:focus { border-color: var(--accent); }
 .kn-import-list { display: flex; flex-direction: column; gap: 5px; max-height: 220px; overflow-y: auto; padding-right: 2px; }
