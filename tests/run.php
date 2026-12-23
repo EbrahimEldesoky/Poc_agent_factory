@@ -2639,6 +2639,60 @@ test('shared memory async engine: Arabic normalization, per-circle dedup, parall
 
     assert_eq(1, knowledge_search($u, 'salary', $a1)['total'], 'search for a1 finds the fact');
     assert_eq(0, knowledge_search($u, 'salary', $a2)['total'], 'search for a2 hides the fact');
+
+    // 7. Importing shared memory facts from other circles when creating a new circle
+    $m1 = '44444444-4444-4444-8444-444444444441';
+    $m2 = '44444444-4444-4444-8444-444444444442';
+    $m3 = '44444444-4444-4444-8444-444444444443';
+    $copiedFacts = [];
+    $importEnqueued = [];
+    $importNotified = 0;
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($tid, $a1, $a2, $m1, $m2, $m3, &$copiedFacts, &$importEnqueued, &$importNotified): array {
+        if (str_starts_with($sql, 'SELECT 1 FROM agents WHERE id=?')) {
+            return ['rows' => [['1' => 1]]];
+        }
+        if (str_starts_with($sql, 'SELECT count(*) AS n FROM knowledge_circles')) {
+            return ['rows' => [['n' => 1]]];
+        }
+        if (str_starts_with($sql, 'SELECT 1 FROM knowledge_circles WHERE tenant_id=? AND lower(name)=lower(?)')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT id, agent_id, fact, fact_key, personal FROM knowledge_memories')) {
+            return ['rows' => [
+                ['id' => $m1, 'agent_id' => $a1, 'fact' => 'Office is open Sunday to Thursday', 'fact_key' => 'officeisopensundaytothursday', 'personal' => false],
+                ['id' => $m2, 'agent_id' => $a2, 'fact' => 'Office is open Sunday to Thursday!', 'fact_key' => 'officeisopensundaytothursday', 'personal' => false],
+                ['id' => $m3, 'agent_id' => $a2, 'fact' => 'Support responds within 15 minutes', 'fact_key' => 'supportrespondswithin15minutes', 'personal' => false],
+            ]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO knowledge_memories(')) {
+            $copiedFacts[] = ['circle' => $p[2], 'fact' => $p[4], 'key' => $p[5]];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO knowledge_sync_queue(')) {
+            $importEnqueued[] = $p[0];
+            return ['rows' => []];
+        }
+        if (str_contains($sql, 'pg_notify')) {
+            $importNotified++;
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    $created = knowledge_circle_create($u, [
+        'name' => 'VIP Support',
+        'color' => 'teal',
+        'pool' => true,
+        'memory' => true,
+        'memory_personal' => false,
+        'agents' => [$a1, $a2],
+        'import_memory_ids' => [$m1, $m2, $m3],
+    ]);
+    assert_eq(2, $created['imported_facts'], 'duplicate fact_key across source circles is deduplicated on import');
+    assert_eq(2, count($copiedFacts));
+    assert_eq($created['id'], $copiedFacts[0]['circle']);
+    assert_eq([$a1, $a2], $importEnqueued, 'new circle members queued for live sync');
+    assert_eq(1, $importNotified);
 });
 
 // ---------------------------------------------------------------- 7. Fine Tuning
