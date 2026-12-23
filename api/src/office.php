@@ -206,8 +206,11 @@ function office_snapshot(string $tenant, int $after, ?array $viewer = null): arr
         );
         return array_column($rows, null, 'agent_id');
     };
-    $last = $latest('');
-    $lastTask = $latest("AND kind='task.started'");
+    // The memory review Hermes runs on its own after a reply is background work: it never ends with
+    // a reply, so it must not turn the agent back to "thinking" (it stays in the feed).
+    $notReview = "AND COALESCE(meta->>'memory_review', '') <> 'true'";
+    $last = $latest($notReview);
+    $lastTask = $latest("AND kind='task.started' $notReview");
     $lastDone = $latest("AND kind='agent.completed'");
     $lastSearch = $latest("AND kind IN ('agent.action_started','agent.action_completed') AND meta->>'tool' ~* 'search|brows|web|fetch|navigat|google|url'");
     // A message sent from the office and not answered yet: the agent is answering it right now
