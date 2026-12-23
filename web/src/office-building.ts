@@ -14,6 +14,10 @@ const STEPS = 14;
  * opening next to the flight going further up.
  */
 export function stairsSpot(L: Layout, floor: number): {upX: number; downX: number; z0: number; z1: number; w: number} {
+  if (L.stairs) {
+    const st = L.stairs;
+    return {upX: st.lanes[floor % 2], downX: st.lanes[(floor + 1) % 2], z0: st.z0, z1: st.z1, w: st.w};
+  }
   // A little towards the front: the back end must stay clear of the cabinet on the right wall.
   const zc = (L.barTable.z + L.meeting.z) / 2 + 0.6;
   const lanes = [L.width / 2 - 1.0, L.width / 2 - 2.3];

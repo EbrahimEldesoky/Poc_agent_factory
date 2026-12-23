@@ -449,16 +449,17 @@ export class Atmosphere {
     const slab = new THREE.Mesh(own(new THREE.BoxGeometry(W + 0.6, 0.5, D + 0.6)), concrete);
     slab.position.set(-0.15, -0.252, -0.15);
     slab.receiveShadow = true;
-    this.group.add(slab);
+    if (room.userData.style !== 'modern') this.group.add(slab); // the modern floor has its own base
     const edgeMat = own(new THREE.MeshStandardMaterial({color: 0x15161a, roughness: 0.6}));
     const edge = new THREE.Mesh(own(new THREE.BoxGeometry(W + 0.62, 0.03, D + 0.62)), edgeMat);
     edge.position.set(-0.15, -0.017, -0.15);
-    this.group.add(edge);
+    if (room.userData.style !== 'modern') this.group.add(edge);
     const backWall = new THREE.Mesh(own(new THREE.BoxGeometry(W + 0.3, H, 0.28)), cap);
     backWall.position.set(-0.15, H / 2, bz - 0.142);
     const leftWall = new THREE.Mesh(own(new THREE.BoxGeometry(0.28, H, D)), cap);
     leftWall.position.set(bx - 0.142, H / 2, 0);
-    for (const w of [backWall, leftWall]) {
+    // The modern floor has its own walls (white, glass): only the slab is added around it.
+    if (room.userData.style !== 'modern') for (const w of [backWall, leftWall]) {
       w.castShadow = false;
       this.group.add(w);
     }
@@ -556,7 +557,8 @@ export class Atmosphere {
     // Steam from the espresso machine.
     this.steam = new Particles(80, 0xffffff, false);
     this.steamLife = new Float32Array(80).map((_, i) => i / 80);
-    this.steamAt.set(L.coffee.x - 0.15, 1.07, bz + 0.62); // the cup under the left group head
+    if (room.userData.steamAt) this.steamAt.copy(room.userData.steamAt as THREE.Vector3);
+    else this.steamAt.set(L.coffee.x - 0.15, 1.07, bz + 0.62); // the cup under the left group head
     this.group.add(this.steam.points);
 
     // Evening: glowing bulbs and soft light cones under the industrial lamps (shared material & instanced cones).

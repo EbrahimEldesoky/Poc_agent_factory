@@ -460,3 +460,13 @@ html, body {
   pointer-events: none;
   background: radial-gradient(ellipse 75% 70% at 50% 48%, transparent 58%, rgba(6, 8, 18, 0.28) 100%);
 }
+
+/* Room name tags over the floor (Sales, Marketing...), like a floor plan */
+.room-tag { position: absolute; left: 0; top: 0; padding: 6px 13px; border-radius: 10px; font-size: 14px; font-weight: 600;
+  color: #fff; white-space: nowrap; box-shadow: 0 4px 14px rgba(20, 40, 80, 0.25); pointer-events: none; display: flex; gap: 6px; align-items: center; }
+.room-sales { background: #2f5fd0; }
+.room-marketing { background: #c27a12; }
+.room-operations { background: #2f7f62; }
+.room-ai { background: #2f5fd0; }
+.room-reception { background: #2f5fd0; }
+#p-room { font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 7px; border: 1px solid var(--line); background: rgba(255,255,255,0.06); color: var(--ink); }

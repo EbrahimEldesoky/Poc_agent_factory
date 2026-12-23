@@ -3,12 +3,11 @@
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type {Rect} from './office-nav.js';
 
 const CASTER = new THREE.CylinderGeometry(0.028, 0.028, 0.03, 12);
 
 // ---------------------------------------------------------------- materials and textures
-function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, repeat?: [number, number]): THREE.CanvasTexture {
+export function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, repeat?: [number, number]): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -99,7 +98,7 @@ export class Materials {
 
 // ---------------------------------------------------------------- helpers
 const geoCache = new Map<string, THREE.BufferGeometry>();
-function boxGeo(w: number, h: number, d: number): THREE.BufferGeometry {
+export function boxGeo(w: number, h: number, d: number): THREE.BufferGeometry {
   const k = `b${w}|${h}|${d}`;
   let g = geoCache.get(k);
   if (!g) geoCache.set(k, (g = new THREE.BoxGeometry(w, h, d)));
@@ -107,14 +106,14 @@ function boxGeo(w: number, h: number, d: number): THREE.BufferGeometry {
 }
 
 const cylCache = new Map<string, THREE.BufferGeometry>();
-function cylGeo(rt: number, rb: number, h: number, seg: number): THREE.BufferGeometry {
+export function cylGeo(rt: number, rb: number, h: number, seg: number): THREE.BufferGeometry {
   const k = `c${rt}|${rb}|${h}|${seg}`;
   let g = cylCache.get(k);
   if (!g) cylCache.set(k, (g = new THREE.CylinderGeometry(rt, rb, h, seg)));
   return g;
 }
 
-function box(parent: THREE.Object3D, mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, shadow = true): THREE.Mesh {
+export function box(parent: THREE.Object3D, mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, shadow = true): THREE.Mesh {
   const m = new THREE.Mesh(boxGeo(w, h, d), mat);
   m.position.set(x, y, z);
   m.castShadow = shadow;
@@ -123,7 +122,7 @@ function box(parent: THREE.Object3D, mat: THREE.Material, w: number, h: number, 
   return m;
 }
 
-function cyl(parent: THREE.Object3D, mat: THREE.Material, rt: number, rb: number, h: number, x: number, y: number, z: number, seg = 20, shadow = true): THREE.Mesh {
+export function cyl(parent: THREE.Object3D, mat: THREE.Material, rt: number, rb: number, h: number, x: number, y: number, z: number, seg = 20, shadow = true): THREE.Mesh {
   const m = new THREE.Mesh(cylGeo(rt, rb, h, seg), mat);
   m.position.set(x, y, z);
   m.castShadow = shadow;
@@ -132,7 +131,7 @@ function cyl(parent: THREE.Object3D, mat: THREE.Material, rt: number, rb: number
   return m;
 }
 
-function group(parent: THREE.Object3D, x = 0, y = 0, z = 0, ry = 0): THREE.Group {
+export function group(parent: THREE.Object3D, x = 0, y = 0, z = 0, ry = 0): THREE.Group {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.rotation.y = ry;
@@ -143,7 +142,7 @@ function group(parent: THREE.Object3D, x = 0, y = 0, z = 0, ry = 0): THREE.Group
 // ---------------------------------------------------------------- furniture
 const roundCache = new Map<string, THREE.BufferGeometry>();
 /** Box with softened edges (cushions, seat shells): reads far more real than a sharp box. */
-function rbox(parent: THREE.Object3D, mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, r = 0.03, shadow = true): THREE.Mesh {
+export function rbox(parent: THREE.Object3D, mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, r = 0.03, shadow = true): THREE.Mesh {
   const k = `${w}|${h}|${d}|${r}`;
   let g = roundCache.get(k);
   if (!g) roundCache.set(k, (g = new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2, h / 2, d / 2))));
@@ -190,7 +189,7 @@ function deskTable(parent: THREE.Object3D, M: Materials, w: number, d: number, t
 }
 
 // ---------------------------------------------------------------- layout
-export interface DeskSlot { x: number; z: number; chair: THREE.Vector3; aisleZ: number; }
+export interface DeskSlot { x: number; z: number; chair: THREE.Vector3; aisleZ: number; rot?: number; }
 /** A place an agent can be sent to: where it stands or sits, and which way it faces. */
 export interface Spot { pos: THREE.Vector3; facing: number; seated: boolean; }
 export interface Layout {
@@ -204,7 +203,7 @@ export interface Layout {
   /** Agent Father's private glass office (front-left corner) and where he sits. */
   father: {x0: number; x1: number; z0: number; z1: number; desk: THREE.Vector3; chair: Spot;
     /** Door in the side glass wall: a point just outside and just inside, and the visitors' places. */
-    doorOut: THREE.Vector3; doorIn: THREE.Vector3; visitors: Spot[]};
+    doorOut: THREE.Vector3; doorIn: THREE.Vector3; visitors: Spot[]; deskRot?: number};
   sofa: {x: number; z: number};
   /** Lounge seats (sofa and armchairs). */
   sofaSpots: Spot[];
@@ -221,415 +220,27 @@ export interface Layout {
   foos: {x: number; z: number};
   foosSpots: Spot[];
   plants: [number, number][];
+  /** The modern floor plan: its rooms, where the staircase goes, which way each desk faces. */
+  rooms?: {id: string; name: string; x0: number; x1: number; z0: number; z1: number; slots: number[]}[];
+  stairs?: {lanes: [number, number]; z0: number; z1: number; w: number};
   planters: [number, number][];
 }
 
-/** Local (x, z) in a group at (gx, gz) rotated by `rot` around Y, to world. */
-function toWorld(gx: number, gz: number, rot: number, x: number, z: number): THREE.Vector3 {
-  return new THREE.Vector3(gx + x * Math.cos(rot) + z * Math.sin(rot), 0, gz - x * Math.sin(rot) + z * Math.cos(rot));
-}
 
-export function computeLayout(n: number): Layout {
-  const cols = n <= 2 ? Math.max(n, 1) : n <= 6 ? 3 : n <= 12 ? 4 : 5;
-  const rows = Math.max(1, Math.ceil(n / cols));
-  const dx = 2.5;
-  const dz = 2.7;
-  const width = Math.max(20, 5 + cols * dx + 9.5);
-  const depth = Math.max(12, 6.4 + rows * dz + 2.4);
-  const bx = -width / 2;
-  const bz = -depth / 2;
-  const desks: DeskSlot[] = [];
-  for (let i = 0; i < n; i++) {
-    const c = i % cols;
-    const r = Math.floor(i / cols);
-    const x = bx + 5 + c * dx + dx / 2;
-    const z = bz + 5.6 + r * dz;
-    desks.push({x, z, chair: new THREE.Vector3(x, 0, z + 0.62), aisleZ: z + 1.35});
-  }
-  const meeting = {x: width / 2 - 5.4, z: depth / 2 - 2.9, rot: -0.15};
-  // Four chairs (two per side, facing the table), then standing places around it.
-  const seatLocal: [number, number, number, boolean][] = [
-    [-0.8, 0.98, Math.PI, true], [0.8, 0.98, Math.PI, true], [-0.8, -0.98, 0, true], [0.8, -0.98, 0, true],
-    [2.05, 0, -Math.PI / 2, false], [-2.05, 0, Math.PI / 2, false], [2.05, 0.7, -Math.PI / 2, false], [-2.05, 0.7, Math.PI / 2, false],
-    [2.05, -0.7, -Math.PI / 2, false], [-2.05, -0.7, Math.PI / 2, false],
-  ];
-  const meetingSpots = seatLocal.map(([x, z, f, seated]) => ({pos: toWorld(meeting.x, meeting.z, meeting.rot, x, z), facing: f + meeting.rot, seated}));
-  // Lounge in the back-left corner: sofa against the brick wall, two armchairs facing it.
-  const sofa = {x: bx + 2.5, z: bz + 0.62};
-  const sofaSpots: Spot[] = [
-    {pos: new THREE.Vector3(sofa.x - 0.4, 0, sofa.z + 0.12), facing: 0, seated: true},
-    {pos: new THREE.Vector3(sofa.x + 0.4, 0, sofa.z + 0.12), facing: 0, seated: true},
-    {pos: new THREE.Vector3(sofa.x - 1.05, 0, sofa.z + 2.45), facing: Math.PI, seated: true},
-    {pos: new THREE.Vector3(sofa.x + 1.05, 0, sofa.z + 2.45), facing: Math.PI, seated: true},
-  ];
-  // Two phone booths along the back wall, next to the lounge.
-  // Standing inside, a little towards the door side: the way in stays clear of the fixed glass.
-  const boothSpots: Spot[] = BOOTH_X.map((dx) => ({pos: new THREE.Vector3(bx + dx + BOOTH_STAND, 0, bz + 0.62), facing: 0, seated: false}));
-  // Coffee bar (back-right): a high table to chat around.
-  const barTable = {x: width / 2 - 4.2, z: bz + 3.0};
-  const barSpots: Spot[] = [
-    {pos: new THREE.Vector3(barTable.x - 0.72, 0, barTable.z), facing: Math.PI / 2, seated: false},
-    {pos: new THREE.Vector3(barTable.x + 0.72, 0, barTable.z), facing: -Math.PI / 2, seated: false},
-    {pos: new THREE.Vector3(barTable.x, 0, barTable.z + 0.72), facing: Math.PI, seated: false},
-    {pos: new THREE.Vector3(barTable.x, 0, barTable.z - 0.72), facing: 0, seated: false},
-  ];
-  // Game corner in the open space, between Agent Father's office and the meeting table.
-  const foos = {x: bx + width * 0.45, z: depth / 2 - 2.3};
-  // Planter boxes along the back of the work tables.
-  const planters: [number, number][] = [];
-  if (desks.length) {
-    const xs = desks.map((d) => d.x);
-    const pz = Math.min(...desks.map((d) => d.z)) - 1.35;
-    for (let x = Math.min(...xs) - 0.6; x <= Math.max(...xs) + 0.7; x += 1.25) planters.push([x, pz]);
-  }
-  // Lamps over each desk and over the lounge and the bar.
-  const lamps: [number, number][] = desks.map((d) => [d.x, d.z - 0.1] as [number, number]);
-  lamps.push([sofa.x, sofa.z + 1.1], [barTable.x, barTable.z], [bx + width * 0.45, depth / 2 - 2.3]);
-  const fx0 = bx;
-  const fx1 = bx + 4.8;
-  const fz1 = depth / 2;
-  const fz0 = fz1 - 4.4;
-  const fdesk = new THREE.Vector3((fx0 + fx1) / 2 + 0.2, 0, (fz0 + fz1) / 2);
-  const doorZ = fz0 + 0.85;
-  // Visitors face him (towards -x): two chairs, then standing places behind them.
-  const visitors: Spot[] = [
-    {pos: new THREE.Vector3(fdesk.x + 1.05, 0, fdesk.z - 0.45), facing: -Math.PI / 2, seated: true},
-    {pos: new THREE.Vector3(fdesk.x + 1.05, 0, fdesk.z + 0.45), facing: -Math.PI / 2, seated: true},
-    {pos: new THREE.Vector3(fdesk.x + 1.75, 0, fdesk.z - 0.9), facing: -Math.PI / 2, seated: false},
-    {pos: new THREE.Vector3(fdesk.x + 1.75, 0, fdesk.z + 0.9), facing: -Math.PI / 2, seated: false},
-    {pos: new THREE.Vector3(fdesk.x + 1.75, 0, fdesk.z), facing: -Math.PI / 2, seated: false},
-  ];
-  const father = {x0: fx0, x1: fx1, z0: fz0, z1: fz1, desk: fdesk,
-    chair: {pos: new THREE.Vector3(fdesk.x - 0.62, 0, fdesk.z), facing: Math.PI / 2, seated: true},
-    doorOut: new THREE.Vector3(fx1 + 0.6, 0, doorZ), doorIn: new THREE.Vector3(fx1 - 0.6, 0, doorZ), visitors};
-  return {
-    width, depth, height: 3.6, desks, father,
-    coffee: new THREE.Vector3(width / 2 - 2.4, 0, bz + 1.05),
-    coffeeFacing: Math.PI,
-    center: new THREE.Vector3(0, 0, 0),
-    meeting, meetingSpots, sofa, sofaSpots, boothSpots, barSpots, barTable, lamps,
-    foos, foosSpots: [
-      {pos: new THREE.Vector3(foos.x, 0, foos.z - 0.62), facing: 0, seated: false},
-      {pos: new THREE.Vector3(foos.x, 0, foos.z + 0.62), facing: Math.PI, seated: false},
-    ],
-    plants: [[bx + 0.55, bz + 4.1], [bx + 4.6, bz + 0.5], [width / 2 - 0.5, bz + 1.6], [meeting.x - 2.2, meeting.z + 1.4]],
-    planters,
-    board: {x: meeting.x + 2.55, z: meeting.z - 0.15},
-    boardSpots: [{pos: new THREE.Vector3(meeting.x + 2.3, 0, meeting.z + 0.75), facing: -Math.PI / 2, seated: false}],
-    wallScreen: new THREE.Vector3(bx + width * 0.5, 1.85, bz + 0.06),
-  };
-}
 
 /** Builds the room and the fixed furniture. Desks are added per agent with addDesk(). */
-/** fatherOffice: Agent Father's glass office (only on the first floor; upper floors leave that corner open). */
-export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout, fatherOffice = true): THREE.Group {
-  // An American-style coworking loft: exposed brick, herringbone wood floor, black steel factory
-  // windows, a lounge, phone booths, a coffee bar, shared wooden tables, industrial lamps.
-  const room = group(scene);
-  const W = L.width;
-  const D = L.depth;
-  const H = L.height;
-  const bx = -W / 2;
-  const bz = -D / 2;
 
-  const disposables: {dispose(): void}[] = [];
-  room.userData.disposables = disposables;
-  const own = <T extends {dispose(): void}>(x: T): T => { disposables.push(x); return x; };
-
-  const floor = new THREE.Mesh(own(new THREE.PlaneGeometry(W, D)), M.floor);
-  floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
-  room.add(floor);
-  const back = new THREE.Mesh(own(new THREE.PlaneGeometry(W, H)), M.brick);
-  back.position.set(0, H / 2, bz);
-  back.receiveShadow = true;
-  room.add(back);
-  const left = new THREE.Mesh(own(new THREE.PlaneGeometry(D, H)), M.wall);
-  left.position.set(bx, H / 2, 0);
-  left.rotation.y = Math.PI / 2;
-  left.receiveShadow = true;
-  room.add(left);
-  box(room, M.steel, W, 0.1, 0.02, 0, 0.05, bz + 0.01, false); // skirting
-  box(room, M.steel, 0.02, 0.1, D, bx + 0.01, 0.05, 0, false);
-  box(room, M.steel, 0.25, H, 0.25, bx + 0.12, H / 2, bz + 0.12); // steel column in the corner
-
-  // Big black steel factory windows (left wall, and one on the brick wall between the screen and the bar).
-  for (const z of [bz + 2.3, bz + D * 0.42]) factoryWindow(room, M, bx + 0.04, z, Math.PI / 2);
-  factoryWindow(room, M, bx + W * 0.66, bz + 0.04, 0);
-
-  // Lounge (simple sofa until the real one loads), with a rug.
-  const sofa = group(room, L.sofa.x, 0, L.sofa.z);
-  sofa.userData.replaceable = 'sofa';
-  box(sofa, M.leather, 1.8, 0.42, 0.8, 0, 0.21, 0);
-  box(sofa, M.leather, 1.8, 0.5, 0.18, 0, 0.6, -0.31);
-  rug(room, L.sofa.x, L.sofa.z + 1.35, 3.4, 3.0, 0x3b4a5a);
-
-  // Phone booths: dark frame, glass front, warm light inside.
-  for (const sp of L.boothSpots) phoneBooth(room, M, sp.pos.x - BOOTH_STAND, sp.pos.z);
-
-  // Coffee bar: dark counter along the brick wall, espresso machine, high table (real one loads later).
-  const k = group(room, W / 2 - 2.9, 0, bz + 0.36);
-  box(k, M.steel, 5.0, 0.9, 0.66, 0, 0.45, 0);
-  box(k, M.wood, 5.1, 0.05, 0.72, 0, 0.92, 0);
-  box(k, M.metal, 0.5, 0.02, 0.36, -1.4, 0.95, 0);
-  box(k, M.wood, 2.6, 0.04, 0.28, 0.6, 1.75, -0.18); // open shelf
-  for (let i = 0; i < 6; i++) cyl(k, M.white, 0.04, 0.035, 0.1, -0.4 + i * 0.22, 1.82, -0.18, 12);
-  // Two-group espresso machine in polished steel: group heads with portafilters, drip tray, a cup
-  // brewing, pressure gauge, steam wand, cups warming on top (its steam comes from office-atmo.ts).
-  const cm = group(room, L.coffee.x, 0.94, bz + 0.36);
-  rbox(cm, CHROME, 0.66, 0.42, 0.44, 0, 0.25, 0, 0.04);
-  rbox(cm, M.black, 0.6, 0.12, 0.02, 0, 0.36, 0.215, 0.01, false); // front panel
-  box(cm, M.black, 0.04, 0.04, 0.36, -0.29, 0.02, 0.02, false); // feet
-  box(cm, M.black, 0.04, 0.04, 0.36, 0.29, 0.02, 0.02, false);
-  rbox(cm, M.steel, 0.56, 0.03, 0.16, 0, 0.055, 0.28, 0.01, false); // drip tray
-  for (const gx of [-0.15, 0.15]) {
-    cyl(cm, CHROME, 0.045, 0.05, 0.08, gx, 0.2, 0.25, 16, false); // group head
-    const handle = cyl(cm, M.black, 0.014, 0.018, 0.16, gx, 0.155, 0.34, 8, false); // portafilter handle
-    handle.rotation.x = Math.PI / 2 - 0.25;
-  }
-  const cup = group(cm, -0.15, 0.07, 0.26);
-  cyl(cup, M.white, 0.03, 0.024, 0.055, 0, 0.0275, 0, 12, false);
-  cyl(cup, COFFEE, 0.027, 0.027, 0.003, 0, 0.05, 0, 12, false);
-  const gauge = cyl(cm, CHROME, 0.045, 0.045, 0.02, 0, 0.36, 0.225, 16, false);
-  gauge.rotation.x = Math.PI / 2;
-  const face = cyl(cm, M.white, 0.036, 0.036, 0.004, 0, 0.36, 0.236, 16, false);
-  face.rotation.x = Math.PI / 2;
-  const wand = cyl(cm, CHROME, 0.008, 0.008, 0.2, 0.3, 0.17, 0.25, 8, false);
-  wand.rotation.z = 0.25;
-  for (const cx of [-0.18, -0.06, 0.06]) cyl(cm, M.white, 0.03, 0.024, 0.055, cx, 0.488, -0.05, 12, false);
-  box(cm, ESPRESSO_LED, 0.03, 0.03, 0.01, 0.24, 0.36, 0.227, false);
-  const ht = group(room, L.barTable.x, 0, L.barTable.z);
-  ht.userData.replaceable = 'hightable';
-  cyl(ht, M.wood, 0.55, 0.55, 0.05, 0, 1.0, 0, 32);
-  cyl(ht, M.steel, 0.05, 0.05, 1.0, 0, 0.5, 0);
-  cyl(ht, M.steel, 0.3, 0.3, 0.03, 0, 0.015, 0);
-
-  // Meeting table with chairs (front right) and its whiteboard.
-  const mt = group(room, L.meeting.x, 0, L.meeting.z, L.meeting.rot);
-  deskTable(mt, M, 3.2, 1.3, M.wood, M.steel);
-  box(mt, M.white, 0.24, 0.02, 0.17, -0.6, 0.77, 0.1, false);
-  box(mt, M.black, 0.12, 0.02, 0.2, 0.2, 0.77, -0.2, false);
-  officeChair(mt, M, -0.8, 1.0, 0);
-  officeChair(mt, M, 0.8, 1.0, 0);
-  officeChair(mt, M, -0.8, -1.0, Math.PI);
-  officeChair(mt, M, 0.8, -1.0, Math.PI);
-  const board = group(room, L.board.x, 0, L.board.z, -Math.PI / 2);
-  board.userData.replaceable = 'board';
-  box(board, M.white, 1.6, 1.0, 0.04, 0, 1.4, 0);
-  box(board, M.steel, 0.04, 1.9, 0.04, -0.82, 0.95, 0);
-  box(board, M.steel, 0.04, 1.9, 0.04, 0.82, 0.95, 0);
-
-  // Upper floors: nothing in that corner, it is open floor.
-  if (fatherOffice) buildFatherOffice(room, M, L);
-  room.userData.fatherOffice = fatherOffice;
-
-  // Live dashboard on the brick wall (drawn by the page with real numbers) and a neon sign above it.
-  const dash = document.createElement('canvas');
-  dash.width = 1024;
-  dash.height = 576;
-  const dashTex = own(new THREE.CanvasTexture(dash));
-  dashTex.colorSpace = THREE.SRGBColorSpace;
-  box(room, M.steel, 2.56, 1.48, 0.05, L.wallScreen.x, L.wallScreen.y, bz + 0.03, false);
-  const screenMat = own(new THREE.MeshBasicMaterial({map: dashTex, toneMapped: false}));
-  const screen = new THREE.Mesh(own(new THREE.PlaneGeometry(2.45, 1.38)), screenMat);
-  screen.position.copy(L.wallScreen);
-  room.add(screen);
-  room.userData.dashboard = {canvas: dash, tex: dashTex};
-  // Neon sign: glowing pink tubes with a hot white core, on a dark acrylic plate.
-  const neon = own(canvasTexture(1024, 220, (g) => {
-    g.clearRect(0, 0, 1024, 220);
-    g.font = '600 112px "Avenir Next", "Futura", "Segoe UI", sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.lineJoin = 'round';
-    g.shadowColor = 'rgba(255,40,150,0.9)';
-    g.shadowBlur = 38;
-    g.strokeStyle = '#ff3d9a';
-    g.lineWidth = 12;
-    g.strokeText('AGENT FACTORY', 512, 112);
-    g.shadowBlur = 12;
-    g.lineWidth = 7;
-    g.strokeStyle = '#ff7cc0';
-    g.strokeText('AGENT FACTORY', 512, 112);
-    g.shadowBlur = 0;
-    g.lineWidth = 2.5;
-    g.strokeStyle = '#fff2fa';
-    g.strokeText('AGENT FACTORY', 512, 112);
-  }));
-  const plateMat = own(new THREE.MeshStandardMaterial({color: 0x0d0e12, roughness: 0.15, metalness: 0.2, transparent: true, opacity: 0.55}));
-  const plate = new THREE.Mesh(own(new THREE.BoxGeometry(3.05, 0.5, 0.02)), plateMat);
-  plate.position.set(L.wallScreen.x, 3.02, bz + 0.025);
-  room.add(plate);
-  const signMat = own(new THREE.MeshBasicMaterial({map: neon, transparent: true, toneMapped: false, depthWrite: false}));
-  const sign = new THREE.Mesh(own(new THREE.PlaneGeometry(3.0, 0.645)), signMat);
-  sign.position.set(L.wallScreen.x, 3.02, bz + 0.05);
-  sign.renderOrder = 2;
-  room.add(sign);
-
-  // Industrial lamps.
-  const shadeGeo = own(new THREE.ConeGeometry(0.24, 0.28, 20, 1, true));
-  for (const [x, z] of L.lamps) {
-    const cord = cyl(room, M.black, 0.01, 0.01, 1.2, x, H - 0.6, z, 6, false);
-    cord.userData.replaceable = 'lamp';
-    const shade = new THREE.Mesh(shadeGeo, M.steel);
-    shade.position.set(x, H - 1.3, z);
-    shade.userData.replaceable = 'lamp';
-    room.add(shade);
-  }
-  room.userData.lamps = L.lamps;
-  room.userData.plants = L.plants;
-  buildFoosball(room, M, L);
-  return room;
-}
-
-/** A foosball table: green field, eight rods with red and blue players, a ball. */
-function buildFoosball(room: THREE.Object3D, M: Materials, L: Layout): void {
-  const disposables = (room.userData.disposables as {dispose(): void}[] | undefined) ?? [];
-  const g = group(room, L.foos.x, 0, L.foos.z);
-  const body = new THREE.MeshStandardMaterial({color: 0x2b2f36, roughness: 0.5});
-  box(g, body, 1.25, 0.22, 0.72, 0, 0.69, 0);
-  const fieldGeo = new THREE.PlaneGeometry(1.15, 0.62);
-  const fieldMat = new THREE.MeshStandardMaterial({color: 0x2f8f46, roughness: 0.8});
-  const field = new THREE.Mesh(fieldGeo, fieldMat);
-  field.rotation.x = -Math.PI / 2;
-  field.position.set(0, 0.75, 0);
-  g.add(field);
-  box(g, M.white, 0.01, 0.002, 0.62, 0, 0.752, 0, false);
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(g, body, 0.07, 0.6, 0.07, sx * 0.55, 0.3, sz * 0.3);
-  const red = new THREE.MeshStandardMaterial({color: 0xc0392b, roughness: 0.5});
-  const blue = new THREE.MeshStandardMaterial({color: 0x2c5aa0, roughness: 0.5});
-  const rods: THREE.Group[] = [];
-  const counts = [1, 2, 5, 3, 3, 5, 2, 1];
-  const barGeo = cylGeo(0.008, 0.008, 1.0, 8);
-  const handleGeo = cylGeo(0.02, 0.02, 0.12, 10);
-  const playerGeo = boxGeo(0.025, 0.09, 0.035);
-  counts.forEach((n, i) => {
-    const rod = new THREE.Group();
-    rod.position.set(-0.5 + (i * 1.0) / 7, 0.82, 0);
-    g.add(rod);
-    const bar = new THREE.Mesh(barGeo, M.metal);
-    bar.rotation.x = Math.PI / 2;
-    rod.add(bar);
-    const handle = new THREE.Mesh(handleGeo, M.black);
-    handle.rotation.x = Math.PI / 2;
-    handle.position.z = i % 2 ? 0.52 : -0.52;
-    rod.add(handle);
-    for (let k = 0; k < n; k++) {
-      const p = new THREE.Mesh(playerGeo, i % 2 ? blue : red);
-      p.position.set(0, -0.04, -0.26 + ((k + 0.5) * 0.52) / n);
-      rod.add(p);
-    }
-    rods.push(rod);
-  });
-  const ballGeo = new THREE.SphereGeometry(0.017, 12, 10);
-  const ball = new THREE.Mesh(ballGeo, M.white);
-  ball.position.set(0, 0.77, 0);
-  g.add(ball);
-  disposables.push(body, fieldGeo, fieldMat, red, blue, ballGeo);
-  room.userData.foosball = {rods, ball};
-}
 
 /** Width of the fixed glass on a phone booth's front (the rest is the open door). */
-const BOOTH_GLASS_W = 0.5;
 /** Phone booths along the back wall (from the left wall), and where a caller stands from the centre. */
-const BOOTH_X = [5.6, 6.85];
-const BOOTH_STAND = 0.2;
 
 /** Bar stools around the high table (offsets from its centre). */
 export const BAR_STOOLS: [number, number][] = [[-0.62, -0.45], [0.62, 0.45], [0.55, -0.55]];
 
-/** Floor footprints of everything people must walk around (mirrors buildRoom and the real furniture). */
-export function obstacles(L: Layout, fatherOffice = true): Rect[] {
-  const W = L.width;
-  const D = L.depth;
-  const bz = -D / 2;
-  const bx = -W / 2;
-  const f = L.father;
-  const door0 = f.doorIn.z - 0.5;
-  const door1 = door0 + 1.0;
-  const out: Rect[] = [];
-  for (const d of L.desks) {
-    out.push({x: d.x, z: d.z, w: 2.3, d: 0.8});
-    out.push({x: d.chair.x, z: d.chair.z, w: 0.55, d: 0.55}); // its chair (only its owner sits in it)
-  }
-  if (fatherOffice) out.push({x: f.chair.pos.x, z: f.chair.pos.z, w: 0.55, d: 0.55});
-  if (fatherOffice) for (const v of f.visitors.slice(0, 2)) out.push({x: v.pos.x, z: v.pos.z, w: 0.55, d: 0.55});
-  for (const [dx, dz] of BAR_STOOLS) out.push({x: L.barTable.x + dx, z: L.barTable.z + dz, w: 0.45, d: 0.45});
-  if (fatherOffice) {
-    out.push({x: f.desk.x, z: f.desk.z, w: 1.8, d: 0.85, rot: -Math.PI / 2});
-    out.push({x: (f.x0 + f.x1) / 2, z: f.z0, w: f.x1 - f.x0, d: 0.06});
-    out.push({x: f.x1, z: (f.z0 + door0) / 2, w: 0.06, d: door0 - f.z0});
-    out.push({x: f.x1, z: (door1 + f.z1) / 2, w: 0.06, d: f.z1 - door1});
-  }
-  out.push({x: L.sofa.x, z: L.sofa.z + 0.1, w: 1.81, d: 0.82});
-  for (const sp of L.sofaSpots.slice(2)) out.push({x: sp.pos.x, z: sp.pos.z + 0.05, w: 0.85, d: 0.77});
-  out.push({x: L.sofa.x, z: L.sofa.z + 1.3, w: 1.2, d: 0.6});
-  for (const spot of L.boothSpots) {
-    const sp = {pos: spot.pos.clone().setX(spot.pos.x - BOOTH_STAND)}; // the booth itself
-    out.push({x: sp.pos.x - 0.52, z: sp.pos.z, w: 0.08, d: 1.0});
-    out.push({x: sp.pos.x + 0.52, z: sp.pos.z, w: 0.08, d: 1.0});
-    // The fixed front glass (left part) and the open door standing out from the right side.
-    out.push({x: sp.pos.x - 0.525 + BOOTH_GLASS_W / 2, z: sp.pos.z + 0.5, w: BOOTH_GLASS_W, d: 0.04});
-    out.push({x: sp.pos.x + 0.52, z: sp.pos.z + 0.5 + 0.27, w: 0.04, d: 0.52});
-  }
-  out.push({x: bx + 7.9, z: bz + 0.3, w: 0.6, d: 0.5});
-  out.push({x: W / 2 - 2.9, z: bz + 0.36, w: 5.1, d: 0.72});
-  out.push({x: L.barTable.x, z: L.barTable.z, w: 1.2, d: 1.2});
-  out.push({x: W / 2 - 0.65, z: bz + 3.9, w: 1.95, d: 0.97, rot: -Math.PI / 2});
-  out.push({x: L.meeting.x, z: L.meeting.z, w: 3.2, d: 1.3, rot: L.meeting.rot});
-  for (const sp of L.meetingSpots.slice(0, 4)) out.push({x: sp.pos.x, z: sp.pos.z, w: 0.5, d: 0.5, rot: L.meeting.rot});
-  out.push({x: L.board.x, z: L.board.z, w: 1.05, d: 0.6, rot: -Math.PI / 2});
-  out.push({x: L.foos.x, z: L.foos.z, w: 1.3, d: 0.75});
-  for (const [x, z] of L.plants) out.push({x, z, w: 0.9, d: 0.9});
-  if (fatherOffice) out.push({x: f.x0 + 0.5, z: f.z1 - 0.5, w: 0.9, d: 0.9});
-  for (const [x, z] of L.planters) out.push({x, z, w: 1.1, d: 0.5});
-  return out;
-}
 
-/** Black steel factory window: 3 x 4 panes from knee height almost to the ceiling. */
-function factoryWindow(room: THREE.Object3D, M: Materials, x: number, z: number, ry: number): void {
-  const g = group(room, x, 0, z, ry);
-  const w = 2.1;
-  const h = 2.5;
-  const y0 = 0.75;
-  // The glass shows the city outside (office-atmo.ts gives it its material).
-  const glassGeo = new THREE.PlaneGeometry(w, h);
-  (room.userData.disposables as {dispose(): void}[] | undefined)?.push(glassGeo);
-  const glass = new THREE.Mesh(glassGeo, M.glass);
-  glass.position.set(0, y0 + h / 2, 0.012);
-  glass.userData.windowGlass = true;
-  g.add(glass);
-  ((room.userData.windows ??= []) as unknown[]).push({x, z, ry, w, y0, h});
-  box(g, M.steel, w + 0.14, 0.06, 0.16, 0, y0 - 0.03, 0.08); // sill
-  for (let c = 0; c <= 3; c++) box(g, M.steel, 0.05, h, 0.06, -w / 2 + (c * w) / 3, y0 + h / 2, 0.03, false);
-  for (let r = 0; r <= 4; r++) box(g, M.steel, w, 0.05, 0.06, 0, y0 + (r * h) / 4, 0.03, false);
-}
 
-function phoneBooth(room: THREE.Object3D, M: Materials, x: number, z: number): void {
-  const g = group(room, x, 0, z);
-  const w = 1.05;
-  const d = 1.0;
-  const h = 2.25;
-  box(g, M.steel, w, 0.08, d, 0, h, 0);
-  box(g, M.steel, 0.06, h, d, -w / 2, h / 2, 0);
-  box(g, M.steel, 0.06, h, d, w / 2, h / 2, 0);
-  box(g, BOOTH_WALL, w - 0.1, h - 0.1, 0.04, 0, h / 2, -d / 2 + 0.03);
-  // Front: a fixed glass pane on the left, a glass door standing open on the right (the way in).
-  const fixedW = BOOTH_GLASS_W;
-  const front = new THREE.Mesh(boxGeo(fixedW, h - 0.1, 0.005), BOOTH_GLASS);
-  front.position.set(-w / 2 + fixedW / 2, h / 2, d / 2);
-  front.renderOrder = 2;
-  g.add(front);
-  const door = new THREE.Mesh(boxGeo(w - fixedW - 0.06, h - 0.1, 0.005), BOOTH_GLASS);
-  door.position.set(w / 2 - 0.03, h / 2, d / 2 + (w - fixedW) / 2);
-  door.rotation.y = Math.PI / 2; // swung open, flat against the booth's side
-  door.renderOrder = 2;
-  g.add(door);
-  box(g, M.steel, 0.03, h - 0.1, 0.03, -w / 2 + fixedW, h / 2, d / 2, false);
-  box(g, M.wood, w - 0.14, 0.04, 0.3, 0, 1.05, -d / 2 + 0.2, false); // small shelf
-}
 
-function rug(room: THREE.Object3D, x: number, z: number, w: number, d: number, color: number): void {
+export function rug(room: THREE.Object3D, x: number, z: number, w: number, d: number, color: number): void {
   const geo = new THREE.PlaneGeometry(w, d);
   const mat = new THREE.MeshStandardMaterial({color, roughness: 1});
   (room.userData.disposables as {dispose(): void}[] | undefined)?.push(geo, mat);
@@ -640,68 +251,8 @@ function rug(room: THREE.Object3D, x: number, z: number, w: number, d: number, c
   room.add(r);
 }
 
-/** Agent Father's office: glass partitions with metal posts, a door, a sign, visitor chairs. */
-function buildFatherOffice(room: THREE.Object3D, M: Materials, L: Layout): void {
-  const disposables = (room.userData.disposables as {dispose(): void}[] | undefined) ?? [];
-  const f = L.father;
-  const H = 2.5;
-  const glass = new THREE.MeshStandardMaterial({color: 0xdfeefa, transparent: true, opacity: 0.16, roughness: 0.05, metalness: 0.1,
-    depthWrite: false, side: THREE.DoubleSide});
-  disposables.push(glass);
-  const post = (x: number, z: number) => box(room, M.black, 0.05, H, 0.05, x, H / 2, z);
-  const pane = (x: number, z: number, w: number, alongX: boolean) => {
-    const pg = new THREE.PlaneGeometry(w, H - 0.06);
-    disposables.push(pg);
-    const m = new THREE.Mesh(pg, glass);
-    m.position.set(x, H / 2, z);
-    if (!alongX) m.rotation.y = Math.PI / 2;
-    m.renderOrder = 2;
-    room.add(m);
-  };
-  // Front wall (along x at z0) and side wall (along z at x1) with a door opening.
-  const door0 = f.doorIn.z - 0.5;
-  const door1 = door0 + 1.0;
-  pane((f.x0 + f.x1) / 2, f.z0, f.x1 - f.x0, true);
-  pane(f.x1, (door1 + f.z1) / 2, f.z1 - door1, false);
-  pane(f.x1, (f.z0 + door0) / 2, door0 - f.z0, false);
-  for (let x = f.x0; x <= f.x1 + 0.01; x += (f.x1 - f.x0) / 4) post(x, f.z0);
-  for (const z of [door0, door1, (door1 + f.z1) / 2, f.z1 - 0.03]) post(f.x1, z);
-  box(room, M.black, f.x1 - f.x0, 0.05, 0.06, (f.x0 + f.x1) / 2, H, f.z0, false);
-  box(room, M.black, 0.06, 0.05, f.z1 - f.z0, f.x1, H, (f.z0 + f.z1) / 2, false);
-  box(room, M.black, 0.06, 0.05, door1 - door0, f.x1, 2.1, (door0 + door1) / 2, false); // door header
-  // Sign on the glass, readable from the open space.
-  const sign = canvasTexture(512, 96, (g) => {
-    g.fillStyle = 'rgba(20,24,32,0.85)';
-    g.fillRect(0, 0, 512, 96);
-    g.fillStyle = '#e9c46a';
-    g.font = '600 46px -apple-system, Segoe UI, sans-serif';
-    g.textAlign = 'center';
-    g.fillText('AGENT FATHER', 256, 64);
-  });
-  const signGeo = new THREE.PlaneGeometry(1.5, 0.28);
-  const signMat = new THREE.MeshBasicMaterial({map: sign, transparent: true, toneMapped: false});
-  disposables.push(sign, signGeo, signMat);
-  const signMesh = new THREE.Mesh(signGeo, signMat);
-  signMesh.position.set(f.x1 + 0.03, 2.28, (door1 + f.z1) / 2);
-  signMesh.rotation.y = Math.PI / 2;
-  room.add(signMesh);
-  const signFront = signMesh.clone();
-  signFront.position.set((f.x0 + f.x1) / 2, 2.28, f.z0 - 0.03);
-  signFront.rotation.y = Math.PI;
-  room.add(signFront);
-  // Two visitor chairs facing his desk, a rug.
-  // Visitor chairs, turned towards him (the backrest on the door side).
-  officeChair(room, M, f.visitors[0].pos.x, f.visitors[0].pos.z, Math.PI / 2);
-  officeChair(room, M, f.visitors[1].pos.x, f.visitors[1].pos.z, Math.PI / 2);
-  rug(room, f.desk.x + 0.1, f.desk.z, 3.2, 2.6, 0x8a6f5a);
-  room.userData.fatherPlant = [f.x0 + 0.5, f.z1 - 0.5];
-}
 
 // ---------------------------------------------------------------- desks and screens
-const CHROME = new THREE.MeshStandardMaterial({color: 0xd9dde2, roughness: 0.12, metalness: 1});
-const ESPRESSO_LED = new THREE.MeshStandardMaterial({color: 0xff9b3d, emissive: 0xff9b3d, emissiveIntensity: 1.5});
-const BOOTH_WALL = new THREE.MeshStandardMaterial({color: 0x3e6b5a, roughness: 0.9});
-const BOOTH_GLASS = new THREE.MeshStandardMaterial({color: 0xdfeefa, transparent: true, opacity: 0.2, roughness: 0.05, depthWrite: false});
 const KEYS = new THREE.MeshStandardMaterial({color: 0x3a3d44, roughness: 0.7});
 const PAD = new THREE.MeshStandardMaterial({color: 0x24272d, roughness: 0.95});
 const MUGS = [0xf4f1ea, 0x2f5d8a, 0xd9543c, 0x1d1f24, 0xe8c547].map((c) => new THREE.MeshStandardMaterial({color: c, roughness: 0.35}));
@@ -722,25 +273,59 @@ const deskSeed = (slot: DeskSlot) => Math.abs(Math.round(slot.x * 7 + slot.z * 1
 
 export interface DeskParts { group: THREE.Group; screen: THREE.Mesh; screenTex: THREE.CanvasTexture; canvas: HTMLCanvasElement; dispose(): void; }
 
+const IDLE_CANVAS = document.createElement('canvas');
+const IDLE_TEX = new THREE.CanvasTexture(IDLE_CANVAS);
+const IDLE_SCREEN_GEO = new THREE.PlaneGeometry(0.62, 0.363);
+const IDLE_SCREEN = new THREE.MeshStandardMaterial({color: 0x10141b, roughness: 0.2, metalness: 0.3});
+const DUAL_SCREEN_GEO = new THREE.PlaneGeometry(0.56, 0.33);
+let dualMat: THREE.MeshBasicMaterial | null = null;
+function dualScreenMat(): THREE.MeshBasicMaterial {
+  if (dualMat) return dualMat;
+  const tex = canvasTexture(256, 150, (g) => {
+    g.fillStyle = '#0e1726';
+    g.fillRect(0, 0, 256, 150);
+    const cols = ['#7fb8ff', '#9be29b', '#e0b0ff', '#c8d3e6'];
+    for (let i = 0; i < 12; i++) {
+      g.fillStyle = cols[i % cols.length];
+      g.fillRect(14 + (i % 3) * 10, 12 + i * 11, 40 + ((i * 53) % 150), 5);
+    }
+  });
+  dualMat = new THREE.MeshBasicMaterial({map: tex, toneMapped: false});
+  return dualMat;
+}
+
 export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, agentId: string,
-  opts: {rot?: number; width?: number; executive?: boolean; bench?: boolean} = {}): DeskParts {
+  opts: {rot?: number; width?: number; executive?: boolean; bench?: boolean; bare?: boolean; idle?: boolean; dual?: boolean} = {}): DeskParts {
   const g = group(parent, slot.x, 0, slot.z, opts.rot ?? 0);
   const wood = opts.executive || opts.bench;
-  deskTable(g, M, opts.width ?? 1.45, opts.executive ? 0.85 : opts.bench ? 0.8 : 0.72, wood ? M.wood : M.whiteSpeckle, wood ? M.steel : M.metal);
+  if (!opts.bare) deskTable(g, M, opts.width ?? 1.45, opts.executive ? 0.85 : opts.bench ? 0.8 : 0.72, wood ? M.wood : M.whiteSpeckle, wood ? M.steel : M.metal);
   // Monitor (facing the chair, +z): slim bezel, rear housing, arm on an oval foot.
   rbox(g, M.steel, 0.26, 0.015, 0.18, 0, 0.768, -0.2, 0.006, false);
   rbox(g, M.steel, 0.045, 0.32, 0.03, 0, 0.92, -0.235, 0.01);
   rbox(g, M.black, 0.67, 0.405, 0.022, 0, 1.13, -0.2, 0.008);
   rbox(g, M.black, 0.42, 0.26, 0.05, 0, 1.12, -0.225, 0.02);
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 300;
-  const screenTex = new THREE.CanvasTexture(canvas);
+  // A desk nobody uses: a dark screen in a shared material (merged, no texture of its own).
+  const canvas = opts.idle ? IDLE_CANVAS : document.createElement('canvas');
+  if (!opts.idle) {
+    canvas.width = 512;
+    canvas.height = 300;
+  }
+  const screenTex = opts.idle ? IDLE_TEX : new THREE.CanvasTexture(canvas);
   screenTex.colorSpace = THREE.SRGBColorSpace;
   screenTex.anisotropy = 4;
-  const screenGeo = new THREE.PlaneGeometry(0.62, 0.363);
-  const screenMat = new THREE.MeshBasicMaterial({map: screenTex, toneMapped: false});
+  const screenGeo = opts.idle ? IDLE_SCREEN_GEO : new THREE.PlaneGeometry(0.62, 0.363);
+  const screenMat = opts.idle ? IDLE_SCREEN : new THREE.MeshBasicMaterial({map: screenTex, toneMapped: false});
   const screen = new THREE.Mesh(screenGeo, screenMat);
+  if (opts.dual) {
+    // Second screen, turned a little towards the chair, showing code (shared picture).
+    const s2 = group(g, 0.62, 0, -0.12, -0.35);
+    rbox(s2, M.black, 0.6, 0.37, 0.022, 0, 1.12, -0.08, 0.008);
+    rbox(s2, M.steel, 0.045, 0.32, 0.03, 0, 0.92, -0.115, 0.01);
+    rbox(s2, M.steel, 0.22, 0.015, 0.16, 0, 0.768, -0.09, 0.006, false);
+    const p2 = new THREE.Mesh(DUAL_SCREEN_GEO, dualScreenMat());
+    p2.position.set(0, 1.12, -0.067);
+    s2.add(p2);
+  }
   screen.position.set(0, 1.13, -0.181);
   g.add(screen);
   // Keyboard with a lighter key bed, mouse on a pad, mug with a handle, pen pot.
@@ -788,6 +373,7 @@ export function addDesk(parent: THREE.Object3D, M: Materials, slot: DeskSlot, ag
   return {
     group: g, screen, screenTex, canvas,
     dispose() {
+      if (opts.idle) return; // shared
       screenTex.dispose();
       screenGeo.dispose();
       screenMat.dispose();
@@ -869,100 +455,275 @@ export type Pose = 'type' | 'think' | 'idle' | 'lean' | 'cheer' | 'slump' | 'pau
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-/** A small professional-looking person, animated procedurally (no rig file needed). */
-const CH_PANTS = new THREE.MeshStandardMaterial({color: 0x2c3340, roughness: 0.8});
-const CH_SHOE = new THREE.MeshStandardMaterial({color: 0x15171a, roughness: 0.5});
-const CH_COLLAR = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: 0.6});
-const CH_EYE = new THREE.MeshStandardMaterial({color: 0x1b1b1b, roughness: 0.3});
+/**
+ * A small professional-looking person, animated procedurally (no rig file needed). Detailed (face,
+ * ears, hair styles, collar, jacket, belt, hands with a thumb, shoes with soles) yet light: every
+ * colour is in the geometry and all people share ONE material, so each moving part (joint) is drawn
+ * in a single call — 11 per person plus a cup that only shows when drinking.
+ */
+const CH_MAT = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.72});
 const CH_CAP_CACHE = new Map<string, THREE.BufferGeometry>();
 const chCap = (r: number, l: number) => {
   const k = `${r}|${l}`;
   let g = CH_CAP_CACHE.get(k);
-  if (!g) CH_CAP_CACHE.set(k, (g = new THREE.CapsuleGeometry(r, l, 6, 12)));
+  if (!g) CH_CAP_CACHE.set(k, (g = new THREE.CapsuleGeometry(r, l, 6, 14)));
   return g;
 };
-const CH_HEAD_GEO = new THREE.SphereGeometry(0.115, 16, 14);
-const CH_HAIR_GEO = new THREE.SphereGeometry(0.122, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
-const CH_EYE_GEO = new THREE.SphereGeometry(0.013, 8, 8);
-const CH_HAND_GEO = new THREE.SphereGeometry(0.048, 8, 8);
+const CH_SPH = new Map<string, THREE.BufferGeometry>();
+const chSph = (r: number, w = 14, h = 10) => {
+  const k = `${r}|${w}|${h}`;
+  let g = CH_SPH.get(k);
+  if (!g) CH_SPH.set(k, (g = new THREE.SphereGeometry(r, w, h)));
+  return g;
+};
+// Body shapes turned on a lathe (radius, height): tapered like a body, not tubes.
+const lathe = (pts: [number, number][], seg = 18) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg);
+const CH_SKIRT = new THREE.CylinderGeometry(0.165, 0.25, 0.34, 22);
+// Hair on top follows the shape of the head, a little outside it, from the hairline up.
+const CH_HAIR_GEO = lathe([[0.121, 0.07], [0.12, 0.088], [0.109, 0.118], [0.083, 0.142], [0.045, 0.156], [0, 0.16]], 24);
+const CH_HEAD_GEO = lathe([[0, -0.118], [0.035, -0.116], [0.062, -0.1], [0.082, -0.072], [0.096, -0.035], [0.108, 0.005], [0.114, 0.045], [0.112, 0.08], [0.1, 0.11], [0.075, 0.132], [0.04, 0.143], [0, 0.146]], 24);
+// Hair at the back and sides of the head (the face stays clear): short, to the jaw, or long.
+const backHair = (r: number, down: number) => new THREE.SphereGeometry(r, 22, 12, Math.PI / 2 + 0.95, Math.PI * 2 - 1.9, 0, Math.PI * down);
+const CH_HAIR_BACK_SHORT = backHair(0.118, 0.56);
+const CH_HAIR_BACK_BOB = backHair(0.124, 0.72);
+const CH_PANTS = [0x2c3340, 0x3a3f47, 0x5b5346, 0x1f2329, 0x46556b];
+const CH_JACKETS = [0x2f3542, 0x3d4a5c, 0x6b5a45, 0x4a4f57];
+const CH_SHOES = [0x15171a, 0x3b2a1e, 0x15171a, 0x24262b];
 
 export class Character {
   root = new THREE.Group();
-  private pelvis = new THREE.Group();
-  private torso = new THREE.Group();
-  private neck = new THREE.Group();
-  private shoulderL = new THREE.Group();
-  private shoulderR = new THREE.Group();
-  private elbowL = new THREE.Group();
-  private elbowR = new THREE.Group();
-  private hipL = new THREE.Group();
-  private hipR = new THREE.Group();
-  private kneeL = new THREE.Group();
-  private kneeR = new THREE.Group();
+  private pelvis = new THREE.Bone();
+  private torso = new THREE.Bone();
+  private neck = new THREE.Bone();
+  private shoulderL = new THREE.Bone();
+  private shoulderR = new THREE.Bone();
+  private elbowL = new THREE.Bone();
+  private elbowR = new THREE.Bone();
+  private hipL = new THREE.Bone();
+  private hipR = new THREE.Bone();
+  private kneeL = new THREE.Bone();
+  private kneeR = new THREE.Bone();
   private cup: THREE.Mesh;
   private ownMats: THREE.Material[] = [];
+  private ownGeos: THREE.BufferGeometry[] = [];
   shirt: THREE.MeshStandardMaterial;
   meshes: THREE.Mesh[] = [];
   /** Current angles, eased toward the pose targets every frame. */
   private cur: Record<string, number> = {};
 
-  constructor(M: Materials, color: string, seed: number, agentId: string) {
-    const skin = new THREE.MeshStandardMaterial({color: M.skinTones[seed % M.skinTones.length], roughness: 0.65});
-    const hair = new THREE.MeshStandardMaterial({color: M.hairTones[(seed * 7 + 3) % M.hairTones.length], roughness: 0.8});
-    this.shirt = new THREE.MeshStandardMaterial({color, roughness: 0.75});
-    this.ownMats.push(skin, hair, this.shirt);
-    const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number): THREE.Mesh => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.castShadow = true;
-      m.userData.agentId = agentId;
-      parent.add(m);
-      this.meshes.push(m);
-      return m;
-    };
+  constructor(M: Materials, color: string, seed: number, agentId: string, opts: {male?: boolean} = {}) {
+    const C = (hex: number | string) => new THREE.Color(hex);
+    const fem = !opts.male && seed % 2 === 1;
+    const skin = C(M.skinTones[seed % M.skinTones.length]);
+    const hair = C(M.hairTones[(seed * 7 + 3) % M.hairTones.length]);
+    const shirt = C(color);
+    const pants = C(CH_PANTS[(seed * 3 + 1) % CH_PANTS.length]);
+    const shoe = C(CH_SHOES[seed % CH_SHOES.length]);
+    const sole = C(0x0c0d0f);
+    const jacket = seed % 3 === 0 ? C(CH_JACKETS[(seed >> 1) % CH_JACKETS.length]) : null;
+    const top = jacket ?? shirt;
+    const white = C(0xf3f2ee);
+    const iris = C(0x2a2018);
+    const lips = skin.clone().multiplyScalar(0.72).lerp(C(0xa0524a), fem ? 0.6 : 0.3);
+    const belt = C(0x2a1f17);
+    const build = 1 + (((seed * 5) % 5) - 2) * 0.03;
+    const wide = (fem ? 0.94 : 1.06) * build;
+    const skirt = fem && seed % 4 === 1;
+    const legCol = skirt ? skin.clone().multiplyScalar(0.88) : pants;
+    const dark = (c: THREE.Color, k: number) => c.clone().multiplyScalar(k);
 
-    this.root.add(this.pelvis);
+    // ---- skeleton: the same joints at the same places as always (the animations drive them).
+    const bones = [this.pelvis, this.torso, this.neck, this.shoulderL, this.elbowL, this.shoulderR, this.elbowR, this.hipL, this.kneeL, this.hipR, this.kneeR];
     this.pelvis.position.y = 0.92;
-    add(this.pelvis, chCap(0.15, 0.08), CH_PANTS, 0, 0, 0).scale.set(1.15, 1, 0.85);
-    // Torso pivots at the waist.
     this.pelvis.add(this.torso);
-    add(this.torso, chCap(0.17, 0.3), this.shirt, 0, 0.27, 0).scale.set(1.12, 1, 0.78);
-    add(this.torso, boxGeo(0.16, 0.05, 0.02), CH_COLLAR, 0, 0.5, 0.115);
     this.torso.add(this.neck);
     this.neck.position.y = 0.55;
-    add(this.neck, cylGeo(0.05, 0.055, 0.08, 10), skin, 0, 0.03, 0);
-    add(this.neck, CH_HEAD_GEO, skin, 0, 0.17, 0).scale.set(0.95, 1.08, 1);
-    const hairCap = add(this.neck, CH_HAIR_GEO, hair, 0, 0.19, -0.01);
-    hairCap.rotation.x = -0.25;
-    add(this.neck, CH_EYE_GEO, CH_EYE, -0.04, 0.19, 0.105);
-    add(this.neck, CH_EYE_GEO, CH_EYE, 0.04, 0.19, 0.105);
-    // Arms.
     for (const [sh, el, sx] of [[this.shoulderL, this.elbowL, -1], [this.shoulderR, this.elbowR, 1]] as const) {
       this.torso.add(sh);
-      sh.position.set(sx * 0.23, 0.46, 0);
-      add(sh, chCap(0.055, 0.2), this.shirt, 0, -0.14, 0);
+      sh.position.set(sx * 0.2 * wide, 0.455, 0);
       sh.add(el);
       el.position.y = -0.29;
-      add(el, chCap(0.045, 0.18), skin, 0, -0.12, 0);
-      add(el, CH_HAND_GEO, skin, 0, -0.26, 0.01);
     }
-    // Legs.
     for (const [hp, kn, sx] of [[this.hipL, this.kneeL, -1], [this.hipR, this.kneeR, 1]] as const) {
       this.pelvis.add(hp);
-      hp.position.set(sx * 0.1, -0.04, 0);
-      add(hp, chCap(0.07, 0.3), CH_PANTS, 0, -0.21, 0);
+      hp.position.set(sx * (fem ? 0.092 : 0.1), -0.04, 0);
       hp.add(kn);
       kn.position.y = -0.43;
-      add(kn, chCap(0.06, 0.3), CH_PANTS, 0, -0.2, 0);
-      add(kn, boxGeo(0.1, 0.06, 0.22), CH_SHOE, 0, -0.42, 0.05);
     }
-    this.cup = add(this.elbowR, cylGeo(0.035, 0.03, 0.09, 12), M.white, 0, -0.3, 0.05);
+    this.pelvis.updateMatrixWorld(true);
+    const bi = (b: THREE.Object3D) => bones.indexOf(b as THREE.Bone);
+
+    // ---- surface: everything in the rest pose, coloured per vertex, weighted to its joints.
+    const parts: THREE.BufferGeometry[] = [];
+    const finish = (g: THREE.BufferGeometry, col: (x: number, y: number, z: number) => THREE.Color,
+      w: (x: number, y: number, z: number) => [number, number, number]) => {
+      g.deleteAttribute('uv');
+      const pos = g.attributes.position;
+      const n = pos.count;
+      const c = new Float32Array(n * 3);
+      const si = new Uint16Array(n * 4);
+      const sw = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        col(x, y, z).toArray(c, i * 3);
+        const [b0, b1, k] = w(x, y, z);
+        si[i * 4] = b0;
+        si[i * 4 + 1] = b1;
+        sw[i * 4] = k;
+        sw[i * 4 + 1] = 1 - k;
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+      g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+      g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+      parts.push(g);
+    };
+    const e = new THREE.Euler();
+    /** A rigid piece on one joint (head features, hands, shoes...), placed in the joint's space. */
+    const rigid = (bone: THREE.Object3D, geo: THREE.BufferGeometry, col: THREE.Color, x: number, y: number, z: number,
+      sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) => {
+      const g = geo.clone();
+      g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(e.set(rx, ry, rz)), new THREE.Vector3(sx, sy, sz)));
+      g.applyMatrix4(bone.matrixWorld);
+      const b = bi(bone);
+      finish(g, () => col, () => [b, b, 1]);
+    };
+    const smooth = (a: number, b: number, v: number) => {
+      const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    /**
+     * A continuous piece of body (leg, arm, trunk, neck) turned from a profile (radius, height), bending
+     * smoothly at the joint: vertices above `at` follow `upper`, below follow `lower`, blended around it.
+     */
+    const limb = (profile: [number, number][], cx: number, cz: number, sx: number, sz: number,
+      upper: THREE.Object3D, lower: THREE.Object3D, at: number, band: number, col: (x: number, y: number, z: number) => THREE.Color,
+      edges: number[] = []) => {
+      // Two rings very close on each side of a colour edge: the colours meet sharply (no smear).
+      const pts = [...profile];
+      for (const ey of edges) {
+        for (const y of [ey - 0.0015, ey + 0.0015]) {
+          const i = pts.findIndex(([, py]) => py > y);
+          if (i <= 0) continue;
+          const [r0, y0] = pts[i - 1], [r1, y1] = pts[i];
+          pts.splice(i, 0, [r0 + ((r1 - r0) * (y - y0)) / (y1 - y0), y]);
+        }
+      }
+      const g = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 20);
+      g.scale(sx, 1, sz);
+      g.translate(cx, 0, cz);
+      const u = bi(upper), l = bi(lower);
+      finish(g, col, (_x, y) => [u, l, smooth(at - band, at + band, y)]);
+    };
+
+    // Trunk: hips and trousers, belt, shirt bloused over it, chest and shoulders (one surface).
+    const trunk: [number, number][] = fem
+      ? [[0, 0.79], [0.06, 0.795], [0.125, 0.825], [0.158, 0.865], [0.163, 0.9], [0.156, 0.94], [0.146, 0.97], [0.15, 0.99], [0.142, 1.05], [0.15, 1.13], [0.172, 1.2], [0.176, 1.26], [0.17, 1.32], [0.155, 1.38], [0.11, 1.425], [0.06, 1.455], [0, 1.47]]
+      : [[0, 0.79], [0.06, 0.795], [0.118, 0.825], [0.146, 0.865], [0.155, 0.9], [0.155, 0.94], [0.153, 0.97], [0.158, 0.99], [0.155, 1.04], [0.162, 1.12], [0.176, 1.2], [0.185, 1.27], [0.187, 1.33], [0.168, 1.39], [0.12, 1.43], [0.068, 1.46], [0, 1.473]];
+    limb(trunk, 0, 0, wide, 0.74, this.torso, this.pelvis, 1.0, 0.06, (_x, y) => {
+      if (y < 0.955) return pants;
+      if (y < 0.985) return belt;
+      if (y < 1.005) return dark(top, 0.86); // where the shirt is tucked in
+      return top;
+    }, [0.955, 0.985, 1.005]);
+    if (!skirt) rigid(this.pelvis, new THREE.BoxGeometry(0.034, 0.026, 0.01), C(0xb8b2a2), 0, 0.05, 0.118); // buckle
+    if (jacket) rigid(this.torso, new THREE.BoxGeometry(0.075, 0.37, 0.012), shirt, 0, 0.27, 0.13); // shirt in the opening
+    if (skirt) rigid(this.pelvis, CH_SKIRT, pants, 0, -0.1, 0, build, 1, 0.85);
+
+    // Legs: one surface from hip to ankle, bending at the knee (shade behind it, crease in front).
+    for (const [hp, kn, sx] of [[this.hipL, this.kneeL, -1], [this.hipR, this.kneeR, 1]] as const) {
+      const cx = sx * (fem ? 0.092 : 0.1);
+      const k = fem ? 0.92 : 1;
+      const leg: [number, number][] = skirt
+        ? [[0, 0.06], [0.034, 0.065], [0.036, 0.1], [0.04, 0.2], [0.05, 0.3], [0.05, 0.36], [0.042, 0.45], [0.05, 0.55], [0.062, 0.68], [0.068, 0.8], [0.06, 0.9], [0, 0.92]]
+        : [[0, 0.065], [0.052, 0.07], [0.056, 0.1], [0.052, 0.16], [0.054, 0.22], [0.06, 0.3], [0.061, 0.36], [0.056, 0.42], [0.055, 0.45], [0.058, 0.49], [0.068, 0.6], [0.075, 0.72], [0.08, 0.8], [0.082, 0.86], [0.075, 0.9], [0, 0.92]];
+      limb(leg, cx, 0, k, 1, hp, kn, 0.45, 0.05, (x, y, z) => {
+        if (skirt) return legCol;
+        return z < -0.02 && Math.abs(y - 0.45) < 0.045 ? dark(pants, 0.82) : pants; // shade behind the knee
+      });
+      // Shoe: heel and rounded toe on a darker sole.
+      rigid(kn, chSph(0.05, 14, 10), shoe, 0, -0.42, -0.005, 0.95, 0.7, 1.05);
+      rigid(kn, chSph(0.05, 14, 10), shoe, 0, -0.43, 0.085, 0.95, 0.55, 1.25);
+      rigid(kn, new THREE.BoxGeometry(0.088, 0.014, 0.2), sole, 0, -0.459, 0.04);
+    }
+
+    // Arms: one surface from shoulder to wrist, bending at the elbow; sleeve (rolled up, or the
+    // jacket's down to a white cuff), skin below, a fold inside the elbow.
+    for (const [sh, el, sx] of [[this.shoulderL, this.elbowL, -1], [this.shoulderR, this.elbowR, 1]] as const) {
+      const cx = sx * 0.2 * wide;
+      const k = fem ? 0.9 : 1;
+      const arm: [number, number][] = [[0, 0.85], [0.03, 0.86], [0.032, 0.88], [0.036, 0.93], [0.045, 1.01], [0.047, 1.05], [0.044, 1.085], [0.049, 1.12], [0.054, 1.22], [0.057, 1.3], [0.055, 1.36], [0.045, 1.405], [0, 1.42]];
+      limb(arm, cx, 0, k, k, sh, el, 1.085, 0.04, (_x, y) => {
+        if (jacket) return y < 0.878 ? white : jacket;
+        if (y < 1.03) return skin;
+        if (y < 1.055) return dark(shirt, 0.85); // rolled-up cuff
+        return shirt;
+      }, jacket ? [0.878] : [1.03, 1.055]);
+      // Hand: palm, fingers together, thumb.
+      rigid(el, chSph(0.04, 12, 10), skin, 0, -0.255, 0.006, 0.78, 1, 0.48);
+      rigid(el, chCap(0.018, 0.04), skin, 0, -0.3, 0.01, 1.6, 1, 0.7);
+      rigid(el, chCap(0.013, 0.032), skin, -sx * 0.03, -0.245, 0.024, 1, 1, 1, 0.4, 0, -sx * 0.55);
+    }
+
+    // Collar, buttons, lapels.
+    for (const sx of [-1, 1]) rigid(this.torso, new THREE.BoxGeometry(0.05, 0.026, 0.012), jacket ? white : dark(shirt, 1.12), sx * 0.034, 0.51, 0.092, 1, 1, 1, 0.45, 0, sx * -0.5);
+    if (jacket) for (const sx of [-1, 1]) rigid(this.torso, new THREE.BoxGeometry(0.05, 0.17, 0.012), dark(jacket, 0.85), sx * 0.06, 0.4, 0.128, 1, 1, 1, 0, 0, sx * 0.35);
+    if (!fem || jacket) for (let i = 0; i < 3; i++) rigid(this.torso, chSph(0.0065, 6, 4), dark(shirt, 0.6), 0, 0.42 - i * 0.09, 0.143 - i * 0.006);
+
+    // Neck and head (face, ears, eyes, brows, nose, lips, hair).
+    limb([[0.056, 1.42], [0.05, 1.48], [0.046, 1.55], [0, 1.58]], 0, -0.005, 1, 1, this.neck, this.torso, 1.475, 0.025, () => skin);
+    rigid(this.neck, CH_HEAD_GEO, skin, 0, 0.17, 0, fem ? 0.9 : 0.94, 1, 0.98);
+    for (const sx of [-1, 1]) {
+      rigid(this.neck, chSph(0.024, 10, 8), skin, sx * 0.104, 0.17, -0.01, 0.45, 1, 0.75);
+      rigid(this.neck, chSph(0.015, 10, 8), white, sx * 0.037, 0.19, 0.097, 1, 0.8, 0.45);
+      rigid(this.neck, chSph(0.0095, 8, 6), iris, sx * 0.037, 0.19, 0.103, 1, 1, 0.45);
+      rigid(this.neck, chSph(0.0026, 4, 3), white, sx * 0.037 + 0.0035, 0.194, 0.107);
+      rigid(this.neck, new THREE.BoxGeometry(0.036, fem ? 0.006 : 0.008, 0.008), hair, sx * 0.038, 0.212, 0.1, 1, 1, 1, 0, 0, sx * (fem ? -0.18 : -0.08));
+    }
+    rigid(this.neck, chSph(0.016, 10, 8), dark(skin, 0.96), 0, 0.165, 0.103, 0.7, 1.1, 1);
+    rigid(this.neck, chCap(fem ? 0.007 : 0.0055, 0.026), lips, 0, 0.128, 0.093, 1, 1, 0.8, 0, 0, Math.PI / 2);
+    const style = (seed * 11 + 2) % 4;
+    rigid(this.neck, CH_HAIR_GEO, hair, 0, 0.17, -0.004, fem ? 0.93 : 0.97, 1, 1.02);
+    if (fem) {
+      rigid(this.neck, CH_HAIR_BACK_BOB, hair, 0, 0.19, -0.012, 0.96, 1.05, 1);
+      if (style === 0 || style === 2) rigid(this.neck, chCap(0.095, 0.16), hair, 0, 0.07, -0.06, 1.15, 1, 0.5);
+      if (style === 1) rigid(this.neck, chSph(0.052), hair, 0, 0.27, -0.085);
+      if (style === 3) rigid(this.neck, chCap(0.05, 0.12), hair, 0, 0.08, -0.1, 1, 1, 0.8, 0.25);
+    } else {
+      rigid(this.neck, CH_HAIR_BACK_SHORT, hair, 0, 0.192, -0.012, 1, 1, 1);
+      if (style === 1) rigid(this.neck, chSph(0.05), hair, 0.02, 0.272, 0.045, 1.6, 0.65, 0.9);
+      if (style === 2) for (let i = 0; i < 7; i++) {
+        const ang = (i / 7) * Math.PI * 2;
+        rigid(this.neck, chSph(0.036, 8, 6), hair, Math.cos(ang) * 0.07, 0.268, Math.sin(ang) * 0.055 - 0.015);
+      }
+      if (style === 3) rigid(this.neck, chSph(0.084, 18, 12), hair, 0, 0.118, 0.022, 0.9, 0.55, 0.9);
+    }
+
+    // ---- one skinned mesh: the whole person in a single draw call.
+    const geo = mergeGeometries(parts, false);
+    for (const g of parts) g.dispose();
+    geo.computeBoundingSphere();
+    this.ownGeos.push(geo);
+    const body = new THREE.SkinnedMesh(geo, CH_MAT);
+    body.userData.agentId = agentId;
+    body.frustumCulled = false; // the pose moves it outside its rest bounds
+    body.add(this.pelvis);
+    this.root.add(body);
+    body.bind(new THREE.Skeleton(bones));
+    this.meshes.push(body);
+    this.cup = new THREE.Mesh(cylGeo(0.035, 0.03, 0.09, 12), M.white);
+    this.cup.position.set(0, -0.3, 0.05);
+    this.cup.userData.agentId = agentId;
     this.cup.visible = false;
+    this.elbowR.add(this.cup);
+    this.shirt = new THREE.MeshStandardMaterial({color});
+    this.ownMats.push(this.shirt);
   }
 
   dispose(): void {
     for (const m of this.ownMats) m.dispose();
     this.ownMats.length = 0;
+    for (const g of this.ownGeos) g.dispose();
+    this.ownGeos.length = 0;
   }
 
   /**
@@ -972,7 +733,7 @@ export class Character {
   animate(pose: Pose, t: number, dt: number, phase: number, seated: boolean): void {
     const T: Record<string, number> = {
       pelvisY: seated ? 0.53 : 0.92, torsoX: 0, torsoY: 0, neckX: 0, neckY: 0, neckZ: 0,
-      shLx: 0, shLz: -0.08, shRx: 0, shRz: 0.08, elLx: 0, elRx: 0,
+      shLx: 0, shLz: -0.08, shRx: 0, shRz: 0.08, elLx: -0.14, elRx: -0.14,
       hipLx: seated ? -1.57 : 0, hipRx: seated ? -1.57 : 0, kneeLx: seated ? 1.57 : 0, kneeRx: seated ? 1.57 : 0,
     };
     const s = Math.sin;
@@ -1066,7 +827,11 @@ export class Character {
     for (const key of Object.keys(T)) this.cur[key] = lerp(this.cur[key] ?? T[key], T[key], k);
     const c = this.cur;
     this.pelvis.position.y = c.pelvisY;
-    this.torso.rotation.set(c.torsoX, c.torsoY, 0);
+    // Alive between gestures: breathing, and a slow shift of weight when standing.
+    const breath = Math.sin(t * 1.6 + phase);
+    this.pelvis.rotation.z = seated || pose === 'walk' ? 0 : Math.sin(t * 0.55 + phase) * 0.018;
+    this.torso.rotation.set(c.torsoX + breath * 0.012, c.torsoY, 0);
+    this.torso.scale.set(1 + breath * 0.006, 1, 1 + breath * 0.012);
     this.neck.rotation.set(c.neckX, c.neckY, c.neckZ);
     this.shoulderL.rotation.set(c.shLx, 0, c.shLz);
     this.shoulderR.rotation.set(c.shRx, 0, c.shRz);

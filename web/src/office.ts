@@ -4,8 +4,10 @@
 // moment a real event arrives.
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
-import {Materials, computeLayout, type DeskSlot, buildRoom, mergeStatic, addDesk, disposeRoom, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
-import {NavGrid} from './office-nav.js';
+import {Materials, type DeskSlot, mergeStatic, addDesk, disposeRoom, Character, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
+import {computeLayout, buildRoom, obstacles, assignSlots, roomOf, roomOfSlot, ROOMS, type RoomId} from './office-floor.js';
+import {NavGrid, type Rect} from './office-nav.js';
+import {furnitureShadows, wallShade, PeopleShadows} from './office-shade.js';
 import {Tower, buildStairs, stairsObstacles, stairsSpot, disposeGroup, STOREY} from './office-building.js';
 import {Atmosphere, type Mood} from './office-atmo.js';
 import {
@@ -32,6 +34,7 @@ interface OfficeAgent {
   current_task: {text: string; ts: string} | null; current_action: Ev | null;
   last_completed: {task: string | null; reply: string; ts: string} | null; last_search: Ev | null;
   completed_count: number; progress: number | null;
+  office_room?: string | null;
 }
 interface Father {
   status: Status; status_detail: string; live: boolean; live_reason: string | null; chat_id: string | null;
@@ -218,6 +221,49 @@ const floorCount = () => Math.max(1, Math.ceil(agents.length / FLOOR_SIZE));
 const floorOfAgent = (id: string) => Math.floor(Math.max(0, agents.findIndex((a) => a.id === id)) / FLOOR_SIZE);
 const onFloor = () => agents.slice(floor * FLOOR_SIZE, floor * FLOOR_SIZE + FLOOR_SIZE);
 let stairsGroup: THREE.Group | null = null;
+const DESK_HIT = new THREE.BoxGeometry(2.3, 1.2, 1.6);
+const peopleShadows = new PeopleShadows();
+scene.add(peopleShadows.mesh);
+
+// ---------------------------------------------------------------- room name tags
+// "Sales", "Marketing"... above each room, like the picture: HTML pills placed over the scene.
+let roomTags: {el: HTMLDivElement; pos: THREE.Vector3}[] = [];
+function buildRoomTags(L: Layout, reception: boolean): void {
+  for (const t of roomTags) t.el.remove();
+  roomTags = (L.rooms ?? []).map((r) => {
+    const def = ROOMS.find((x) => x.id === r.id);
+    const el = document.createElement('div');
+    el.className = `room-tag room-${r.id}`;
+    el.innerHTML = `<span>${def?.icon ?? ''}</span>${esc(r.name)}`;
+    $('#labels').append(el);
+    const back = r.z0 < 0;
+    return {el, pos: new THREE.Vector3((r.x0 + r.x1) / 2, L.height - 0.6, back ? r.z0 + 1.6 : r.z1 - 1.4)};
+  });
+  if (reception && L.rooms) {
+    const el = document.createElement('div');
+    el.className = 'room-tag room-reception';
+    el.innerHTML = '<span>⚙️</span>Reception';
+    $('#labels').append(el);
+    roomTags.push({el, pos: new THREE.Vector3(0, 1.9, L.father.desk.z + 0.6)});
+  }
+}
+const tagV = new THREE.Vector3();
+function placeRoomTags(): void {
+  for (const t of roomTags) {
+    tagV.copy(t.pos).project(camera);
+    const vis = tagV.z < 1;
+    t.el.style.opacity = vis ? '1' : '0';
+    if (vis) t.el.style.transform = `translate(${Math.round(((tagV.x + 1) / 2) * viewW)}px, ${Math.round(((1 - tagV.y) / 2) * viewH)}px) translate(-50%, -50%)`;
+  }
+}
+
+/** What casts a soft shadow on a floor: the room's furniture and the desks (with chairs) in use. */
+function shadowRects(L: Layout, office: boolean, used: DeskSlot[]): Rect[] {
+  // The fixed furniture (thin glass walls cast no patch) and the desks in use with their chairs.
+  const fixed = obstacles(L, office).filter((r) => Math.min(r.w, r.d) > 0.15);
+  return [...fixed, ...used.flatMap((d) => [{x: d.x, z: d.z, w: 2.3, d: 0.8, rot: d.rot}, {x: d.chair.x, z: d.chair.z, w: 0.6, d: 0.6}])];
+}
+const DESK_HIT_MAT = new THREE.MeshBasicMaterial();
 // The building seen from outside: every floor at once, click one to go in.
 let buildingMode = false;
 let tower: Tower | null = null;
@@ -279,11 +325,19 @@ function disposeSeat(s: Seat): void {
 function makeSeat(a: OfficeAgent, i: number, g: number, slot: DeskSlot | undefined, at?: THREE.Vector3): Seat {
   const now = performance.now() / 1000;
   const color = COLORS[g % COLORS.length];
-  const desk = addDesk(slot ? deskGroup : new THREE.Group(), M, slot ?? layout.desks[0], a.id, {width: 2.3, bench: true});
+  const desk = addDesk(slot ? deskGroup : new THREE.Group(), M, slot ?? layout.desks[0], a.id, {width: 2.3, bench: true, rot: slot?.rot ?? 0, dual: Boolean(slot) && roomOfSlot(layout, i) === 'ai'});
+  if (slot) {
+    // The desk is merged with the others: an invisible box keeps it clickable (never drawn).
+    const hit = new THREE.Mesh(DESK_HIT, DESK_HIT_MAT);
+    hit.position.set(slot.x, 0.6, slot.z + 0.2 * Math.cos(slot.rot ?? 0));
+    hit.visible = false;
+    hit.userData.agentId = a.id;
+    deskGroup.add(hit);
+  }
   const ch = new Character(M, color, g * 3 + 1, a.id);
-  if (slot) ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
+  if (slot) ch.root.position.copy(slot.chair);
   else if (at) ch.root.position.copy(at);
-  ch.root.rotation.y = Math.PI;
+  ch.root.rotation.y = Math.PI + (slot?.rot ?? 0);
   deskGroup.add(ch.root);
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.52, 40), new THREE.MeshBasicMaterial({color: 0x4054d6, transparent: true, opacity: 0.85}));
   ring.rotation.x = -Math.PI / 2;
@@ -311,6 +365,7 @@ function rebuild(list: OfficeAgent[]): void {
   for (const s of seats.values()) disposeSeat(s);
   seats.clear();
   scene.remove(deskGroup);
+  deskGroup.traverse((o) => { for (const d of (o.userData.disposables as {dispose(): void}[] | undefined) ?? []) d.dispose(); });
   disposeGroup(stairsGroup);
   stairsGroup = null;
   deskGroup = new THREE.Group();
@@ -349,12 +404,31 @@ function rebuild(list: OfficeAgent[]): void {
     deskGroup.add(stairsGroup);
     for (const r of stairsObstacles(L, floor, up, down)) nav.block(r);
   }
+  // Each agent at a desk of its room (from its job, or the room chosen for it).
+  const slots = assignSlots(L, list);
+  // Every room is furnished like the picture: the desks nobody uses have their chair and a dark
+  // screen (shared material, merged: no extra draw call).
+  L.desks.forEach((d, k) => {
+    nav.block({x: d.x, z: d.z, w: 2.3, d: 0.8, rot: d.rot});
+    nav.block({x: d.chair.x, z: d.chair.z, w: 0.55, d: 0.55});
+    if (!slots.includes(k)) addDesk(deskGroup, M, d, '', {width: 2.3, bench: true, rot: d.rot ?? 0, idle: true, dual: roomOfSlot(L, k) === 'ai'});
+  });
+  buildRoomTags(L, withOffice);
   list.forEach((a, i) => {
-    const seat = makeSeat(a, i, floor * FLOOR_SIZE + i, L.desks[i]);
+    const seat = makeSeat(a, slots[i], floor * FLOOR_SIZE + i, L.desks[slots[i]]);
     seats.set(a.id, seat);
     renderLabel(seat);
   });
   buildFather(L, withOffice);
+  // Soft shadows under the furniture and the desks in use, and along the walls (2 draw calls).
+  deskGroup.add(furnitureShadows(shadowRects(L, withOffice, L.desks)), wallShade(L));
+  // Desks, chairs and everything on them never move: merged per material like the room (one draw
+  // per material for the whole floor instead of ~50 per desk). The people, the selection rings, the
+  // screens (redrawn live) and the stairs (clickable) stay separate.
+  const keep: THREE.Object3D[] = [...seats.values()].flatMap((x) => [x.ch.root, x.ring]);
+  if (father) keep.push(father.ch.root, father.ring);
+  if (stairsGroup) keep.push(stairsGroup);
+  mergeStatic(deskGroup, keep);
   syncAllSeats();
   lastDashSig = '';
   lastListSig = '';
@@ -364,8 +438,8 @@ function rebuild(list: OfficeAgent[]): void {
 function deskSpot(s: Seat): Spot {
   if (s.home) return s.home;
   if (s.agent.id === FATHER) return layout.father.chair;
-  const c = layout.desks[s.index].chair;
-  return {pos: new THREE.Vector3(c.x, 0, c.z - 0.02), facing: Math.PI, seated: true};
+  const d = layout.desks[s.index];
+  return {pos: new THREE.Vector3(d.chair.x, 0, d.chair.z - 0.02 * Math.cos(d.rot ?? 0)), facing: Math.PI + (d.rot ?? 0), seated: true};
 }
 const isSeated = (s: Seat) => s.place === 'desk' || s.place === 'sofa' || ((s.place === 'meeting' || s.place === 'father') && !!s.spot?.seated);
 
@@ -394,6 +468,10 @@ function sendTo(s: Seat, place: Place, ordered: boolean, stay = 0): void {
   } else {
     const spots = {meeting: layout.meetingSpots, sofa: layout.sofaSpots, father: layout.father.visitors,
       booth: layout.boothSpots, board: layout.boardSpots, bar: layout.barSpots, foos: layout.foosSpots, coffee: coffeeSpots(), desk: []}[place];
+    if (!spots.length) {
+      sendTo(s, 'bar', ordered, stay); // a place this floor does not have: the high table instead
+      return;
+    }
     const spot = freeSpot(spots, place, s);
     s.spot = spot;
     s.path = route(s, spot.pos);
@@ -481,7 +559,7 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
       void coffeeChat(s, partner);
     } else if (partner) {
       // Two idle colleagues: a foosball game or a chat at the high table.
-      const game = Math.random() < 0.6 && !foosBusy();
+      const game = layout.foosSpots.length > 0 && Math.random() < 0.6 && !foosBusy();
       until = game ? stay(35, 60) : stay(20, 35);
       sendTo(s, game ? 'foos' : 'bar', false, until);
       sendTo(partner, game ? 'foos' : 'bar', false, until);
@@ -809,9 +887,10 @@ function focusAgent(id: string): void {
   }
   // Over the agent's shoulder: the character and its monitor in view. On wide screens the agent is
   // kept left of centre so the floating panel sits next to it without covering it.
-  const slot = s.visitor ? {x: s.ch.root.position.x, z: s.ch.root.position.z - 0.6} : layout.desks[s.index];
-  const target = new THREE.Vector3(slot.x, 0.95, slot.z + 0.3);
-  const pos = new THREE.Vector3(slot.x + 1.0, 2.75, slot.z + 3.0);
+  const slot = s.visitor ? {x: s.ch.root.position.x, z: s.ch.root.position.z - 0.6, rot: 0} : layout.desks[s.index];
+  const dir = Math.cos(slot.rot ?? 0); // which side the chair is on
+  const target = new THREE.Vector3(slot.x, 0.95, slot.z + 0.3 * dir);
+  const pos = new THREE.Vector3(slot.x + 1.0, 2.75, slot.z + 3.0 * dir);
   if (viewW > 820) {
     // Put the agent at about 35% of the width: shift the view by 30% of the visible half-width.
     const dist = pos.distanceTo(target);
@@ -866,24 +945,35 @@ function stillPose(status: string): Pose {
 /** Desks and seated agents of floor k, for the building view. */
 function fillFloor(k: number, g: THREE.Group): {dispose(): void}[] {
   const out: {dispose(): void}[] = [];
-  agents.slice(k * FLOOR_SIZE, k * FLOOR_SIZE + FLOOR_SIZE).forEach((a, j) => {
+  const onK = agents.slice(k * FLOOR_SIZE, k * FLOOR_SIZE + FLOOR_SIZE);
+  const slotsK = assignSlots(layout, onK);
+  onK.forEach((a, j) => {
     const gi = k * FLOOR_SIZE + j;
-    const slot = layout.desks[j];
+    const slot = layout.desks[slotsK[j]];
     if (!slot) return;
-    const desk = addDesk(g, M, slot, a.id, {width: 2.3, bench: true});
+    const desk = addDesk(g, M, slot, a.id, {width: 2.3, bench: true, rot: slot.rot ?? 0, dual: roomOfSlot(layout, slotsK[j]) === 'ai'});
     drawScreen({agent: a, desk, asleep: false} as unknown as Seat, 0);
     const ch = new Character(M, COLORS[gi % COLORS.length], gi * 3 + 1, a.id);
-    ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
-    ch.root.rotation.y = Math.PI;
+    ch.root.position.copy(slot.chair);
+    ch.root.rotation.y = Math.PI + (slot.rot ?? 0);
     ch.animate(stillPose(a.status), 0, 2, gi * 1.7, true);
     g.add(ch.root);
     out.push(desk, {dispose: () => ch.dispose?.()});
   });
+  layout.desks.forEach((d, n) => {
+    if (!slotsK.includes(n)) addDesk(g, M, d, '', {width: 2.3, bench: true, rot: d.rot ?? 0, idle: true, dual: roomOfSlot(layout, n) === 'ai'});
+  });
+  const used = layout.desks;
+  const fs = furnitureShadows(shadowRects(layout, k === 0, used));
+  const ws = wallShade(layout);
+  g.add(fs, ws);
+  out.push(...(fs.userData.disposables as {dispose(): void}[]), ...(ws.userData.disposables as {dispose(): void}[]));
   if (k === 0 && floor !== 0 && father?.away !== false) {
     // Agent Father at his desk in his office (unless he came up to the floor on view).
     const f = layout.father;
-    const desk = addDesk(g, M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
-    const ch = new Character(M, '#3d3d46', 11, FATHER);
+    const desk = addDesk(g, M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER,
+      f.deskRot !== undefined ? {rot: f.deskRot, bare: true} : {rot: -Math.PI / 2, width: 1.8, executive: true});
+    const ch = new Character(M, '#3d3d46', 11, FATHER, {male: true});
     ch.root.position.copy(f.chair.pos);
     ch.root.rotation.y = f.chair.facing;
     ch.animate('type', 0, 2, 3.3, true);
@@ -1232,6 +1322,11 @@ function renderPanel(force = false): void {
   const a = s.agent;
   $('#p-name').textContent = a.name;
   $('#p-meta').textContent = `${RUNTIME(a.runtime)} · ${a.model} · ${a.channel_account || ''}`;
+  // Its room: chosen, or "Auto" (from its job: shown as the room it is in).
+  for (const id of ['#p-room-l', '#p-room-d']) $(id).hidden = false;
+  const pick = $<HTMLSelectElement>('#p-room');
+  if (document.activeElement !== pick) pick.value = a.office_room ?? '';
+  pick.options[0].textContent = `Auto (${ROOMS.find((r) => r.id === roomOf({...a, office_room: null}))?.name ?? ''})`;
   const pill = $('#p-status');
   pill.className = `pill s-${a.status}`;
   pill.textContent = STATUS_LABEL[a.status];
@@ -1348,8 +1443,9 @@ async function poll(): Promise<void> {
     return;
   }
   $('#loading').hidden = true;
-  const ids = snap.agents.map((a) => a.id).join(',');
-  if (ids !== agents.map((a) => a.id).join(',')) {
+  const sigOf = (l: OfficeAgent[]) => l.map((a) => `${a.id}:${a.office_room ?? ''}:${a.job}`).join(',');
+  const ids = sigOf(snap.agents);
+  if (ids !== sigOf(agents)) {
     agents = snap.agents;
     floor = Math.min(floor, floorCount() - 1);
     rebuild(onFloor());
@@ -1438,8 +1534,9 @@ function buildFather(L: Layout, home = true): void {
   }
   const f = L.father;
   // Upstairs he has no desk: it is built hidden, only for the screen drawn in his panel.
-  const desk = addDesk(home ? deskGroup : new THREE.Group(), M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
-  const ch = new Character(M, '#3d3d46', 11, FATHER);
+  const desk = addDesk(home ? deskGroup : new THREE.Group(), M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER,
+    f.deskRot !== undefined ? {rot: f.deskRot, bare: true} : {rot: -Math.PI / 2, width: 1.8, executive: true});
+  const ch = new Character(M, '#3d3d46', 11, FATHER, {male: true});
   ch.root.position.copy(f.chair.pos);
   ch.root.rotation.y = f.chair.facing;
   deskGroup.add(ch.root);
@@ -1641,6 +1738,7 @@ async function focusFather(): Promise<void> {
 function renderFatherPanel(): void {
   const f = father?.state;
   if (!f) return;
+  for (const id of ['#p-room-l', '#p-room-d']) $(id).hidden = true; // he is at the reception
   $('#p-name').textContent = 'Agent Father';
   $('#p-meta').textContent = 'Creates and manages your agents · Hermes · asks before changing anything';
   const pill = $('#p-status');
@@ -1996,6 +2094,8 @@ function frame(tickMs = performance.now()): void {
     if (s.label.classList.contains('asleep') !== s.asleep) renderLabel(s);
   }
   updateFather(t, dt, now);
+  placeRoomTags();
+  peopleShadows.update(allSeats.map((s) => ({pos: s.ch.root.position, visible: s.ch.root.visible && !s.climb, seated: isSeated(s) && !s.path.length})));
   atmo.update(t, dt);
   animateFoosball(t);
   placeCoffee();
@@ -2057,6 +2157,20 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 $('#p-close').addEventListener('click', closePanel);
+$('#p-room').addEventListener('change', async () => {
+  const id = selected;
+  if (!id || id === FATHER) return;
+  const room = $<HTMLSelectElement>('#p-room').value || null;
+  try {
+    await post(`/agents/${id}/office-room`, {room}, 'PUT');
+    const a = agents.find((x) => x.id === id);
+    if (a) a.office_room = room as RoomId | null;
+    logLine(`<b>${esc(a?.name ?? '')}</b> → ${room ? esc(ROOMS.find((r) => r.id === room)?.name ?? room) : 'room from its job'}`, 'order');
+    void poll(); // the floor is rebuilt with the agent at a desk of its new room
+  } catch (e) {
+    logLine(`<span class="err">${esc((e as Error).message)}</span>`, 'err');
+  }
+});
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && selected) closePanel();
 });
@@ -2535,9 +2649,9 @@ $('#chatlog').addEventListener('click', (e) => {
 });
 
 let csrf = '';
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, method = 'POST'): Promise<T> {
   if (!csrf) csrf = (await api<{csrf_token: string}>('/me')).csrf_token;
-  const r = await fetch('/api' + path, {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(body)});
+  const r = await fetch('/api' + path, {method, credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(body)});
   if (r.status === 401) location.href = '/login';
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((data as {detail?: string}).detail || `HTTP ${r.status}`);
