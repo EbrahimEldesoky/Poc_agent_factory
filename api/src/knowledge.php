@@ -717,6 +717,20 @@ function knowledge_circle_create(array $u, array $b): array
     require_manager($u, 'create knowledge circles');
     $f = knowledge_circle_fields($b, false);
     $ids = knowledge_circle_agents_in($u, $b['agents'] ?? []);
+    $importIds = [];
+    if (array_key_exists('import_memory_ids', $b) && $b['import_memory_ids'] !== null) {
+        if (!is_array($b['import_memory_ids']) || count($b['import_memory_ids']) > 500) {
+            api_fail(422, 'import_memory_ids: a list of shared memory ids');
+        }
+        foreach ($b['import_memory_ids'] as $mid) {
+            $mid = is_string($mid) ? trim($mid) : '';
+            if (!is_uuid($mid)) {
+                api_fail(422, 'One of the selected shared facts is invalid.');
+            }
+            $importIds[$mid] = true;
+        }
+        $importIds = array_keys($importIds);
+    }
     if ((int)(q1('SELECT count(*) AS n FROM knowledge_circles WHERE tenant_id=?', $u['tenant_id'])['n'] ?? 0) >= KNOWLEDGE_MAX_CIRCLES) {
         api_fail(409, 'Your company already has ' . KNOWLEDGE_MAX_CIRCLES . ' circles.');
     }
@@ -724,19 +738,47 @@ function knowledge_circle_create(array $u, array $b): array
         api_fail(409, 'A circle with this name already exists.');
     }
     $id = uuid4();
-    tx(function () use ($u, $id, $f, $ids): void {
+    $imported = tx(function () use ($u, $id, $f, $ids, $importIds): int {
         q('INSERT INTO knowledge_circles(id, tenant_id, name, color, pool, memory, memory_personal, created_by) VALUES (?,?,?,?,?,?,?,?)',
             $id, $u['tenant_id'], $f['name'], $f['color'], $f['pool'], $f['memory'], $f['memory_personal'], $u['id'] ?? null);
         knowledge_set_circle_agents($u, $id, $ids);
-        if ($f['memory']) {
-            knowledge_memory_start($ids);
+        $importedCount = 0;
+        if ($importIds !== []) {
+            $ph = implode(',', array_fill(0, count($importIds), '?'));
+            $srcFacts = q(
+                "SELECT id, agent_id, fact, fact_key, personal FROM knowledge_memories WHERE tenant_id=? AND id IN ($ph) ORDER BY created_at ASC",
+                $u['tenant_id'], ...$importIds
+            );
+            $seenKeys = [];
+            foreach ($srcFacts as $sf) {
+                $fk = ($sf['fact_key'] ?? '') !== '' ? (string)$sf['fact_key'] : knowledge_fact_key((string)$sf['fact']);
+                if ($fk !== '' && isset($seenKeys[$fk])) {
+                    continue;
+                }
+                if ($fk !== '') {
+                    $seenKeys[$fk] = true;
+                }
+                q(
+                    'INSERT INTO knowledge_memories(id, tenant_id, circle_id, agent_id, fact, fact_key, personal, created_by)
+                     VALUES (?,?,?,?,?,?,?,?)
+                     ON CONFLICT (circle_id, fact_key) WHERE fact_key <> \'\' DO NOTHING',
+                    uuid4(), $u['tenant_id'], $id, $sf['agent_id'] ?: null, (string)$sf['fact'], $fk, knowledge_bool($sf['personal'] ?? false), $u['id'] ?? null
+                );
+                $importedCount++;
+            }
+        }
+        if ($f['memory'] || $importedCount > 0) {
+            if ($f['memory']) {
+                knowledge_memory_start($ids);
+            }
             knowledge_enqueue_sync($u['tenant_id'], $ids, false);
         }
+        return $importedCount;
     });
-    if ($f['memory'] && $ids !== []) {
+    if (($f['memory'] || $imported > 0) && $ids !== []) {
         knowledge_notify_sync();
     }
-    return ['id' => $id, 'sync_queued' => $f['memory'] ? count($ids) : 0];
+    return ['id' => $id, 'imported_facts' => $imported, 'sync_queued' => ($f['memory'] || $imported > 0) ? count($ids) : 0];
 }
 
 function knowledge_circle_update(array $u, string $id, array $b): array

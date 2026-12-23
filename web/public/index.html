@@ -79,12 +79,6 @@
           </span>
           <span class="side-lbl">Knowledge</span>
         </a>
-        <a class="side-item side-nav-item" href="#fine-tuning" id="nav-fine-tuning" data-tooltip="Fine Tuning">
-          <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
-          </span>
-          <span class="side-lbl">Fine Tuning</span>
-        </a>
         <a class="side-item side-nav-item" href="#team" id="nav-team" data-tooltip="Team" hidden>
           <span class="side-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.9-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="17" cy="9" r="2.4"/><path d="M15.6 14.4c2.3.1 4.2 1.6 4.9 4.1"/></svg>
@@ -298,28 +292,25 @@
             </section>
             <h2 class="kn-section-title">Circles</h2>
             <div class="kn-grid" id="kn-circles"></div>
-            <h2 class="kn-section-title">Each agent's own files</h2>
-            <p class="muted small kn-section-sub">Files only this agent learns, unless it is in a circle that shares members' files.</p>
-            <div class="kn-grid" id="kn-agents"></div>
+            <section class="kn-ft-section" id="kn-ft-section">
+              <div class="kn-ft-head">
+                <div>
+                  <h2 class="kn-section-title">Fine Tuning</h2>
+                  <p class="muted small kn-section-sub">Upload documents or notes to train each agent on its own dedicated material, run verification checks, and publish live.</p>
+                </div>
+                <div class="kn-ft-stats" id="ft-stats"></div>
+              </div>
+              <div class="ft-page kn-ft-body" id="view-fine-tuning">
+                <p class="error" id="ft-err" hidden></p>
+                <p class="ft-notice" id="ft-notice" hidden></p>
+                <div class="ft-agents" id="ft-agents"></div>
+                <div id="ft-workspace"></div>
+                <p class="ft-limits muted small" id="ft-limits"></p>
+                <input type="file" id="ft-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm">
+              </div>
+            </section>
             <input type="file" id="kn-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm">
           </div>
-        </div>
-
-        <div id="view-fine-tuning" class="page-scroll" hidden>
-          <div class="page-inner ft-page">
-            <header class="page-head">
-              <div>
-                <h1 class="page-title">Fine Tuning</h1>
-                <p class="page-sub">Add your files to an agent and train it on your own material.</p>
-              </div>
-            </header>
-            <p class="error" id="ft-err" hidden></p>
-            <p class="ft-notice" id="ft-notice" hidden></p>
-            <div class="ft-agents" id="ft-agents"></div>
-            <div id="ft-workspace"></div>
-            <p class="ft-limits muted small" id="ft-limits"></p>
-          </div>
-          <input type="file" id="ft-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm">
         </div>
 
         <div id="view-providers" class="page-scroll" hidden>

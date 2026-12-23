@@ -535,8 +535,6 @@ function showView(view: ViewName): void {
   syncNavActiveState($('#nav-team'), view === 'team');
   $('#view-knowledge').hidden = view !== 'knowledge';
   syncNavActiveState($('#nav-knowledge'), view === 'knowledge');
-  $('#view-fine-tuning').hidden = view !== 'fine-tuning';
-  syncNavActiveState($('#nav-fine-tuning'), view === 'fine-tuning');
   $('#view-agentfather').hidden = view !== 'agentfather';
   $('#af-head-controls').hidden = view !== 'agentfather';
   syncNavActiveState($('#nav-agents'), view === 'agents');
@@ -4780,6 +4778,8 @@ let knEditCircle: string | null = null; // 'new', a circle id, or null
 let knUploadTarget: string | null = null; // "agent:<id>" or "circle:<id>"
 let knNoteOpen: string | null = null;
 let knFactVisOpen: string | null = null; // fact id whose per-agent visibility chips are expanded
+const knImportSelected = new Set<string>(); // shared memory fact ids to copy into a newly created circle
+let knImportFilter = '';
 const knBusy = new Map<string, string>(); // target -> what is happening
 
 const knColor = (c: string): string => KN_COLORS[c] ?? KN_COLORS.violet;
@@ -4787,10 +4787,14 @@ const knColor = (c: string): string => KN_COLORS[c] ?? KN_COLORS.violet;
 const knIso = (ts: string | null): string | null => ts ? ts.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00') : null;
 const knChars = (n: number): string => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k characters` : `${n} characters`;
 
-async function openKnowledge(): Promise<void> {
+async function openKnowledge(scrollToFineTuning = false): Promise<void> {
   showView('knowledge');
   if (knData) renderKnowledge();
-  await loadKnowledge();
+  if (ftData) renderFineTuning();
+  await Promise.all([loadKnowledge(), loadFineTuning()]);
+  if (scrollToFineTuning) {
+    document.getElementById('kn-ft-section')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
 }
 
 async function loadKnowledge(): Promise<void> {
@@ -5007,44 +5011,54 @@ function knMemoryBlock(c: KnCircle, manage: boolean): string {
 }
 
 function renderKnAgents(): void {
-  const d = knData!;
-  if (d.agents.length === 0) {
-    $('#kn-agents').innerHTML = '<div class="panel kn-empty"><p class="muted">No agents yet.</p></div>';
-    return;
+  // Replaced by the embedded Fine Tuning section (#kn-ft-section) below Circles.
+}
+
+/** Collects all shared memory facts from existing circles so a new circle can import any (or all) of them. */
+function knAllCircleFacts(d: KnOverview): {id: string; fact: string; by: string | null; circleName: string; circleColor: string}[] {
+  const out: {id: string; fact: string; by: string | null; circleName: string; circleColor: string}[] = [];
+  for (const ci of d.circles) {
+    for (const f of ci.facts) {
+      out.push({id: f.id, fact: f.fact, by: f.by, circleName: ci.name, circleColor: ci.color});
+    }
   }
-  $('#kn-agents').innerHTML = d.agents.map((a) => {
-    const pct = Math.min(100, Math.round((a.used / Math.max(1, a.budget)) * 100));
-    const circles = d.circles.filter((c) => c.agents.some((x) => x.id === a.id));
-    const learnById = new Map(a.learns.map((l) => [l.id, l]));
-    const extra = a.learns.filter((l) => !a.docs.some((doc) => doc.id === l.id));
-    return `<article class="panel kn-card kn-agent" id="kn-agent-${esc(a.id)}">
-      <header class="kn-card-head">
-        <span class="state-dot ${esc(a.state)}" aria-hidden="true"></span>
-        <h3>${esc(a.name)}</h3>
-        <span class="kn-status ${a.up_to_date ? 'ok' : 'stale'}">${a.up_to_date ? 'Up to date' : 'New knowledge to learn'}</span>
-      </header>
-      <p class="muted small kn-job">${esc(a.job)}</p>
-      <div class="kn-meter" title="${esc(knChars(a.used))} of ${esc(knChars(a.budget))}"><i style="width:${pct}%"></i></div>
-      <p class="muted small">Knows ${esc(knChars(a.used))} of documents (${pct}% of what it can hold)</p>
-      ${circles.length ? `<div class="kn-members">${circles.map((c) => `<span class="kn-chip" style="--kn-c:${knColor(c.color)}">● ${esc(c.name)}${c.memory ? ' 🧠' : ''}</span>`).join('')}</div>` : ''}
-      ${a.memory ? `<p class="small kn-mem-status${a.memory.error || a.memory.sync?.status === 'error' ? ' err' : ''}">🧠 ${a.memory.error
-        ? `Could not review its conversations: ${esc(a.memory.error)}`
-        : a.memory.sync?.status === 'error'
-          ? `Sync retrying (attempt ${a.memory.sync.attempts}): ${esc(a.memory.sync.error ?? 'temporarily unreachable')}`
-          : a.memory.sync?.pending
-            ? 'Syncing latest shared memory asynchronously…'
-            : a.memory.reviewed_at ? `Shares what it learns · last review ${timeAgo(knIso(a.memory.reviewed_at))}` : 'Shares what it learns · first review after its next conversation'}</p>` : ''}
-      <h4>Own files</h4>
-      <ul class="kn-docs">${a.docs.map((doc) => knDocRow(doc, true, learnById.get(doc.id))).join('') || '<li class="muted small">None yet.</li>'}</ul>
-      ${knDrop(`agent:${a.id}`)}
-      ${extra.length ? `<details class="kn-learns"><summary>Also learns ${extra.length} file${extra.length === 1 ? '' : 's'} from its circles</summary>
-        <ul class="kn-docs">${extra.map((l) => `<li class="kn-doc"><span class="kn-doc-ico" aria-hidden="true">🔗</span>
-          <button type="button" class="kn-doc-title" data-kn-view="${esc(l.id)}">${esc(l.title)}</button>
-          <span class="kn-doc-size">${esc(l.source)}</span>
-          ${l.status === 'cut' ? '<span class="kn-badge warn">partly learned</span>' : l.status === 'left_out' ? '<span class="kn-badge bad">not learned: too much</span>' : ''}</li>`).join('')}</ul>
-      </details>` : ''}
-    </article>`;
-  }).join('');
+  return out;
+}
+
+function knImportListHtml(d: KnOverview): string {
+  const all = knAllCircleFacts(d);
+  const q = knImportFilter.trim().toLowerCase();
+  const visible = q ? all.filter((f) => f.fact.toLowerCase().includes(q) || f.circleName.toLowerCase().includes(q) || (f.by ?? '').toLowerCase().includes(q)) : all;
+  if (visible.length === 0) {
+    return '<p class="muted small kn-import-empty">No matching facts.</p>';
+  }
+  return visible.map((f) => `<label class="kn-import-opt">
+    <input type="checkbox" name="import_memory_ids" value="${esc(f.id)}" ${knImportSelected.has(f.id) ? 'checked' : ''}>
+    <span class="kn-import-body">
+      <span class="kn-import-text">${esc(f.fact)}</span>
+      <span class="kn-import-meta">
+        <span class="kn-import-circle" style="--kn-c:${knColor(f.circleColor)}">● ${esc(f.circleName)}</span>
+        <span>${f.by ? `learned by ${esc(f.by)}` : 'added by your team'}</span>
+      </span>
+    </span>
+  </label>`).join('');
+}
+
+function knImportSectionHtml(d: KnOverview): string {
+  const all = knAllCircleFacts(d);
+  if (all.length === 0) return '';
+  const allSelected = all.length > 0 && all.every((f) => knImportSelected.has(f.id));
+  return `<fieldset class="kn-import">
+    <div class="kn-import-head">
+      <legend>Share existing facts from other circles <span class="kn-import-count" id="kn-import-count">${knImportSelected.size} / ${all.length} selected</span></legend>
+      <div class="kn-import-actions">
+        <button type="button" class="btn small" data-kn-import-all>${allSelected ? 'Clear all' : 'Select all'}</button>
+      </div>
+    </div>
+    <p class="muted small kn-import-sub">Selected facts are copied into this new circle and stay intact in their original circles.</p>
+    ${all.length > 5 ? `<input type="search" class="kn-import-search" id="kn-import-search" value="${esc(knImportFilter)}" placeholder="Filter facts by text, circle, or agent…">` : ''}
+    <div class="kn-import-list" id="kn-import-list">${knImportListHtml(d)}</div>
+  </fieldset>`;
 }
 
 function renderKnCircleForm(): void {
@@ -5069,6 +5083,7 @@ function renderKnCircleForm(): void {
       ${d.agents.map((a) => `<label class="kn-pick-opt"><input type="checkbox" name="agents" value="${esc(a.id)}" ${members.has(a.id) ? 'checked' : ''}>
         <span><b>${esc(a.name)}</b><small>${esc(a.job)}</small></span></label>`).join('') || '<p class="muted small">No agents yet.</p>'}
     </fieldset>
+    ${c ? '' : knImportSectionHtml(d)}
     <label class="tog team-invite-tog"><input type="checkbox" name="pool" ${c ? (c.pool ? 'checked' : '') : 'checked'}>
       <span>Members also share their own files with each other <small class="muted">(otherwise they only share the circle's files and know each other)</small></span></label>
     <label class="tog team-invite-tog"><input type="checkbox" name="memory" ${c ? (c.memory ? 'checked' : '') : 'checked'}>
@@ -5136,7 +5151,7 @@ async function knShowDoc(id: string): Promise<void> {
 }
 
 $('#kn-doc-close').addEventListener('click', () => $<HTMLDialogElement>('#kn-doc-dialog').close());
-$('#kn-new-circle').addEventListener('click', () => { knEditCircle = 'new'; renderKnCircleForm(); });
+$('#kn-new-circle').addEventListener('click', () => { knImportSelected.clear(); knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); });
 $('#kn-file').addEventListener('change', () => {
   const input = $<HTMLInputElement>('#kn-file');
   const files = Array.from(input.files ?? []);
@@ -5144,19 +5159,42 @@ $('#kn-file').addEventListener('change', () => {
   if (knUploadTarget && files.length) void knUpload(knUploadTarget, files);
 });
 
+$('#kn-circle-form').addEventListener('change', (e) => {
+  const input = e.target as HTMLInputElement;
+  if (input.name !== 'import_memory_ids' || !knData) return;
+  if (input.checked) knImportSelected.add(input.value);
+  else knImportSelected.delete(input.value);
+  const all = knAllCircleFacts(knData);
+  const cnt = document.getElementById('kn-import-count');
+  if (cnt) cnt.textContent = `${knImportSelected.size} / ${all.length} selected`;
+  const allBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-all]');
+  if (allBtn) allBtn.textContent = all.length > 0 && all.every((x) => knImportSelected.has(x.id)) ? 'Clear all' : 'Select all';
+});
+
+$('#kn-circle-form').addEventListener('input', (e) => {
+  const input = e.target as HTMLInputElement;
+  if (input.id !== 'kn-import-search' || !knData) return;
+  knImportFilter = input.value;
+  const list = document.getElementById('kn-import-list');
+  if (list) list.innerHTML = knImportListHtml(knData);
+});
+
 $('#kn-circle-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const f = e.currentTarget as HTMLFormElement;
   const data = new FormData(f);
-  const body = {
+  const editing = knEditCircle && knEditCircle !== 'new' ? knEditCircle : null;
+  const body: Record<string, unknown> = {
     name: String(data.get('name') ?? ''), color: String(data.get('color') ?? 'violet'),
     pool: data.get('pool') === 'on', memory: data.get('memory') === 'on', memory_personal: data.get('memory_personal') === 'yes', agents: data.getAll('agents').map(String),
   };
-  const editing = knEditCircle && knEditCircle !== 'new' ? knEditCircle : null;
+  if (!editing && knImportSelected.size > 0) {
+    body.import_memory_ids = Array.from(knImportSelected);
+  }
   const btn = f.querySelector<HTMLButtonElement>('button[type=submit]');
   if (btn) btn.disabled = true;
   void api(editing ? `/knowledge/circles/${encodeURIComponent(editing)}` : '/knowledge/circles', {method: editing ? 'PATCH' : 'POST', body})
-    .then(async () => { knEditCircle = null; await loadKnowledge(); })
+    .then(async () => { knImportSelected.clear(); knImportFilter = ''; knEditCircle = null; await loadKnowledge(); })
     .catch((err) => { showKnError((err as Error).message); if (btn) btn.disabled = false; });
 });
 
@@ -5164,8 +5202,21 @@ const knView = $('#view-knowledge');
 knView.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const hit = <T extends HTMLElement = HTMLElement>(sel: string): T | null => el.closest<T>(sel);
-  if (hit('[data-kn-new]')) { knEditCircle = 'new'; renderKnCircleForm(); return; }
-  if (hit('[data-kn-cancel]')) { knEditCircle = null; renderKnCircleForm(); return; }
+  if (hit('[data-kn-new]')) { knImportSelected.clear(); knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); return; }
+  if (hit('[data-kn-cancel]')) { knImportSelected.clear(); knImportFilter = ''; knEditCircle = null; renderKnCircleForm(); return; }
+  if (hit('[data-kn-import-all]') && knData) {
+    const all = knAllCircleFacts(knData);
+    const allSelected = all.length > 0 && all.every((x) => knImportSelected.has(x.id));
+    if (allSelected) knImportSelected.clear();
+    else all.forEach((x) => knImportSelected.add(x.id));
+    const list = document.getElementById('kn-import-list');
+    if (list) list.innerHTML = knImportListHtml(knData);
+    const cnt = document.getElementById('kn-import-count');
+    if (cnt) cnt.textContent = `${knImportSelected.size} / ${all.length} selected`;
+    const allBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-all]');
+    if (allBtn) allBtn.textContent = allSelected ? 'Select all' : 'Clear all';
+    return;
+  }
   const edit = hit('[data-kn-edit]');
   if (edit) { knEditCircle = edit.dataset.knEdit ?? null; renderKnCircleForm(); $('#kn-circle-form').scrollIntoView({block: 'nearest', behavior: 'smooth'}); return; }
   const del = hit('[data-kn-delete]');
@@ -5261,10 +5312,16 @@ knView.addEventListener('click', (e) => {
   }
   const focus = hit('[data-kn-focus]');
   if (focus) {
-    const card = document.getElementById(`kn-agent-${focus.dataset.knFocus ?? ''}`);
-    card?.scrollIntoView({block: 'center', behavior: 'smooth'});
-    card?.classList.add('flash');
-    setTimeout(() => card?.classList.remove('flash'), 1200);
+    const aid = focus.dataset.knFocus ?? '';
+    if (aid && ftData?.agents.some((a) => a.id === aid)) {
+      ftAgentId = aid;
+      ftRunId = null;
+      resetFtTransient();
+      try { localStorage.setItem('ft-agent-id', aid); } catch { /* ignore */ }
+      void syncFtRun(false).then(() => renderFineTuning());
+    }
+    const section = document.getElementById('kn-ft-section');
+    section?.scrollIntoView({block: 'start', behavior: 'smooth'});
   }
 });
 
@@ -5412,9 +5469,7 @@ function resetFtTransient(): void {
 }
 
 async function openFineTuning(): Promise<void> {
-  showView('fine-tuning');
-  if (ftData) renderFineTuning();
-  await loadFineTuning();
+  await openKnowledge(true);
 }
 
 async function loadFineTuning(forceRun = false): Promise<void> {
@@ -5489,13 +5544,13 @@ function ftSchedulePoll(delay = 1200): void {
     ftPollTimer = null;
   }
   const active = !!ftRun && (ftRun.status === 'queued' || ftRun.status === 'running');
-  if (!active || currentView !== 'fine-tuning') return;
+  if (!active || currentView !== 'knowledge') return;
   const gen = ++ftPollGen;
   ftPollTimer = window.setTimeout(() => { ftPollTimer = null; void ftPoll(gen); }, delay);
 }
 
 async function ftPoll(gen: number): Promise<void> {
-  if (currentView !== 'fine-tuning' || !ftRun) return;
+  if (currentView !== 'knowledge' || !ftRun) return;
   const id = ftRun.id;
   try {
     const run = await api<FtRun>(`/fine-tuning/runs/${encodeURIComponent(id)}`);
@@ -5553,6 +5608,17 @@ function ftStatusPill(run: FtRun): string {
 function renderFineTuning(): void {
   const d = ftData;
   if (!d) return;
+  const stats = document.getElementById('ft-stats');
+  if (stats) {
+    const total = d.agents.length;
+    const trained = d.agents.filter((a) => a.has_training).length;
+    const live = d.agents.filter((a) => a.has_training && a.up_to_date && !a.pending_deploy).length;
+    const running = d.agents.filter((a) => a.latest_run && (a.latest_run.status === 'queued' || a.latest_run.status === 'running')).length;
+    stats.innerHTML = `<span class="kn-ft-stat"><b>${total}</b> agent${total === 1 ? '' : 's'}</span>`
+      + `<span class="kn-ft-stat"><b>${trained}</b> trained</span>`
+      + `<span class="kn-ft-stat${live > 0 ? ' ok' : ''}"><b>${live}</b> live</span>`
+      + (running > 0 ? `<span class="kn-ft-stat running"><b>${running}</b> training…</span>` : '');
+  }
   $('#ft-limits').textContent = `${d.extensions.length} file types · up to ${d.max_file_mb} MB each · ${d.max_chunks} indexed chunks · pass score ${d.pass_score}%`;
   renderFtAgents();
   renderFtWorkspace();
