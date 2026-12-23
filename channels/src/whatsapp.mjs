@@ -57,6 +57,8 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
   const chatQueues = new Map();
   const pendingQuestionByChat = new Map();
   const pendingProposalByChat = new Map();
+  const failedCodeChats = new Map(); // chatId → timestamp of last failed #code attempt (non-self-chat)
+  const FAILED_CODE_TTL_MS = 15 * 60 * 1000;
   const agentRoutes = createAgentRouteStore(dataDir);
 
   let sock = null;
@@ -333,10 +335,14 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
     const current = agentRoutes.get(chatId);
     if (current && isExitText(text)) {
       agentRoutes.delete(chatId);
+      failedCodeChats.delete(chatId);
       const back = canUseAgentFather ? ' You are back with Agent Father.' : ' Open an agent link to talk again.';
       await sendWhatsAppReply(chatId, `👋 You left the chat with *${current.name}*.${back}`, isSelfChat);
       return true;
     }
+    const explicitCode = parseAgentCode(text);
+    const trimmedLower = String(text ?? '').trim().toLowerCase();
+    const isAfCommand = /^\/(start|help|agents|new|newchat|reset)\b/.test(trimmedLower);
     let picked = null;
     try {
       picked = await pickAgent(text, canUseAgentFather, chatId);
@@ -346,14 +352,33 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
       if (err?.status === 404 && !canUseAgentFather && !current) return true;
       // The user explicitly tried to switch to another agent code that isn't ready: clear the stale
       // previous route so their next message ("Hi") doesn't get answered by the wrong old agent.
-      if (parseAgentCode(text)) agentRoutes.delete(chatId);
+      if (explicitCode) {
+        agentRoutes.delete(chatId);
+        if (!isSelfChat) failedCodeChats.set(chatId, Date.now());
+      }
       // The sender explicitly asked for an agent: say why it is not available.
       await sendWhatsAppReply(chatId, `⚠️ ${err?.message || 'This agent is not available right now.'}`, isSelfChat);
       return true;
     }
     const route = picked?.route || current;
-    if (!route) return false;
+    if (!route) {
+      if (!isSelfChat && !isAfCommand) {
+        const failedAt = failedCodeChats.get(chatId) || 0;
+        if (failedAt && Date.now() - failedAt < FAILED_CODE_TTL_MS) {
+          if (isExitText(text)) {
+            failedCodeChats.delete(chatId);
+            return true;
+          }
+          await sendWhatsAppReply(chatId, '⚠️ No agent is active in this chat. Send a valid agent link (#code) to start chatting.', isSelfChat);
+          return true;
+        }
+        if (failedAt) failedCodeChats.delete(chatId);
+      }
+      if (isAfCommand) failedCodeChats.delete(chatId);
+      return false;
+    }
 
+    failedCodeChats.delete(chatId);
     await sock?.sendPresenceUpdate('composing', chatId).catch(() => {});
     try {
       let body = text;
@@ -590,6 +615,7 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
     error = null;
     pendingQuestionByChat.clear();
     pendingProposalByChat.clear();
+    failedCodeChats.clear();
     agentRoutes.clear();
     notifyWaiters();
     return getStatus();
