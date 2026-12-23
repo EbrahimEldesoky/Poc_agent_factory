@@ -2431,6 +2431,145 @@ test('shared memory: conversations reviewed (never the review itself), facts par
         ['hermes' => instructions_path('hermes'), 'openclaw' => instructions_path('openclaw')]);
 });
 
+test('shared memory async engine: Arabic normalization, per-circle dedup, parallel fan-out, retry backoff and bilingual search', function () {
+    // 1. Arabic normalization & deduplication
+    assert_eq(
+        knowledge_fact_key('مَوْعِدُ العَمَلِ يَبدأ الساعة ٩ صباحًا'),
+        knowledge_fact_key('موعد العمل يبدا الساعه ٩ صباحا'),
+        'Arabic tashkeel, alef variants and ta marbuta deduplicate cleanly'
+    );
+    assert_eq(
+        ['الساعة التاسعة'],
+        knowledge_new_facts(['إغلاق الفرع يوم الجمعة', 'الساعة التاسعة'], ['اغلاق الفرع يوم الجمعه']),
+        'Arabic duplicate fact is skipped'
+    );
+    assert_true(in_array('اسعار', knowledge_tokens('ما هي أسعار الباقات؟'), true), 'Arabic tokenizer normalizes and drops stop words');
+    assert_eq([2, 4, 8, 16, 30, 60, 60], array_map('knowledge_retry_delay_seconds', [1, 2, 3, 4, 5, 6, 9]));
+
+    // 2. Per-circle dedup + async queue enqueue (fact already in c1 MUST still be inserted in c2!)
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $c1 = '11111111-1111-4111-8111-111111111111';
+    $c2 = '22222222-2222-4222-8222-222222222222';
+    $a1 = 'aaaa0001-0000-4000-8000-000000000001';
+    $a2 = 'aaaa0002-0000-4000-8000-000000000002';
+    $a3 = 'aaaa0003-0000-4000-8000-000000000003';
+    $inserted = [];
+    $enqueued = [];
+    $notified = 0;
+
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($c1, $c2, $a1, $a2, $a3, &$inserted, &$enqueued, &$notified): array {
+        if (str_starts_with($sql, 'SELECT fact FROM knowledge_memories WHERE circle_id=?')) {
+            return ['rows' => $p[0] === $c1 ? [['fact' => 'We offer free shipping over 500 EGP']] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO knowledge_memories(')) {
+            $inserted[] = ['circle' => $p[2], 'fact' => $p[4], 'key' => $p[5]];
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT DISTINCT agent_id FROM knowledge_circle_agents')) {
+            return ['rows' => [['agent_id' => $a1], ['agent_id' => $a2], ['agent_id' => $a3]]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO knowledge_sync_queue(')) {
+            $enqueued[] = $p[0];
+            return ['rows' => []];
+        }
+        if (str_contains($sql, 'pg_notify')) {
+            $notified++;
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    $new = knowledge_memory_add($tid, [$c1, $c2], $a1, ['We offer free shipping over 500 EGP']);
+    assert_eq(['We offer free shipping over 500 EGP'], $new, 'fact already in c1 is still added to c2');
+    assert_eq(1, count($inserted));
+    assert_eq($c2, $inserted[0]['circle']);
+    assert_eq([$a1, $a2, $a3], $enqueued, 'all 3 circle members are queued for async fan-out');
+    assert_eq(1, $notified, 'NOTIFY wakes learner immediately');
+
+    // 3. Parallel fan-out drain: agent 2 fails without blocking agents 1 and 3; agent 4 (inactive) is skipped cleanly
+    $a4 = 'aaaa0004-0000-4000-8000-000000000004';
+    $queueUpdates = [];
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($tid, $a1, $a2, $a3, $a4, &$queueUpdates): array {
+        if (str_starts_with($sql, 'WITH due AS')) {
+            return ['rows' => [
+                ['agent_id' => $a1, 'tenant_id' => $tid, 'version' => 3, 'attempts' => 0],
+                ['agent_id' => $a2, 'tenant_id' => $tid, 'version' => 3, 'attempts' => 1],
+                ['agent_id' => $a3, 'tenant_id' => $tid, 'version' => 3, 'attempts' => 0],
+                ['agent_id' => $a4, 'tenant_id' => $tid, 'version' => 1, 'attempts' => 0],
+            ]];
+        }
+        if (str_starts_with($sql, 'SELECT id, state FROM agents')) {
+            return ['rows' => [['id' => $p[0], 'state' => $p[0] === $a4 ? 'inactive' : 'active']]];
+        }
+        if (str_starts_with($sql, 'SELECT c.id, c.name, c.tenant_id, c.memory_personal FROM knowledge_circles')) {
+            return ['rows' => [['id' => 'c1', 'name' => 'Team', 'tenant_id' => $tid, 'memory_personal' => false]]];
+        }
+        if (str_contains($sql, 'FROM knowledge_memories m')) {
+            return ['rows' => [['fact' => 'Shipping is free over 500 EGP', 'circle' => 'Team', 'by_name' => 'Lea']]];
+        }
+        if (str_starts_with($sql, 'UPDATE knowledge_sync_queue')) {
+            $queueUpdates[] = ['sql' => $sql, 'params' => $p];
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+    $pushed = [];
+    set_broker_handler(function (string $method, string $path, ?array $json) use ($a2, &$pushed): array {
+        $pushed[] = [$method, $path, count($json['all_facts'] ?? [])];
+        if (str_contains($path, $a2)) {
+            throw new StepError('container busy', 503);
+        }
+        return ['ok' => true, 'facts' => 1, 'indexed' => 1, 'changed' => true];
+    });
+    $res = knowledge_sync_drain();
+    set_broker_handler(null);
+    assert_eq(['synced' => 2, 'failed' => 1, 'skipped' => 1], $res, 'partial failure never blocks healthy siblings');
+    assert_eq(3, count($pushed), 'all 3 running agents attempted concurrently');
+    assert_eq(1, $pushed[0][2], 'payload includes full all_facts index for Hermes recall');
+
+    // 4. Full-scope bilingual knowledge_search()
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($tid, $a1, $a2, $c1): array {
+        if (str_starts_with($sql, 'SELECT id, name, job, channel_account, state, knowledge_hash FROM agents')) {
+            return ['rows' => [
+                ['id' => $a1, 'name' => 'Lea', 'job' => 'Sales', 'channel_account' => '', 'state' => 'active', 'knowledge_hash' => ''],
+                ['id' => $a2, 'name' => 'Sam', 'job' => 'Support', 'channel_account' => '', 'state' => 'active', 'knowledge_hash' => ''],
+            ]];
+        }
+        if (str_starts_with($sql, 'SELECT id, agent_id, circle_id, title, filename, content, chars, created_at FROM knowledge_docs')) {
+            return ['rows' => [
+                ['id' => 'd1', 'agent_id' => $a2, 'circle_id' => null, 'title' => 'سياسة الاسترجاع', 'filename' => '', 'content' => 'يُمكن استرجاع المنتج خلال 14 يومًا بدون رسوم', 'chars' => 45, 'created_at' => '2026-01-01'],
+            ]];
+        }
+        if (str_starts_with($sql, 'SELECT id, name, color, pool, memory, memory_personal FROM knowledge_circles')) {
+            return ['rows' => [['id' => $c1, 'name' => 'Support Circle', 'color' => 'blue', 'pool' => true, 'memory' => true, 'memory_personal' => false]]];
+        }
+        if (str_starts_with($sql, 'SELECT circle_id, agent_id FROM knowledge_circle_agents')) {
+            return ['rows' => [['circle_id' => $c1, 'agent_id' => $a1], ['circle_id' => $c1, 'agent_id' => $a2]]];
+        }
+        if (str_contains($sql, 'FROM knowledge_memories m')) {
+            return ['rows' => [
+                ['id' => 'm1', 'circle_id' => $c1, 'fact' => 'سعر الشحن إلى الإسكندرية 65 جنيه', 'created_at' => '2026-01-01', 'agent_name' => 'Sam'],
+            ]];
+        }
+        return ['rows' => []];
+    }));
+    $u = ['id' => 'u1', 'tenant_id' => $tid, 'role' => 'owner'];
+    $found = knowledge_search($u, 'الشحن الاسكندريه', $a1);
+    assert_eq(1, $found['total'], 'Arabic search matches normalized shared memory fact');
+    assert_eq('memory', $found['results'][0]['type']);
+    $foundDoc = knowledge_search($u, 'استرجاع المنتج', $a1);
+    assert_eq(1, $foundDoc['total'], 'Agent Lea finds pooled doc from teammate Sam');
+    assert_eq('from teammate Sam', $foundDoc['results'][0]['source']);
+
+    // 5. Broker validates expanded all_facts index & Hermes plugin includes recall logic
+    assert_eq(2, count(validate_shared_memory([
+        ['fact' => 'One', 'by' => 'A', 'circle' => 'C'],
+        ['fact' => 'Two', 'by' => 'B', 'circle' => 'C'],
+    ], 600, 120000)));
+    $pluginPy = hermes_memory_plugin_files()['plugins/af-shared-memory/__init__.py'];
+    assert_true(str_contains($pluginPy, 'shared_memory_facts.json') && str_contains($pluginPy, '_recall_extra'));
+});
+
 // ---------------------------------------------------------------- 7. Fine Tuning
 test('fine tuning: Arabic/English normalization, tokens, sentence splitting and overlapping chunks', function () {
     assert_eq('احمد المدرسه', fine_tune_normalize('أَحْمَدٌ المَدْرَسَةُ'));

@@ -575,6 +575,9 @@ if ($route('PUT', '/agents/([0-9a-f-]+)/shared-memory')) {
     [$cname] = names($id);
     $b = body();
     $facts = validate_shared_memory($b['facts'] ?? null);
+    $allFacts = isset($b['all_facts']) && is_array($b['all_facts'])
+        ? validate_shared_memory($b['all_facts'], 600, 120000)
+        : $facts;
     $circleNames = validate_memory_circles($b['circles'] ?? []);
     $c = container($cname);
     if (!$c || !$c['State']['Running']) {
@@ -593,6 +596,7 @@ if ($route('PUT', '/agents/([0-9a-f-]+)/shared-memory')) {
     if ($runtime === 'hermes') {
         // Read on every message by the af-shared-memory plugin; SOUL.md keeps no copy (Hermes caches it per conversation).
         $write[HERMES_MEMORY_FILE] = shared_memory_md($facts, $circleNames, $personal);
+        $write[HERMES_MEMORY_INDEX_FILE] = json_encode($allFacts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $next = replace_shared_memory($doc, [], []);
     } else {
         $next = replace_shared_memory($doc, $facts, $circleNames, $personal);
@@ -603,7 +607,7 @@ if ($route('PUT', '/agents/([0-9a-f-]+)/shared-memory')) {
     if ($write !== []) {
         docker_ok('PUT', "/containers/{$c['Id']}/archive?path=" . rawurlencode($dir), tar($write, $uid), 'application/x-tar');
     }
-    out(['ok' => true, 'facts' => count($facts), 'changed' => $write !== []]);
+    out(['ok' => true, 'facts' => count($facts), 'indexed' => count($allFacts), 'changed' => $write !== []]);
 }
 
 // Last lines of the agent's own output (its execution log).
