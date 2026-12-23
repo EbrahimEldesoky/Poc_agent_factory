@@ -542,8 +542,20 @@ if ($route('DELETE', '/api/fine-tuning/runs/([0-9a-f-]+)')) {
 if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/docs')) {
     json_out(fine_tune_add_doc($u, $m[1], body(FINE_TUNE_MAX_BODY_BYTES)), 201);
 }
+if ($route('GET', '/api/fine-tuning/runs/([0-9a-f-]+)/docs/([0-9a-f-]+)')) {
+    json_out(fine_tune_doc_get($u, $m[1], $m[2]));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/docs/([0-9a-f-]+)/share')) {
+    json_out(fine_tune_share_doc_to_knowledge($u, $m[1], $m[2]), 201);
+}
 if ($route('DELETE', '/api/fine-tuning/runs/([0-9a-f-]+)/docs/([0-9a-f-]+)')) {
     json_out(fine_tune_delete_doc($u, $m[1], $m[2]));
+}
+if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/checks')) {
+    json_out(fine_tune_add_check($u, $m[1], body()), 201);
+}
+if ($route('DELETE', '/api/fine-tuning/runs/([0-9a-f-]+)/checks/([0-9a-f-]+)')) {
+    json_out(fine_tune_delete_check($u, $m[1], $m[2]));
 }
 if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/train')) {
     json_out(fine_tune_train_start($u, $m[1]), 202);
@@ -559,6 +571,9 @@ if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/ask')) {
 }
 if ($route('POST', '/api/fine-tuning/runs/([0-9a-f-]+)/apply')) {
     json_out(fine_tune_apply($u, $m[1]));
+}
+if ($route('POST', '/api/agents/([0-9a-f-]+)/fine-tuning/unpublish')) {
+    json_out(fine_tune_unpublish($u, $m[1]));
 }
 
 if ($route('GET', '/api/agents/([0-9a-f-]+)')) {

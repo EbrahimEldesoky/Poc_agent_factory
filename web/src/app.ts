@@ -5473,15 +5473,17 @@ interface FtStep {
   detail: string; progress: number; duration_ms: number | null;
 }
 interface FtCheck {
-  id: string; kind: 'fact' | 'negative'; question: string; expected: string; answer: string;
+  id: string; kind: 'fact' | 'negative'; custom?: boolean; question: string; expected: string; answer: string;
   passed: boolean; score: number; evidence: unknown;
   live_reply: string | null; live_passed: boolean | null; live_at: string | null;
 }
 interface FtSummary {
-  docs?: number; chars?: number; chunks?: number; manifest_docs?: number; manifest_chunks?: number;
+  docs?: number; chars?: number; budget_chars?: number; docs_truncated?: number;
+  chunks?: number; total_chunks?: number; dropped_chunks?: number; runtime_dropped_chunks?: number;
+  manifest_docs?: number; manifest_chunks?: number;
   indexed_terms?: number; bm25_terms?: number; duplicates_skipped?: number;
   dense_indexed?: boolean; dense_vectors?: number; qdrant_points?: number; rag_mode?: string;
-  checks?: number; fact_checks?: number; negative_checks?: number;
+  checks?: number; fact_checks?: number; custom_checks?: number; negative_checks?: number;
   verification_score?: number; threshold?: number; acceptable?: boolean;
   published?: boolean; pending_deploy?: boolean;
 }
@@ -5493,7 +5495,7 @@ interface FtRun {
 }
 interface FtAgent {
   id: string; name: string; job: string; state: AgentState; runtime: Runtime; fine_tune_hash: string;
-  up_to_date: boolean; pending_deploy: boolean; has_training: boolean; latest_run: FtRun | null; runs: FtRun[];
+  up_to_date: boolean; pending_deploy: boolean; has_training: boolean; own_docs?: number; latest_run: FtRun | null; runs: FtRun[];
 }
 interface FtOverview {
   agents: FtAgent[]; budget: number; max_file_mb: number; max_chunks: number; extensions: string[];
@@ -5799,11 +5801,27 @@ function ftDocsBlock(run: FtRun | null): string {
       ${docs.map((d) => `<li class="ft-doc">
         <span class="ft-doc-ico" aria-hidden="true">${esc(ftDocBadge(d))}</span>
         <span class="ft-doc-main"><b>${esc(d.title)}</b><small class="muted">${esc(d.filename || 'Written note')} · ${esc(knChars(d.chars))}</small></span>
-        ${editable ? `<button type="button" class="ft-doc-x" data-ft-doc-remove="${esc(d.id)}" aria-label="Remove ${esc(d.title)}" ${ftWorking ? 'disabled' : ''}>✕</button>` : ''}
+        ${run ? `<div class="ft-doc-actions">
+          <button type="button" class="btn small ft-doc-btn" data-ft-doc-view="${esc(d.id)}" data-ft-doc-run="${esc(run.id)}" title="Preview extracted text">View</button>
+          <button type="button" class="btn small ft-doc-btn" data-ft-doc-share="${esc(d.id)}" data-ft-doc-run="${esc(run.id)}" title="Copy to this agent's circle-shared files" ${ftWorking ? 'disabled' : ''}>Share</button>
+          ${editable ? `<button type="button" class="ft-doc-x" data-ft-doc-remove="${esc(d.id)}" aria-label="Remove ${esc(d.title)}" ${ftWorking ? 'disabled' : ''}>✕</button>` : ''}
+        </div>` : ''}
       </li>`).join('')}
     </ul>` : `<p class="ft-docs-empty muted small">No files yet.</p>`}
     ${editable ? ftDropzone() + ftNoteForm() : ''}
   </div>`;
+}
+
+function ftTruncationBanner(summary: FtSummary): string {
+  const dropped = Number(summary.dropped_chunks ?? 0);
+  const rtDropped = Number(summary.runtime_dropped_chunks ?? 0);
+  const docsTrunc = Number(summary.docs_truncated ?? 0);
+  if (dropped <= 0 && rtDropped <= 0 && docsTrunc <= 0) return '';
+  const parts: string[] = [];
+  if (dropped > 0) parts.push(`${dropped} unique chunk${dropped === 1 ? '' : 's'} exceeded the ${summary.chunks ?? 120}-chunk index limit and were skipped`);
+  if (rtDropped > 0) parts.push(`${rtDropped} chunk${rtDropped === 1 ? '' : 's'} could not fit in the runtime package`);
+  if (docsTrunc > 0) parts.push(`${docsTrunc} document${docsTrunc === 1 ? '' : 's'} exceeded the ${knChars(summary.budget_chars ?? 18000)} prompt budget and were shortened`);
+  return `<p class="ft-warn-banner">⚠️ <b>Partial ingestion:</b> ${esc(parts.join(' · '))}. Split or trim very large files for full coverage.</p>`;
 }
 
 function ftStepsHtml(run: FtRun): string {
@@ -5865,24 +5883,29 @@ function ftVerifySummary(run: FtRun): string {
 
 function ftChecksHtml(run: FtRun, agent: FtAgent): string {
   const checks = run.checks ?? [];
-  if (checks.length === 0) return '';
   const live = ftAgentLive(agent);
   return `<div class="ft-block ft-checks-block">
     <div class="ft-block-head">
       <h3>Verification checks</h3>
-      <span class="muted small">${checks.length} check${checks.length === 1 ? '' : 's'} generated from the files</span>
+      <span class="muted small">${checks.length} check${checks.length === 1 ? '' : 's'} (auto + custom Q&amp;A)</span>
     </div>
     ${ftVerify ? `<div class="ft-live-result ${ftVerify.passed ? 'ok' : 'bad'}">
       <div class="ft-live-head"><b>Live verification · ${esc(ftVerify.question)}</b><span class="ft-pill ${ftVerify.passed ? 'ok' : 'bad'}">${ftVerify.passed ? 'Live passed' : 'Live failed'} · ${ftVerify.score}%</span></div>
       <p><b>Expected:</b> ${esc(ftVerify.expected)}</p>
       <p><b>Agent reply:</b> ${esc(ftVerify.reply || '—')}</p>
     </div>` : ''}
-    <ul class="ft-check-list">
+    <form class="ft-custom-check-form" data-ft-custom-check-form>
+      <input name="question" maxlength="500" required placeholder="Add custom test question, e.g. What is our refund policy?">
+      <input name="expected" maxlength="500" required placeholder="Expected answer / keywords, e.g. 14 days full refund">
+      <button class="btn small" type="submit" ${ftWorking ? 'disabled' : ''}>+ Add check</button>
+    </form>
+    ${checks.length ? `<ul class="ft-check-list">
       ${checks.map((c) => `<li class="ft-check ${c.passed ? 'ok' : 'bad'}">
         <div class="ft-check-head">
-          <span class="ft-kind ${c.kind}">${c.kind === 'fact' ? 'Factual check' : 'Negative control'}</span>
+          <span class="ft-kind ${c.kind}">${c.custom ? 'Custom Q&amp;A' : c.kind === 'fact' ? 'Factual check' : 'Negative control'}</span>
           <span class="ft-check-score">${c.score}%</span>
           ${ftPill(c.passed ? 'Passed' : 'Failed', c.passed ? 'ok' : 'bad')}
+          ${c.custom ? `<button type="button" class="ft-doc-x" data-ft-check-remove="${esc(c.id)}" aria-label="Delete check" title="Delete custom check">✕</button>` : ''}
         </div>
         <p class="ft-q">${esc(c.question)}</p>
         ${c.expected ? `<p class="muted small ft-exp">Expected: ${esc(c.expected)}</p>` : ''}
@@ -5893,7 +5916,7 @@ function ftChecksHtml(run: FtRun, agent: FtAgent): string {
         </div>` : ''}
         ${run.status === 'completed' && live ? `<button type="button" class="btn small" data-ft-verify-check="${esc(c.id)}" ${ftWorking === 'verify' ? 'disabled' : ''}>Ask live agent</button>` : ''}
       </li>`).join('')}
-    </ul>
+    </ul>` : '<p class="muted small">No verification checks yet. Train the run or add a custom Q&amp;A check above.</p>'}
   </div>`;
 }
 
@@ -5958,6 +5981,9 @@ function ftRunPanel(run: FtRun, agent: FtAgent): string {
     actions.push(`<button type="button" class="btn primary small" data-ft-apply ${ftWorking ? 'disabled' : ''}>${summary.published ? 'Re-publish' : 'Publish'}</button>`);
     actions.push(`<button type="button" class="btn small" data-ft-verify ${!live || ftWorking === 'verify' ? 'disabled' : ''} title="${live ? 'Ask the running agent a verification check' : 'Start the agent to verify live'}">${ftWorking === 'verify' ? 'Verifying…' : 'Verify live'}</button>`);
   }
+  if (agent.has_training && agent.fine_tune_hash) {
+    actions.push(`<button type="button" class="btn small danger-outline" data-ft-unpublish="${esc(agent.id)}" ${active || ftWorking ? 'disabled' : ''} title="Remove active training from this agent">Unpublish</button>`);
+  }
   actions.push(`<button type="button" class="btn small danger-outline" data-ft-delete-run="${esc(run.id)}" ${active || ftWorking ? 'disabled' : ''}>Delete run</button>`);
   const meta = [
     run.note ? `“${esc(run.note)}”` : '',
@@ -5986,6 +6012,7 @@ function ftRunPanel(run: FtRun, agent: FtAgent): string {
     ${run.error ? `<p class="ft-run-error">${esc(run.error)}</p>` : ''}
     ${completed && summary.pending_deploy ? '<p class="ft-hint">Saved for the next deploy. Start or redeploy the agent to load it, or use Publish if it is already running.</p>' : ''}
     ${completed && !live ? '<p class="ft-hint">The agent is not running: start it before live verification or asking it questions.</p>' : ''}
+    ${completed ? ftTruncationBanner(summary) : ''}
     ${showSteps ? ftStepsHtml(run) : ''}
     ${ftDocsBlock(run)}
     ${completed ? ftVerifySummary(run) : ''}
@@ -6316,6 +6343,97 @@ async function ftAskAgent(question: string): Promise<void> {
   }
 }
 
+async function ftPreviewDoc(runId: string, docId: string): Promise<void> {
+  try {
+    const d = await api<FtDoc & {content: string}>(`/fine-tuning/runs/${encodeURIComponent(runId)}/docs/${encodeURIComponent(docId)}`);
+    $('#kn-doc-title').textContent = d.title;
+    $('#kn-doc-meta').textContent = `${d.filename || 'Written note'} · ${knChars(d.chars)} · extracted training text`;
+    $('#kn-doc-body').textContent = d.content;
+    $<HTMLDialogElement>('#kn-doc-dialog').showModal();
+  } catch (e) {
+    showFtError((e as Error).message);
+  }
+}
+
+async function ftShareDoc(runId: string, docId: string): Promise<void> {
+  if (ftWorking) return;
+  ftWorking = 'share';
+  showFtError(null);
+  showFtNotice(null);
+  renderFineTuning();
+  try {
+    const res = await api<{doc: {title: string}; already_shared?: boolean}>(`/fine-tuning/runs/${encodeURIComponent(runId)}/docs/${encodeURIComponent(docId)}/share`, {method: 'POST'});
+    showFtNotice(res.already_shared
+      ? `“${res.doc.title}” is already shared in this agent's circle files.`
+      : `“${res.doc.title}” copied to this agent's circle files. Use “Teach them now” at the top to sync teammates.`);
+    void loadKnowledge();
+  } catch (e) {
+    showFtError((e as Error).message);
+  } finally {
+    ftWorking = null;
+    renderFineTuning();
+  }
+}
+
+async function ftUnpublish(agentId: string): Promise<void> {
+  const a = ftData?.agents.find((x) => x.id === agentId);
+  if (!a || ftWorking) return;
+  if (!confirm(`Remove active training from “${a.name}”? Its past runs stay saved so you can re-publish later.`)) return;
+  ftWorking = 'unpublish';
+  showFtError(null);
+  showFtNotice(null);
+  renderFineTuning();
+  try {
+    const res = await api<{ok: boolean; live: boolean}>(`/agents/${encodeURIComponent(agentId)}/fine-tuning/unpublish`, {method: 'POST'});
+    await ftRefreshOverview();
+    if (ftRunId) {
+      ftRun = await api<FtRun>(`/fine-tuning/runs/${encodeURIComponent(ftRunId)}`).catch(() => ftRun);
+    }
+    showFtNotice(res.live
+      ? `Active training removed live from ${a.name}.`
+      : `Active training removed from ${a.name} (will take effect on next start).`);
+  } catch (e) {
+    showFtError((e as Error).message);
+  } finally {
+    ftWorking = null;
+    renderFineTuning();
+  }
+}
+
+async function ftAddCustomCheck(question: string, expected: string): Promise<void> {
+  if (!ftRun || ftWorking) return;
+  ftWorking = 'check';
+  showFtError(null);
+  renderFineTuning();
+  try {
+    const res = await api<{check: FtCheck}>(`/fine-tuning/runs/${encodeURIComponent(ftRun.id)}/checks`, {method: 'POST', body: {question, expected}});
+    ftRun.checks = [res.check, ...(ftRun.checks ?? [])];
+    ftDetailsOpen = true;
+    showFtNotice(`Custom check added (${res.check.passed ? 'passed' : 'failed'} index check · ${res.check.score}%).`);
+  } catch (e) {
+    showFtError((e as Error).message);
+  } finally {
+    ftWorking = null;
+    renderFineTuning();
+  }
+}
+
+async function ftDeleteCheck(checkId: string): Promise<void> {
+  if (!ftRun || ftWorking || !checkId) return;
+  ftWorking = 'check';
+  showFtError(null);
+  renderFineTuning();
+  try {
+    await api(`/fine-tuning/runs/${encodeURIComponent(ftRun.id)}/checks/${encodeURIComponent(checkId)}`, {method: 'DELETE'});
+    ftRun.checks = (ftRun.checks ?? []).filter((c) => c.id !== checkId);
+  } catch (e) {
+    showFtError((e as Error).message);
+  } finally {
+    ftWorking = null;
+    renderFineTuning();
+  }
+}
+
 const ftView = $('#view-fine-tuning');
 $('#ft-file').addEventListener('change', () => {
   const input = $<HTMLInputElement>('#ft-file');
@@ -6367,10 +6485,18 @@ ftView.addEventListener('click', (e) => {
     renderFineTuning();
     return;
   }
+  const viewDoc = hit('[data-ft-doc-view]');
+  if (viewDoc) { void ftPreviewDoc(viewDoc.dataset.ftDocRun ?? '', viewDoc.dataset.ftDocView ?? ''); return; }
+  const shareDoc = hit('[data-ft-doc-share]');
+  if (shareDoc) { void ftShareDoc(shareDoc.dataset.ftDocRun ?? '', shareDoc.dataset.ftDocShare ?? ''); return; }
   const rmDoc = hit('[data-ft-doc-remove]');
   if (rmDoc) { void ftRemoveDoc(rmDoc.dataset.ftDocRemove ?? ''); return; }
+  const rmCheck = hit('[data-ft-check-remove]');
+  if (rmCheck) { void ftDeleteCheck(rmCheck.dataset.ftCheckRemove ?? ''); return; }
   if (hit('[data-ft-train]')) { void ftTrain(); return; }
   if (hit('[data-ft-apply]')) { void ftApply(); return; }
+  const unpub = hit('[data-ft-unpublish]');
+  if (unpub) { void ftUnpublish(unpub.dataset.ftUnpublish ?? ''); return; }
   const delRun = hit<HTMLButtonElement>('[data-ft-delete-run]');
   if (delRun) { void ftDeleteRun(delRun.dataset.ftDeleteRun ?? ''); return; }
   const openRun = hit('[data-ft-open-run]');
@@ -6412,6 +6538,15 @@ ftView.addEventListener('submit', (e) => {
     ftDetailsOpen = true;
     const query = String(new FormData(form).get('query') ?? '').trim();
     if (query) void ftSearchIndex(query);
+    return;
+  }
+  if (form.matches('[data-ft-custom-check-form]')) {
+    e.preventDefault();
+    ftDetailsOpen = true;
+    const data = new FormData(form);
+    const question = String(data.get('question') ?? '').trim();
+    const expected = String(data.get('expected') ?? '').trim();
+    if (question && expected) void ftAddCustomCheck(question, expected);
     return;
   }
   if (form.matches('[data-ft-ask-form]')) {
