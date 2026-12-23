@@ -1260,7 +1260,15 @@ code {
   font-size: 12.5px;
   background: var(--bg-input);
 }
-.af-prop-applied-actions { display: flex; gap: 8px; align-items: center; margin-top: 2px; }
+.af-prop-applied-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 2px; }
+.af-prop-actions { flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.af-wa-btn, .af-wa-share-btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.af-wa-btn { border-color: rgba(37, 211, 102, 0.45); color: #5ce691; background: rgba(37, 211, 102, 0.12); }
+.af-wa-btn:hover:not(:disabled) { background: rgba(37, 211, 102, 0.22); border-color: rgba(37, 211, 102, 0.7); }
+.af-wa-share-btn { border-color: rgba(37, 211, 102, 0.3); color: #a7f3c6; background: rgba(37, 211, 102, 0.06); }
+.af-wa-share-btn:hover { background: rgba(37, 211, 102, 0.14); border-color: rgba(37, 211, 102, 0.55); }
+.af-wa-note { margin: 0; font-size: 12px; line-height: 1.45; }
+.af-wa-note code { padding: 1px 6px; border-radius: 6px; background: rgba(37, 211, 102, 0.12); color: #5ce691; font-family: var(--font-mono); font-size: 11.5px; }
 
 /* ---------------------------------------------------------------- Floating Composer Dock (Manus signature) */
 .af-composer-dock {

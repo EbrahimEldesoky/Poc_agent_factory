@@ -480,7 +480,8 @@ function provision_new_agent(
     array $skills = [],
     array $features = [],
     ?callable $insideTx = null,
-    array|string|null $forMembers = null
+    array|string|null $forMembers = null,
+    ?string $forcedAgentId = null
 ): array {
     $token = trim($rawToken);
     // The people the agent belongs to: the creator, or (managers only) members of the company.
@@ -523,7 +524,9 @@ function provision_new_agent(
             api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
         }
         $secretRef = (string)($sec['secret_ref'] ?? '');
-        $aid = uuid4();
+        $aid = ($forcedAgentId !== null && is_uuid($forcedAgentId) && !q1('SELECT 1 FROM agents WHERE id=?', $forcedAgentId))
+            ? $forcedAgentId
+            : uuid4();
 
         if ($cleanSkills === [] && $cleanFeatures === []) {
             q(
