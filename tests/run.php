@@ -3776,5 +3776,101 @@ test('fine tuning pro upgrades: manifest parity, truncation stats, dense-before-
     assert_eq('Refund Guide', $shared['doc']['title']);
 });
 
+test('Agent Father enforces Hermes-only runtime and rejects OpenClaw', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $aid = '11111111-1111-4111-8111-111111111111';
+    $u = ['id' => $uid, 'tenant_id' => $tid, 'email' => 'owner@acme.test', 'role' => 'manager'];
+    $ctx = ['user' => $u, 'user_id' => $uid, 'chat' => ['id' => '22222222-2222-4222-8222-222222222222'], 'tenant_id' => $tid];
+    $GLOBALS['af_enabled_providers'] = ['gemini'];
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($aid, $tid): array {
+        if (str_contains($sql, 'FROM agents WHERE tenant_id=?') || str_contains($sql, 'FROM agents WHERE id=?')) {
+            return ['rows' => [[
+                'id' => $aid, 'tenant_id' => $tid, 'name' => 'Nova', 'job' => 'Support agent',
+                'instructions' => 'Help customers politely.', 'prohibited_tasks' => '[]',
+                'channel_type' => 'whatsapp', 'channel_account' => 'WhatsApp #11111111',
+                'state' => 'active', 'runtime' => 'hermes', 'model' => 'gemini-3-8-flash',
+                'allowed_users' => '[]', 'skills' => '[]', 'features' => '{}',
+            ]]];
+        }
+        return ['rows' => []];
+    }));
+
+    $providers = mcp_call_tool('list_connected_providers', [], $ctx);
+    assert_eq(['hermes'], $providers['runtimes']);
+
+    assert_throws(HttpError::class, fn() => mcp_call_tool('propose_create_agent', [
+        'name' => 'Bad Bot', 'job' => 'Test role', 'instructions' => 'Do helpful things.',
+        'runtime' => 'openclaw', 'model' => 'gemini-3-8-flash',
+    ], $ctx), 422);
+
+    assert_throws(HttpError::class, fn() => mcp_call_tool('propose_edit_agent', [
+        'agent' => 'Nova', 'runtime' => 'openclaw',
+    ], $ctx), 422);
+
+    $tools = af_mcp_tools();
+    $createTool = array_values(array_filter($tools, fn($t) => $t['name'] === 'propose_create_agent'))[0];
+    assert_eq(['hermes'], $createTool['inputSchema']['properties']['runtime']['enum']);
+});
+
+test('auto_redeploy_tick respects window, busy guards, and queues one idle Hermes agent', function () {
+    $aid = 'aaaaaaaa-aaaa-4aaa-8aaa-111111111111';
+    $tid = 'bbbbbbbb-bbbb-4bbb-8bbb-222222222222';
+    $busyJob = false;
+    $transitioning = false;
+    $candidate = ['id' => $aid, 'tenant_id' => $tid, 'name' => 'Maya', 'runtime' => 'hermes', 'state' => 'active'];
+    $enqueued = [];
+    $stateUpdated = false;
+    $eventLogged = false;
+
+    set_pdo(new MockPdo(function (string $sql, array $p) use (&$busyJob, &$transitioning, &$candidate, &$enqueued, &$stateUpdated, &$eventLogged): array {
+        if (str_starts_with($sql, "SELECT 1 FROM jobs WHERE state IN")) {
+            return ['rows' => $busyJob ? [['?column?' => 1]] : []];
+        }
+        if (str_starts_with($sql, "SELECT 1 FROM agents WHERE state IN")) {
+            return ['rows' => $transitioning ? [['?column?' => 1]] : []];
+        }
+        if (str_starts_with($sql, 'SELECT a.* FROM agents a')) {
+            return ['rows' => $candidate ? [$candidate] : []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO jobs')) {
+            $enqueued[] = [$p[2], $p[3]];
+            return ['rows' => [['id' => 'job-1']]];
+        }
+        if (str_starts_with($sql, "UPDATE agents SET enabled=true, state='starting'")) {
+            $stateUpdated = true;
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'INSERT INTO events')) {
+            $eventLogged = true;
+            return ['rows' => []];
+        }
+        return ['rows' => []];
+    }));
+
+    // Outside maintenance window (default hour UTC = 3)
+    assert_eq(null, auto_redeploy_tick(12));
+    // Busy job blocks auto redeploy
+    $busyJob = true;
+    assert_eq(null, auto_redeploy_tick(3));
+    $busyJob = false;
+    // Transitioning agent blocks auto redeploy
+    $transitioning = true;
+    assert_eq(null, auto_redeploy_tick(3));
+    $transitioning = false;
+    // Disabled via env var
+    putenv('AUTO_REDEPLOY_INTERVAL_HOURS=0');
+    assert_eq(null, auto_redeploy_tick(3));
+    putenv('AUTO_REDEPLOY_INTERVAL_HOURS=24');
+
+    // Inside maintenance window, idle, nothing busy -> queues single reconfigure job
+    $queued = auto_redeploy_tick(3);
+    assert_eq($aid, $queued);
+    assert_eq([[$aid, 'reconfigure']], $enqueued);
+    assert_true($stateUpdated, 'agent transitioned to starting');
+    assert_true($eventLogged, 'auto_rolling_redeploy event recorded');
+    putenv('AUTO_REDEPLOY_INTERVAL_HOURS');
+});
+
 echo "\nSummary: $passed passed, $failed failed\n";
 exit($failed > 0 ? 1 : 0);

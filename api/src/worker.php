@@ -15,6 +15,7 @@ if ($recovered > 0) {
 }
 fwrite(STDERR, "worker started\n");
 $lastReconcile = 0.0;
+$lastAutoRedeploy = 0.0;
 while (true) {
     try {
         if ($job = claim_job()) {
@@ -27,6 +28,12 @@ while (true) {
             recover_interrupted_jobs(false);
             reconcile();
             $lastReconcile = microtime(true);
+        }
+        if (microtime(true) - $lastAutoRedeploy > 60) {
+            if ($queuedAgent = auto_redeploy_tick()) {
+                fwrite(STDERR, "auto rolling redeploy queued for agent $queuedAgent\n");
+            }
+            $lastAutoRedeploy = microtime(true);
         }
     } catch (Throwable $e) {
         fwrite(STDERR, 'worker loop error: ' . get_class($e) . "\n");
