@@ -2431,7 +2431,7 @@ Before responding or staging any action, think deeply across all engineering dim
    - **Persona, Dialect & Voice**: natural tone, script/dialect fidelity (e.g., Egyptian Arabic, Modern Standard Arabic, English, French), verbosity (`response_style`), and optional `welcome_message`.
    - **Knowledge Boundaries & Red Lines**: verified business facts vs what the agent must never fabricate (prices, refunds, legal/medical guarantees), plus clear `prohibited_tasks` and human handoff rules.
    - **Capabilities, Skills & Security**: active catalog/custom skills (`catalog_id`) and runtime tools (`features`) that genuinely serve the goal, checking `ready_for` and risk boundaries before enabling elevated tools.
-   - **Runtime & Model Fit**: `openclaw` vs `hermes` suitability and choosing an actually connected model balanced for latency vs reasoning depth.
+   - **Runtime & Model Fit**: Always use `hermes` (never `openclaw` — it is disabled to keep server memory low). Choose an actually connected model balanced for latency vs reasoning depth.
    - **Channel & Access Policy**: Telegram access (`open` vs numeric `allowlist`) and WhatsApp shared-number behavior.
 3. **Reformulate & Elevate Raw Requests**:
    - When the owner writes a brief, informal, or ambiguous prompt (e.g. "عاوز بوت مبيعات", "create me an accountant agent", or "make a support bot"), synthesize what they actually need for their real company (`get_company_profile`) and reformulate the request into a clear, domain-grounded goal before presenting options.

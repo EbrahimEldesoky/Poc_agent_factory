@@ -84,5 +84,9 @@ echo "--- Memory snapshot ---"
 free -h || true
 echo "--- Top memory processes ---"
 ps -eo pid,user,%cpu,%mem,rss,comm --sort=-rss | head -n 12 || true
+echo "--- Listening TCP ports ---"
+ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || true
+echo "--- Host orphan check (advisory only) ---"
+ps -eo pid,user,%mem,rss,args | grep -E 'firefox|openclaw/dist/index\.js' | grep -v grep | head -n 10 || echo "None found"
 $COMPOSE ps
 echo "Deploy OK"

@@ -531,3 +531,102 @@ function reconcile(): void
         }
     }
 }
+
+/**
+ * Staggered, idle-only rolling redeploy of active Hermes agents to keep Python/glibc RSS fresh
+ * without interrupting conversations or spiking CPU. At most ONE agent is redeployed at a time,
+ * only during AUTO_REDEPLOY_HOUR_UTC (default 03:00 UTC), only if it has been idle for
+ * AUTO_REDEPLOY_IDLE_SECONDS (default 300s), and at most once per AUTO_REDEPLOY_INTERVAL_HOURS
+ * (default 24h; set to 0 to disable).
+ *
+ * Returns the agent id queued for redeploy, or null when nothing needed redeploying.
+ */
+function auto_redeploy_tick(?int $nowHourUtc = null): ?string
+{
+    $intervalHours = (int)(getenv('AUTO_REDEPLOY_INTERVAL_HOURS') !== false ? getenv('AUTO_REDEPLOY_INTERVAL_HOURS') : 24);
+    if ($intervalHours <= 0) {
+        return null;
+    }
+    $targetHour = (int)(getenv('AUTO_REDEPLOY_HOUR_UTC') !== false ? getenv('AUTO_REDEPLOY_HOUR_UTC') : 3);
+    $currentHour = $nowHourUtc ?? (int)gmdate('G');
+    if ($targetHour >= 0 && $currentHour !== $targetHour) {
+        return null;
+    }
+    $idleSeconds = max(60, (int)(getenv('AUTO_REDEPLOY_IDLE_SECONDS') !== false ? getenv('AUTO_REDEPLOY_IDLE_SECONDS') : 300));
+
+    // Never stack a maintenance redeploy on top of any active job or agent transition.
+    $busy = q1(
+        "SELECT 1 FROM jobs WHERE state IN ('queued','running','rolling_back') LIMIT 1"
+    );
+    if ($busy) {
+        return null;
+    }
+    $transitioning = q1(
+        "SELECT 1 FROM agents WHERE state IN ('starting','stopping') LIMIT 1"
+    );
+    if ($transitioning) {
+        return null;
+    }
+
+    $pdo = pdo();
+    $ownTx = !$pdo->inTransaction();
+    if ($ownTx) {
+        $pdo->beginTransaction();
+    }
+    try {
+        $candidate = q1(
+            "SELECT a.* FROM agents a
+             WHERE a.state = 'active'
+               AND a.runtime = 'hermes'
+               AND a.created_at < now() - make_interval(hours => ?)
+               AND NOT EXISTS (
+                   SELECT 1 FROM events e
+                   WHERE e.agent_id = a.id
+                     AND e.timestamp > now() - make_interval(secs => ?)
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM events e
+                   WHERE e.agent_id = a.id
+                     AND e.type = 'redeploy_requested'
+                     AND e.timestamp > now() - make_interval(hours => ?)
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs j
+                   WHERE j.agent_id = a.id
+                     AND j.state IN ('queued','running','rolling_back')
+               )
+             ORDER BY COALESCE(
+                 (SELECT max(e.timestamp) FROM events e WHERE e.agent_id = a.id AND e.type = 'redeploy_requested'),
+                 a.created_at
+             ) ASC
+             LIMIT 1
+             FOR UPDATE OF a SKIP LOCKED",
+            $intervalHours,
+            $idleSeconds,
+            $intervalHours
+        );
+        if (!$candidate) {
+            if ($ownTx) {
+                $pdo->commit();
+            }
+            return null;
+        }
+        if (enqueue($candidate, 'reconfigure') === null) {
+            if ($ownTx) {
+                $pdo->rollBack();
+            }
+            return null;
+        }
+        q("UPDATE agents SET enabled=true, state='starting', state_reason=NULL WHERE id=?", $candidate['id']);
+        event($candidate['tenant_id'], $candidate['id'], 'redeploy_requested', 'completed', 'auto_rolling_redeploy');
+        if ($ownTx) {
+            $pdo->commit();
+        }
+        return (string)$candidate['id'];
+    } catch (Throwable $e) {
+        if ($ownTx && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}

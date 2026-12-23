@@ -614,7 +614,7 @@ function af_mcp_tools(): array
                     'job' => ['type' => 'string', 'description' => 'Short 3-160 char role summary'],
                     'instructions' => ['type' => 'string', 'description' => 'System instructions (5-4000 chars)'],
                     'prohibited_tasks' => ['type' => 'array', 'items' => ['type' => 'string']],
-                    'runtime' => ['type' => 'string', 'enum' => ['openclaw', 'hermes']],
+                    'runtime' => ['type' => 'string', 'enum' => ['hermes'], 'description' => 'Only hermes is allowed (openclaw is disabled to keep server memory low).'],
                     'model' => ['type' => 'string', 'description' => 'Model ID from list_connected_providers'],
                     'allowed_users' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional numeric Telegram user IDs (empty = anyone)'],
                     'skills' => ['type' => 'array', 'items' => ['type' => 'object']],
@@ -635,7 +635,7 @@ function af_mcp_tools(): array
                     'job' => ['type' => 'string'],
                     'instructions' => ['type' => 'string'],
                     'prohibited_tasks' => ['type' => 'array', 'items' => ['type' => 'string']],
-                    'runtime' => ['type' => 'string', 'enum' => ['openclaw', 'hermes']],
+                    'runtime' => ['type' => 'string', 'enum' => ['hermes'], 'description' => 'Only hermes is allowed (openclaw is disabled to keep server memory low).'],
                     'model' => ['type' => 'string'],
                     'allowed_users' => ['type' => 'array', 'items' => ['type' => 'string']],
                 ],
@@ -983,7 +983,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             }
             return [
                 'connected_providers' => $enabledProviders,
-                'runtimes' => array_values(AF_RUNTIMES),
+                'runtimes' => ['hermes'],
                 'models' => $models,
             ];
 
@@ -1021,13 +1021,20 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             ];
 
         case 'propose_create_agent':
+            $requestedRuntime = strtolower(trim((string)($args['runtime'] ?? 'hermes')));
+            if ($requestedRuntime === '') {
+                $requestedRuntime = 'hermes';
+            }
+            if ($requestedRuntime !== 'hermes') {
+                api_fail(422, "Only the 'hermes' runtime is allowed in Agent Father. OpenClaw is disabled to keep server memory low.");
+            }
             $cfgInput = [
                 'name' => trim((string)($args['name'] ?? '')),
                 'job' => trim((string)($args['job'] ?? '')),
                 'instructions' => trim((string)($args['instructions'] ?? '')),
                 'prohibited_tasks' => $args['prohibited_tasks'] ?? [],
                 'channel_type' => 'telegram',
-                'runtime' => (string)($args['runtime'] ?? 'openclaw'),
+                'runtime' => 'hermes',
                 'model' => (string)($args['model'] ?? ''),
                 'allowed_users' => array_values(array_map('strval', (array)($args['allowed_users'] ?? []))),
             ];
@@ -1072,6 +1079,13 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             }
             if ($patch === []) {
                 api_fail(422, 'Provide at least one field to update.');
+            }
+            if (array_key_exists('runtime', $patch)) {
+                $editRuntime = strtolower(trim((string)$patch['runtime']));
+                if ($editRuntime !== 'hermes') {
+                    api_fail(422, "Only the 'hermes' runtime is allowed in Agent Father. OpenClaw is disabled to keep server memory low.");
+                }
+                $patch['runtime'] = 'hermes';
             }
             $merged = [
                 'name' => $patch['name'] ?? $a['name'],
