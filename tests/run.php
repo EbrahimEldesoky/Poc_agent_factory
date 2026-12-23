@@ -1712,7 +1712,7 @@ test('Agent Father activity is filed under the account that owns the conversatio
         if (str_starts_with($sql, 'SELECT tenant_id FROM users WHERE email')) {
             return ['rows' => [['tenant_id' => $ta]]];
         }
-        if (str_starts_with($sql, 'SELECT id, tenant_id, hermes_session_id FROM agentfather_chats')) {
+        if (str_starts_with($sql, 'SELECT id, tenant_id, hermes_session_id, active_turn_id, updated_at FROM agentfather_chats')) {
             return ['rows' => [
                 ['id' => 'chat-a', 'tenant_id' => $ta, 'hermes_session_id' => 'af_a'],
                 ['id' => 'chat-b', 'tenant_id' => $tb, 'hermes_session_id' => 'af_b'],

@@ -14,6 +14,8 @@ services:
       interval: 3s
       retries: 20
     networks: [platform]
+    mem_limit: 512m
+    cpus: 1
 
   # Vector store for Fine Tuning dense embeddings (internal only; PostgreSQL keeps the metadata).
   qdrant:
@@ -65,6 +67,8 @@ services:
       retries: 10
     networks: [platform]
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.75
 
   # No Docker socket, no secrets, no model key. Hosts AgentFather (guided questionnaire).
   api:
@@ -101,6 +105,8 @@ services:
       retries: 10
     networks: [platform, agentfather]
     restart: unless-stopped
+    mem_limit: 384m
+    cpus: 1
 
   # Job worker: same image as the API, long-running CLI process. No Docker socket either.
   worker:
@@ -117,6 +123,8 @@ services:
       broker: { condition: service_healthy }
     networks: [platform]
     restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.75
 
   # Trainer: runs the per-agent Fine Tuning RAG pipeline (extract, dedup, chunk, embed/BM25 index, verify, publish).
   trainer:
@@ -190,6 +198,8 @@ services:
       timeout: 3s
       retries: 10
     networks: [platform]
+    mem_limit: 128m
+    cpus: 0.25
 
   # Agent Father remote channels gateway (Telegram bot polling + WhatsApp Web Baileys). No Docker socket.
   channels:
@@ -212,6 +222,8 @@ services:
       retries: 10
     networks: [platform]
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
 
   # Egress allowlist for agent containers: only the model provider and Telegram.
   egress:
@@ -224,6 +236,8 @@ services:
       retries: 10
     networks: [egress, agentfather]
     restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
 
   # Open-internet proxy for agents whose owner turned on a web tool (open web pages, browser).
   # Squid blocks private/local/internal destinations after resolving names, and non-web ports.
@@ -240,6 +254,8 @@ services:
       retries: 10
     networks: [egress]
     restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.5
 
 networks:
   platform: {}

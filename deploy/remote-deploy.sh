@@ -30,6 +30,40 @@ if ! grep -q '^CHANNELS_TOKEN=.\+' .env; then
   echo "CHANNELS_TOKEN=$(openssl rand -hex 32)" >> .env
 fi
 
+# Best-effort swap safety net (4 GiB) when the deploy user has root or passwordless sudo.
+# Never fails the deploy if sudo is unavailable or swap is already enabled.
+ensure_swap() {
+  if [ -r /proc/swaps ] && [ "$(wc -l < /proc/swaps)" -gt 1 ]; then
+    return 0
+  fi
+  free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+  if [ "${free_kb:-0}" -lt 15728640 ]; then
+    echo "Skipping swap setup: less than 15 GiB free on /"
+    return 0
+  fi
+  RUN_ROOT=""
+  if [ "$(id -u)" -eq 0 ]; then
+    RUN_ROOT=""
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    RUN_ROOT="sudo -n"
+  else
+    echo "Skipping swap setup: deploy user has no passwordless sudo"
+    return 0
+  fi
+  if [ ! -f /swapfile ]; then
+    $RUN_ROOT fallocate -l 4G /swapfile 2>/dev/null || $RUN_ROOT dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+    $RUN_ROOT chmod 600 /swapfile
+    $RUN_ROOT mkswap /swapfile >/dev/null
+  fi
+  $RUN_ROOT swapon /swapfile >/dev/null 2>&1 || true
+  if ! grep -q '^/swapfile ' /etc/fstab 2>/dev/null; then
+    echo '/swapfile none swap sw 0 0' | $RUN_ROOT tee -a /etc/fstab >/dev/null
+  fi
+  $RUN_ROOT sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
+  echo "Swap safety net enabled (4 GiB, swappiness=10)"
+}
+ensure_swap || echo "Swap setup skipped (non-fatal)"
+
 $COMPOSE up -d --build --remove-orphans
 
 i=0
@@ -45,5 +79,10 @@ until $COMPOSE exec -T web wget -qO- http://127.0.0.1:8080/login >/dev/null 2>&1
 done
 
 docker image prune -f >/dev/null
+docker builder prune -f --filter "until=168h" >/dev/null 2>&1 || true
+echo "--- Memory snapshot ---"
+free -h || true
+echo "--- Top memory processes ---"
+ps -eo pid,user,%cpu,%mem,rss,comm --sort=-rss | head -n 12 || true
 $COMPOSE ps
 echo "Deploy OK"
