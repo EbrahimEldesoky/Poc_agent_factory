@@ -335,8 +335,8 @@ function run_job(array $job): void
             case 'reconfigure':
                 set_agent($aid, ['state' => 'starting', 'state_reason' => null]);
                 $step('validate_config', function () use ($a) {
-                    if ($a['channel_type'] !== 'telegram') {
-                        throw new StepError('WhatsApp is not available in this POC (OpenClaw only supports WhatsApp Web linking). See README.');
+                    if (!in_array($a['channel_type'], ['telegram', 'whatsapp'], true)) {
+                        throw new StepError('Unsupported channel type.');
                     }
                 });
                 $step(

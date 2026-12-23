@@ -486,7 +486,8 @@ function provision_new_agent(
     $token = trim($rawToken);
     // The people the agent belongs to: the creator, or (managers only) members of the company.
     $memberIds = resolve_agent_members($u, $forMembers);
-    if ($token === '') {
+    $allowNoToken = (($cfg['channel_type'] ?? 'telegram') === 'whatsapp');
+    if ($token === '' && !$allowNoToken) {
         api_fail(422, 'Paste the Telegram bot token from @BotFather.');
     }
     check_agent_quota($u['tenant_id']);
@@ -506,9 +507,6 @@ function provision_new_agent(
     if ($enabled !== null && !in_array(AF_MODEL_PROVIDER[$validCfg['model']], $enabled, true)) {
         api_fail(422, 'The model provider for this agent is not connected. Open Model providers, or pick another model.');
     }
-    if ($validCfg['channel_type'] === 'whatsapp') {
-        api_fail(422, 'WhatsApp is not available in this POC yet. Choose Telegram.');
-    }
 
     $pdo = pdo();
     $ownTx = !$pdo->inTransaction();
@@ -517,16 +515,22 @@ function provision_new_agent(
     }
     $secretRef = null;
     try {
-        try {
-            $sec = broker('POST', '/secrets', ['kind' => 'telegram', 'value' => $token]);
-        } catch (StepError $e) {
-            $code = $e->getCode();
-            api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
-        }
-        $secretRef = (string)($sec['secret_ref'] ?? '');
         $aid = ($forcedAgentId !== null && is_uuid($forcedAgentId) && !q1('SELECT 1 FROM agents WHERE id=?', $forcedAgentId))
             ? $forcedAgentId
             : uuid4();
+        if ($validCfg['channel_type'] === 'whatsapp' && $token === '') {
+            $secretRef = '';
+            $account = 'WhatsApp #' . substr(strtolower($aid), 0, 8);
+        } else {
+            try {
+                $sec = broker('POST', '/secrets', ['kind' => 'telegram', 'value' => $token]);
+            } catch (StepError $e) {
+                $code = $e->getCode();
+                api_fail($code >= 400 && $code < 500 ? $code : 502, $e->getMessage());
+            }
+            $secretRef = (string)($sec['secret_ref'] ?? '');
+            $account = (string)$sec['account'];
+        }
 
         if ($cleanSkills === [] && $cleanFeatures === []) {
             q(
@@ -539,7 +543,7 @@ function provision_new_agent(
                 $validCfg['instructions'],
                 json_encode($validCfg['prohibited_tasks']),
                 $validCfg['channel_type'],
-                $sec['account'],
+                $account,
                 $secretRef,
                 $validCfg['runtime'],
                 $validCfg['model'],
@@ -556,7 +560,7 @@ function provision_new_agent(
                 $validCfg['instructions'],
                 json_encode($validCfg['prohibited_tasks']),
                 $validCfg['channel_type'],
-                $sec['account'],
+                $account,
                 $secretRef,
                 $validCfg['runtime'],
                 $validCfg['model'],
