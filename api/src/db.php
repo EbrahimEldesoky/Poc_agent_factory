@@ -87,6 +87,8 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT 'claude-
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS allowed_users jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS skills jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS features jsonb NOT NULL DEFAULT '{}';
+-- Room of the agent in the 3D office (null: chosen from its job).
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS office_room text CHECK (office_room IN ('sales','marketing','operations','ai'));
 -- Job lease for worker restart recovery.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
 -- 3D office: real activity read from each runtime's transcript (never synthesized).

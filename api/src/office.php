@@ -262,6 +262,7 @@ function office_snapshot(string $tenant, int $after, ?array $viewer = null): arr
             'runtime' => $a['runtime'],
             'model' => $a['model'],
             'channel_account' => $a['channel_account'],
+            'office_room' => $a['office_room'] ?? null,
             'state' => $a['state'],
             'state_reason' => $a['state_reason'],
             'status' => $st['status'],

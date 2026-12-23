@@ -466,6 +466,17 @@ if ($route('DELETE', '/api/team/([0-9a-f-]+)')) {
     json_out(team_delete($u, $m[1]));
 }
 // The people an agent is assigned to (managers only): {"members": [user ids or emails]}.
+// Room of an agent in the 3D office: sales, marketing, operations, ai, or null (from its job).
+if ($route('PUT', '/api/agents/([0-9a-f-]+)/office-room')) {
+    $a = get_agent($m[1], $u);
+    $room = body()['room'] ?? null;
+    if ($room !== null && !in_array($room, ['sales', 'marketing', 'operations', 'ai'], true)) {
+        fail(422, 'room: sales, marketing, operations, ai or null');
+    }
+    q('UPDATE agents SET office_room=? WHERE id=?', $room, $a['id']);
+    json_out(['id' => $a['id'], 'office_room' => $room]);
+}
+
 if ($route('PUT', '/api/agents/([0-9a-f-]+)/members')) {
     $list = body()['members'] ?? null;
     if (!is_array($list)) {
