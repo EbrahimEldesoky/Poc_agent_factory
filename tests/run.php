@@ -1842,7 +1842,92 @@ test('any agent on the shared WhatsApp number: resolve by code, private/stopped 
     assert_throws(HttpError::class, fn() => wa_agents_resolve(['code' => '1a2b3c4d']), 409); // private agent
     $rows = [['state' => 'inactive'] + $nova];
     assert_throws(HttpError::class, fn() => wa_agents_message(['agent_id' => $nova['id'], 'sender_id' => '1', 'text' => 'hi']), 409);
+
+    // Applied proposal with a different agent_id (pre-PR#46 links) resolves seamlessly to the real agent.
+    $proposals = [
+        'b060156a-0000-4000-8000-000000000002' => [
+            'id' => 'b060156a-0000-4000-8000-000000000002', 'status' => 'applied', 'agent_id' => $nova['id'],
+            'title' => 'Create Trip Planner', 'payload' => json_encode(['config' => ['name' => 'Trip Planner']]),
+        ],
+        'c060156a-0000-4000-8000-000000000003' => [
+            'id' => 'c060156a-0000-4000-8000-000000000003', 'status' => 'pending', 'agent_id' => null,
+            'title' => 'Create Draft Bot', 'payload' => json_encode(['config' => ['name' => 'Draft Bot']]),
+        ],
+        'd060156a-0000-4000-8000-000000000004' => [
+            'id' => 'd060156a-0000-4000-8000-000000000004', 'status' => 'rejected', 'agent_id' => null,
+            'title' => 'Create Dismissed Bot', 'payload' => json_encode(['config' => ['name' => 'Dismissed Bot']]),
+        ],
+    ];
+    $agentsById = [$nova['id'] => $nova];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$proposals, &$agentsById): array {
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id::text LIKE ?')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT id, status, agent_id, title, payload FROM agentfather_proposals')) {
+            $prefix = rtrim($params[0], '%');
+            foreach ($proposals as $p) {
+                if (str_starts_with($p['id'], $prefix)) {
+                    return ['rows' => [$p]];
+                }
+            }
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=?')) {
+            $a = $agentsById[$params[0]] ?? null;
+            return ['rows' => $a ? [$a] : []];
+        }
+        return ['rows' => []];
+    }));
+    assert_eq(['agent_id' => $nova['id'], 'name' => 'Nova'], wa_agents_resolve(['code' => 'b060156a']));
+    assert_throws(HttpError::class, fn() => wa_agents_resolve(['code' => 'c060156a']), 409);
+    assert_throws(HttpError::class, fn() => wa_agents_resolve(['code' => 'd060156a']), 404);
+    unset($agentsById[$nova['id']]);
+    assert_throws(HttpError::class, fn() => wa_agents_resolve(['code' => 'b060156a']), 404);
     set_broker_handler(null);
+});
+
+test('Agent Father web chat history excludes WhatsApp channel sessions', function () {
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $uid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $u = ['id' => $uid, 'tenant_id' => $tid];
+    $chats = [
+        '11111111-1111-4111-8111-111111111111' => [
+            'id' => '11111111-1111-4111-8111-111111111111', 'tenant_id' => $tid, 'user_id' => $uid,
+            'title' => 'Web chat', 'channel' => 'web', 'messages' => '[]',
+            'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:01:00Z',
+        ],
+        '22222222-2222-4222-8222-222222222222' => [
+            'id' => '22222222-2222-4222-8222-222222222222', 'tenant_id' => $tid, 'user_id' => $uid,
+            'title' => 'WhatsApp · Ebrahim', 'channel' => 'whatsapp', 'messages' => '[]',
+            'created_at' => '2026-01-01T00:00:00Z', 'updated_at' => '2026-01-01T00:05:00Z',
+        ],
+    ];
+    $queries = [];
+    set_pdo(new MockPdo(function (string $sql, array $params) use (&$chats, &$queries): array {
+        $queries[] = $sql;
+        $excludeWa = str_contains($sql, "<> 'whatsapp'");
+        if (str_starts_with($sql, 'SELECT id, title, channel, messages, created_at, updated_at FROM agentfather_chats')) {
+            return ['rows' => array_values(array_filter(
+                $chats,
+                fn($c) => $c['tenant_id'] === $params[0] && $c['user_id'] === $params[1] && (!$excludeWa || $c['channel'] !== 'whatsapp')
+            ))];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM agentfather_chats')) {
+            $rows = array_values(array_filter(
+                $chats,
+                fn($c) => $c['tenant_id'] === $params[0] && $c['user_id'] === $params[1] && (!$excludeWa || $c['channel'] !== 'whatsapp')
+            ));
+            return ['rows' => $rows ? [$rows[0]] : []];
+        }
+        return ['rows' => []];
+    }));
+    $list = af_chat_list($u);
+    assert_eq(1, count($list));
+    assert_eq('web', $list[0]['channel']);
+    $latest = af_chat_get_or_create($u);
+    assert_eq('web', $latest['channel']);
+    assert_true(str_contains($queries[0], "<> 'whatsapp'"), 'af_chat_list SQL must exclude whatsapp');
+    assert_true(str_contains($queries[1], "<> 'whatsapp'"), 'af_chat_get_or_create SQL must exclude whatsapp');
 });
 
 test('Agent Father chats omit initial greeting and strip legacy greeting from older sessions', function () {

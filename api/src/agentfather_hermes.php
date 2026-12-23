@@ -150,7 +150,9 @@ function send_hermes_chat_turn(array $runtime, string $hermesSessionId, string $
 function af_chat_list(array $u): array
 {
     $rows = q(
-        'SELECT id, title, channel, messages, created_at, updated_at FROM agentfather_chats WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 50',
+        "SELECT id, title, channel, messages, created_at, updated_at FROM agentfather_chats
+         WHERE tenant_id=? AND user_id=? AND COALESCE(channel, 'web') <> 'whatsapp'
+         ORDER BY updated_at DESC LIMIT 50",
         $u['tenant_id'],
         $u['id']
     );
@@ -197,7 +199,9 @@ function af_chat_title_from_text(string $text): string
 function af_chat_get_or_create(array $u): array
 {
     $row = q1(
-        'SELECT * FROM agentfather_chats WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 1',
+        "SELECT * FROM agentfather_chats
+         WHERE tenant_id=? AND user_id=? AND COALESCE(channel, 'web') <> 'whatsapp'
+         ORDER BY updated_at DESC LIMIT 1",
         $u['tenant_id'],
         $u['id']
     );

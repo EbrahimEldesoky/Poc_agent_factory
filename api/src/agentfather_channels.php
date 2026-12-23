@@ -771,19 +771,34 @@ function wa_agents_resolve(array $req): array
     }
     if (count($rows) !== 1) {
         if ($code !== '' && count($rows) === 0) {
-            $pending = q1(
-                "SELECT title, payload FROM agentfather_proposals
-                 WHERE action_type='create' AND status='pending' AND id::text LIKE ?
+            $proposal = q1(
+                "SELECT id, status, agent_id, title, payload FROM agentfather_proposals
+                 WHERE action_type='create' AND id::text LIKE ?
+                 ORDER BY created_at DESC
                  LIMIT 1",
                 $code . '%'
             );
-            if ($pending) {
-                $pPayload = is_string($pending['payload'] ?? null) ? json_decode($pending['payload'], true) : ($pending['payload'] ?? []);
-                $pName = trim((string)($pPayload['config']['name'] ?? $pending['title'] ?? 'This agent'));
-                api_fail(409, "$pName (#$code) is still pending in Agent Father. Approve & Apply it first so it can answer on WhatsApp.");
+            if ($proposal) {
+                $pPayload = is_string($proposal['payload'] ?? null) ? json_decode($proposal['payload'], true) : ($proposal['payload'] ?? []);
+                $pName = trim((string)($pPayload['config']['name'] ?? $proposal['title'] ?? 'This agent'));
+                $pStatus = (string)($proposal['status'] ?? '');
+                if ($pStatus === 'applied' && !empty($proposal['agent_id'])) {
+                    $linked = q1("SELECT * FROM agents WHERE id=? AND state <> 'deleted'", (string)$proposal['agent_id']);
+                    if ($linked) {
+                        $rows = [$linked];
+                    } else {
+                        api_fail(404, "$pName (#$code) was deleted. Ask for a new agent link.");
+                    }
+                } elseif ($pStatus === 'pending') {
+                    api_fail(409, "$pName (#$code) is still pending in Agent Father. Approve & Apply it first so it can answer on WhatsApp.");
+                } elseif ($pStatus === 'rejected') {
+                    api_fail(404, "$pName (#$code) was dismissed in Agent Father. Ask for a new agent link.");
+                }
             }
         }
-        api_fail(404, 'No agent matches this link. Ask for a new one.');
+        if (count($rows) !== 1) {
+            api_fail(404, 'No agent matches this link. Ask for a new one.');
+        }
     }
     $a = $rows[0];
     if ($why = wa_agent_unavailable($a)) {
