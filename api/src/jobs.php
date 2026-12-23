@@ -498,6 +498,9 @@ function reconcile(): void
         } catch (StepError) {
             continue;
         }
+        if (!is_array($s) || !array_key_exists('running', $s)) {
+            continue; // an incomplete answer (broker restarting) says nothing about the container
+        }
         if (!$s['running']) {
             unset($unhealthyStreak[$id]);
             if (transition_agent($a, ['state' => 'failed', 'enabled' => false, 'state_reason' => 'Container stopped unexpectedly'])) {
