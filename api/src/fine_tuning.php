@@ -36,8 +36,8 @@ const FINE_TUNE_MAX_BODY_BYTES = KNOWLEDGE_MAX_BODY_BYTES;
 const FINE_TUNE_CHUNK_CHARS = 900;
 const FINE_TUNE_CHUNK_OVERLAP = 140;
 const FINE_TUNE_MAX_CHUNKS = 120;            // stored / indexed chunks per run
-const FINE_TUNE_MANIFEST_CHUNKS = 80;       // chunks sent to the runtime (keeps manifests small)
-const FINE_TUNE_MANIFEST_CHUNK_CHARS = 100000;
+const FINE_TUNE_MANIFEST_CHUNKS = 120;       // all indexed chunks sent to the runtime (matches broker ceiling)
+const FINE_TUNE_MANIFEST_CHUNK_CHARS = 125000;
 const FINE_TUNE_MAX_CHUNK_CHARS = 1000;     // broker validation ceiling for one chunk
 const FINE_TUNE_MAX_MANIFEST_DOCS_CHARS = 25000; // broker validation ceiling for manifest docs
 const FINE_TUNE_PASS_SCORE = 65;            // minimum verification score (out of 100)
@@ -244,13 +244,15 @@ function fine_tune_chunk_document(array $doc, int $maxChars = FINE_TUNE_CHUNK_CH
 
 /**
  * Chunks every document of a run, with sequential ids.
+ * Optionally populates $droppedChunks with the number of unique chunks skipped past $maxChunks.
  * @return list<array{seq:int, doc_id:?string, title:string, content:string, tokens:list<string>}>
  */
-function fine_tune_chunk_docs(array $docs, int $maxChars = FINE_TUNE_CHUNK_CHARS, int $maxChunks = FINE_TUNE_MAX_CHUNKS): array
+function fine_tune_chunk_docs(array $docs, int $maxChars = FINE_TUNE_CHUNK_CHARS, int $maxChunks = FINE_TUNE_MAX_CHUNKS, int &$droppedChunks = 0): array
 {
     $out = [];
     $seq = 0;
     $seen = [];
+    $droppedChunks = 0;
     foreach ($docs as $d) {
         $filename = trim((string)($d['filename'] ?? ''));
         $ext = strtolower((string)(pathinfo($filename, PATHINFO_EXTENSION) ?: ''));
@@ -262,7 +264,8 @@ function fine_tune_chunk_docs(array $docs, int $maxChars = FINE_TUNE_CHUNK_CHARS
             }
             $seen[$hash] = true;
             if (count($out) >= $maxChunks) {
-                return $out;
+                $droppedChunks++;
+                continue;
             }
             $out[] = [
                 'seq' => ++$seq,
@@ -908,10 +911,11 @@ function fine_tune_generate_checks(array $chunks, array $run = []): array
 }
 
 /** Fits documents and chunks into the runtime manifest budget (strictly within broker limits). */
-function fine_tune_compile_manifest(array $run, array $docs, array $chunks, int $score): array
+function fine_tune_compile_manifest(array $run, array $docs, array $chunks, int $score, int &$docsTruncated = 0): array
 {
     $docsOut = [];
     $used = 0;
+    $docsTruncated = 0;
     $marker = "\n[… cut]";
     foreach ($docs as $d) {
         $content = trim((string)($d['content'] ?? ''));
@@ -920,12 +924,14 @@ function fine_tune_compile_manifest(array $run, array $docs, array $chunks, int 
         }
         $left = FINE_TUNE_AGENT_BUDGET - $used;
         if ($left <= 0) {
-            break;
+            $docsTruncated++;
+            continue;
         }
         $len = mb_strlen($content);
         if ($len > $left) {
+            $docsTruncated++;
             if ($left < 120) {
-                break;
+                continue;
             }
             $content = rtrim(mb_substr($content, 0, $left - mb_strlen($marker))) . $marker;
             $len = mb_strlen($content);
@@ -986,11 +992,15 @@ function fine_tune_compile_manifest(array $run, array $docs, array $chunks, int 
 }
 
 /**
- * Pure training pipeline core: extract -> chunk -> index -> train -> verify.
+ * Pure training pipeline core: extract -> chunk -> index (BM25 + optional Qdrant dense) -> train -> verify.
  * Returns steps, chunks, checks, verification, manifest, summary and an error string when the run
- * did not meet the verification bar. $onStep(key, label, status, detail, progress) is optional.
+ * did not meet the verification bar.
+ * - $onStep(key, label, status, detail, progress) is optional.
+ * - $denseIndexer($chunks) is optional: returns ['rag' => array, 'score' => callable(string): ?array]
+ *   so dense Qdrant vectors are indexed and ACTUALLY scored during verification (step 5).
+ * - $customChecks: list of manager-authored Q&A checks preserved across re-training.
  */
-function fine_tune_analyze(array $run, array $docs, ?callable $onStep = null): array
+function fine_tune_analyze(array $run, array $docs, ?callable $onStep = null, ?callable $denseIndexer = null, array $customChecks = []): array
 {
     $steps = [];
     $emit = function (string $key, string $label, string $status, string $detail, int $progress) use (&$steps, $onStep): void {
@@ -1068,29 +1078,64 @@ function fine_tune_analyze(array $run, array $docs, ?callable $onStep = null): a
     $emit('extract', 'Extract, clean & deduplicate', 'completed', $extractDetail, 20);
 
     $emit('chunk', 'Chunk & metadata', 'running', 'Splitting into sentence-aware chunks', 24);
-    $chunks = fine_tune_chunk_docs($normDocs);
+    $droppedChunks = 0;
+    $chunks = fine_tune_chunk_docs($normDocs, FINE_TUNE_CHUNK_CHARS, FINE_TUNE_MAX_CHUNKS, $droppedChunks);
     if ($chunks === []) {
         $error = 'The documents did not produce any readable chunks.';
         $emit('chunk', 'Chunk & metadata', 'failed', $error, 24);
         return $result($error);
     }
-    $emit('chunk', 'Chunk & metadata', 'completed', count($chunks) . ' chunks · ~' . FINE_TUNE_CHUNK_CHARS . ' chars each', 38);
+    $totalUniqueChunks = count($chunks) + $droppedChunks;
+    $chunkDetail = count($chunks) . ' chunks · ~' . FINE_TUNE_CHUNK_CHARS . ' chars each'
+        . ($droppedChunks > 0 ? " · {$droppedChunks} dropped (limit " . FINE_TUNE_MAX_CHUNKS . ')' : '');
+    $emit('chunk', 'Chunk & metadata', 'completed', $chunkDetail, 38);
 
     $emit('index', 'Embed, Qdrant & BM25 index', 'running', 'Building BM25 + TF-IDF lexical index', 42);
     $index = fine_tune_build_index($chunks);
     $bm25 = fine_tune_bm25_index($chunks);
-    $emit('index', 'Embed, Qdrant & BM25 index', 'completed', count($chunks) . ' chunks indexed · ' . (int)$bm25['vocab'] . ' BM25 terms', 54);
+    $ragMeta = ['dense_indexed' => false, 'dense_vectors' => 0, 'qdrant_points' => 0, 'rag_mode' => 'lexical'];
+    $denseScorer = null;
+    if ($denseIndexer !== null) {
+        $emit('index', 'Embed, Qdrant & BM25 index', 'running', 'Embedding chunks into Qdrant + BM25 index', 48);
+        $dRes = $denseIndexer($chunks);
+        if (is_array($dRes)) {
+            $ragMeta = array_merge($ragMeta, $dRes['rag'] ?? []);
+            $denseScorer = is_callable($dRes['scorer'] ?? null) ? $dRes['scorer'] : null;
+        }
+    }
+    $indexDetail = count($chunks) . ' chunks indexed · ' . (int)$bm25['vocab'] . ' BM25 terms'
+        . (!empty($ragMeta['dense_indexed']) ? ' · ' . (int)($ragMeta['dense_vectors'] ?? 0) . ' dense vectors in Qdrant' : '');
+    $emit('index', 'Embed, Qdrant & BM25 index', 'completed', $indexDetail, 54);
 
     $emit('train', 'Generate training checks & manifest', 'running', 'Writing grounded verification checks', 58);
     $checks = fine_tune_generate_checks($chunks, $run);
+    foreach ($customChecks as $cc) {
+        $qText = trim((string)($cc['question'] ?? ''));
+        $expText = trim((string)($cc['expected'] ?? ''));
+        if ($qText === '') {
+            continue;
+        }
+        $checks[] = [
+            'id' => $cc['id'] ?? null,
+            'kind' => 'fact',
+            'custom' => true,
+            'question' => $qText,
+            'expected' => $expText,
+            'evidence' => ['terms' => fine_tune_tokens($expText !== '' ? $expText : $qText), 'chunk_seq' => 0],
+        ];
+    }
     $factCount = count(array_filter($checks, fn($c) => $c['kind'] === 'fact'));
     $negCount = count($checks) - $factCount;
-    $emit('train', 'Generate training checks & manifest', 'completed', "$factCount factual + $negCount negative checks", 66);
+    $customCount = count(array_filter($checks, fn($c) => !empty($c['custom'])));
+    $trainDetail = "$factCount factual" . ($customCount > 0 ? " ($customCount custom)" : '') . " + $negCount negative checks";
+    $emit('train', 'Generate training checks & manifest', 'completed', $trainDetail, 66);
 
-    $emit('verify', 'Hybrid retrieval, rerank & verify', 'running', 'Answering checks via BM25/TF-IDF fusion', 70);
+    $verifyMode = !empty($ragMeta['dense_indexed']) ? 'triple-hybrid (Qdrant + BM25 + TF-IDF)' : 'BM25/TF-IDF lexical fusion';
+    $emit('verify', 'Hybrid retrieval, rerank & verify', 'running', "Answering checks via $verifyMode", 70);
     $evaluated = [];
     foreach ($checks as $check) {
-        $res = fine_tune_answer($chunks, $check['question'], 3);
+        $denseBySeq = $denseScorer !== null ? $denseScorer($check['question']) : null;
+        $res = fine_tune_answer($chunks, $check['question'], 3, $denseBySeq);
         $graded = fine_tune_check_passed($check, $res['answer'], 0.5);
         $evaluated[] = $check + [
             'answer' => $res['answer'],
@@ -1128,31 +1173,35 @@ function fine_tune_analyze(array $run, array $docs, ?callable $onStep = null): a
     if ($error !== null) {
         $emit('verify', 'Hybrid retrieval, rerank & verify', 'failed', $error, 80);
     } else {
-        $emit('verify', 'Hybrid retrieval, rerank & verify', 'completed', "$passed/$total checks passed (score $score%)", 80);
+        $emit('verify', 'Hybrid retrieval, rerank & verify', 'completed', "$passed/$total checks passed (score $score% · $verifyMode)", 80);
     }
-    $manifest = fine_tune_compile_manifest($run, $normDocs, $chunks, $score);
-    $summary = [
+    $docsTruncated = 0;
+    $manifest = fine_tune_compile_manifest($run, $normDocs, $chunks, $score, $docsTruncated);
+    $runtimeDroppedChunks = max(0, count($chunks) - count($manifest['chunks']));
+    $summary = array_merge([
         'docs' => count($normDocs),
         'chars' => $totalChars,
+        'budget_chars' => FINE_TUNE_AGENT_BUDGET,
+        'docs_truncated' => $docsTruncated,
         'chunks' => count($chunks),
+        'total_chunks' => $totalUniqueChunks,
+        'dropped_chunks' => $droppedChunks,
+        'runtime_dropped_chunks' => $runtimeDroppedChunks,
         'duplicates_skipped' => $duplicatesSkipped,
         'manifest_docs' => count($manifest['docs']),
         'manifest_chunks' => count($manifest['chunks']),
         'indexed_terms' => (int)$index['vocab'],
         'bm25_terms' => (int)$bm25['vocab'],
-        'dense_indexed' => false,
-        'dense_vectors' => 0,
-        'qdrant_points' => 0,
-        'rag_mode' => 'lexical',
         'checks' => $total,
         'fact_checks' => $factTotal,
+        'custom_checks' => $customCount,
         'negative_checks' => $negCount,
         'verification_score' => $score,
         'threshold' => FINE_TUNE_PASS_SCORE,
         'acceptable' => $acceptable,
         'published' => false,
         'pending_deploy' => false,
-    ];
+    ], $ragMeta);
     return $result($error, $chunks, $evaluated, $verification, $manifest, $summary);
 }
 
@@ -1513,17 +1562,17 @@ function fine_tune_run_out(array $run, bool $detail = true): array
         $run['tenant_id']
     ));
     $out['checks'] = array_map(fn($c) => [
-        'id' => $c['id'], 'kind' => $c['kind'], 'question' => $c['question'],
-        'expected' => $c['expected'], 'answer' => $c['answer'],
+        'id' => $c['id'], 'kind' => $c['kind'], 'custom' => fine_tune_bool($c['custom'] ?? false),
+        'question' => $c['question'], 'expected' => $c['expected'], 'answer' => $c['answer'],
         'passed' => fine_tune_bool($c['passed']), 'score' => (int)$c['score'],
         'evidence' => fine_tune_json($c['evidence'] ?? []),
         'live_reply' => $c['live_reply'] ?? null,
         'live_passed' => $c['live_passed'] === null ? null : fine_tune_bool($c['live_passed']),
         'live_at' => $c['live_at'] ?? null,
     ], q(
-        "SELECT id, kind, question, expected, answer, passed, score, evidence, live_reply, live_passed, live_at
+        "SELECT id, kind, custom, question, expected, answer, passed, score, evidence, live_reply, live_passed, live_at
          FROM fine_tune_checks WHERE run_id=? AND tenant_id=?
-         ORDER BY CASE kind WHEN 'fact' THEN 0 ELSE 1 END, created_at, id",
+         ORDER BY CASE kind WHEN 'fact' THEN 0 ELSE 1 END, custom DESC, created_at, id",
         $run['id'],
         $run['tenant_id']
     ));
@@ -1557,6 +1606,10 @@ function fine_tune_overview(array $u): array
             }
         }
     }
+    $ownDocCounts = [];
+    foreach (q('SELECT agent_id, count(*) AS n FROM knowledge_docs WHERE tenant_id=? AND agent_id IS NOT NULL GROUP BY agent_id', $u['tenant_id']) as $dc) {
+        $ownDocCounts[$dc['agent_id']] = (int)$dc['n'];
+    }
     $out = [];
     foreach ($visible as $aid => $a) {
         $runs = $runsByAgent[$aid] ?? [];
@@ -1574,6 +1627,7 @@ function fine_tune_overview(array $u): array
             'up_to_date' => $latestHash !== '' ? $activeHash === $latestHash : $activeHash === '',
             'pending_deploy' => $latestHash !== '' && $activeHash !== $latestHash,
             'has_training' => $completed !== null,
+            'own_docs' => $ownDocCounts[$aid] ?? 0,
             'latest_run' => $latest !== null ? fine_tune_run_out($latest, true) : null,
             'runs' => array_map(fn($r) => fine_tune_run_out($r, false), array_slice($runs, 0, 12)),
         ];
@@ -1799,7 +1853,8 @@ function fine_tune_verify_live(array $u, string $runId, array $b): array
         $selected ??= $checks[0];
     }
     $question = $selected['question'];
-    $session = 'ft-verify-' . substr(str_replace('-', '', (string)$run['id']), 0, 12);
+    // Unique session per verification call so prior test replies never pollute the agent's context.
+    $session = 'ft-verify-' . bin2hex(random_bytes(6));
     try {
         $res = broker('POST', "/agents/{$agent['id']}/message", ['text' => $question, 'session' => $session], [], 200);
     } catch (StepError $e) {
@@ -1846,6 +1901,145 @@ function fine_tune_ask_live(array $u, string $runId, array $b): array
         api_fail($e->getCode() >= 400 && $e->getCode() < 600 ? $e->getCode() : 502, $e->getMessage());
     }
     return ['question' => $question, 'reply' => trim((string)($res['reply'] ?? '')), 'live' => true];
+}
+
+/** Full extracted text of one Fine Tuning document for previewing in the UI. */
+function fine_tune_doc_get(array $u, string $runId, string $docId): array
+{
+    $run = fine_tune_run_row($u, $runId);
+    if (!is_uuid($docId)) {
+        api_fail(404, 'Document not found');
+    }
+    $d = q1(
+        'SELECT id, title, filename, content, chars, content_hash, created_at FROM fine_tune_docs WHERE id=? AND run_id=? AND tenant_id=?',
+        $docId, $run['id'], $u['tenant_id']
+    );
+    if (!$d) {
+        api_fail(404, 'Document not found');
+    }
+    return fine_tune_doc_out($d) + ['content' => (string)$d['content']];
+}
+
+/**
+ * Copies a Fine Tuning document into knowledge_docs for the same agent so it can be
+ * shared/pooled across the agent's Knowledge Circles (bridging Fine Tuning & Own files).
+ */
+function fine_tune_share_doc_to_knowledge(array $u, string $runId, string $docId): array
+{
+    $run = fine_tune_run_row($u, $runId);
+    if (!is_uuid($docId)) {
+        api_fail(404, 'Document not found');
+    }
+    $d = q1(
+        'SELECT id, title, filename, content, chars FROM fine_tune_docs WHERE id=? AND run_id=? AND tenant_id=?',
+        $docId, $run['id'], $u['tenant_id']
+    );
+    if (!$d) {
+        api_fail(404, 'Document not found');
+    }
+    $existing = q1(
+        'SELECT id, agent_id, circle_id, title, filename, chars, created_at FROM knowledge_docs WHERE tenant_id=? AND agent_id=? AND lower(title)=lower(?) LIMIT 1',
+        $u['tenant_id'], $run['agent_id'], (string)$d['title']
+    );
+    if ($existing) {
+        return ['doc' => knowledge_doc_out($existing), 'already_shared' => true];
+    }
+    if ((int)(q1('SELECT count(*) AS n FROM knowledge_docs WHERE tenant_id=?', $u['tenant_id'])['n'] ?? 0) >= KNOWLEDGE_MAX_DOCS) {
+        api_fail(409, 'Your company already has ' . KNOWLEDGE_MAX_DOCS . ' knowledge files. Remove some before sharing more.');
+    }
+    $id = uuid4();
+    q(
+        'INSERT INTO knowledge_docs(id, tenant_id, agent_id, circle_id, title, filename, content, chars, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
+        $id, $u['tenant_id'], $run['agent_id'], null, (string)$d['title'], (string)($d['filename'] ?? ''),
+        (string)$d['content'], (int)$d['chars'], $u['id'] ?? null
+    );
+    $row = q1('SELECT id, agent_id, circle_id, title, filename, chars, created_at FROM knowledge_docs WHERE id=?', $id);
+    return ['doc' => knowledge_doc_out($row), 'already_shared' => false];
+}
+
+/** Adds a manager-authored Q&A verification check to a training run and evaluates it immediately. */
+function fine_tune_add_check(array $u, string $runId, array $b): array
+{
+    $run = fine_tune_run_row($u, $runId);
+    $question = trim((string)($b['question'] ?? ''));
+    $expected = trim((string)($b['expected'] ?? ''));
+    if (mb_strlen($question) < 3 || mb_strlen($question) > 500) {
+        api_fail(422, 'Write a question (3 to 500 characters).');
+    }
+    if (mb_strlen($expected) < 2 || mb_strlen($expected) > 500) {
+        api_fail(422, 'Write the expected answer or keywords (2 to 500 characters).');
+    }
+    $chunks = fine_tune_stored_chunks($u['tenant_id'], $run['id']);
+    $answer = '';
+    $passed = false;
+    $score = 0;
+    $terms = fine_tune_tokens($expected);
+    $evidence = ['terms' => $terms, 'chunk_seq' => 0];
+    if ($chunks !== []) {
+        $denseBySeq = fine_tune_dense_scores($u['tenant_id'], $run['agent_id'], $run['id'], $chunks, $question, 12);
+        $ans = fine_tune_answer($chunks, $question, 3, $denseBySeq);
+        $answer = $ans['answer'];
+        $graded = fine_tune_check_passed(['kind' => 'fact', 'question' => $question, 'expected' => $expected, 'evidence' => $evidence], $answer, 0.5);
+        $passed = $graded['passed'];
+        $score = $graded['score'];
+    }
+    $id = uuid4();
+    q(
+        'INSERT INTO fine_tune_checks(id, run_id, tenant_id, kind, custom, question, expected, answer, passed, score, evidence)
+         VALUES (?,?,?,?,true,?,?,?,?,?,?::jsonb)',
+        $id, $run['id'], $u['tenant_id'], 'fact', $question, $expected, $answer, $passed, $score,
+        json_encode($evidence, JSON_UNESCAPED_UNICODE)
+    );
+    return ['check' => [
+        'id' => $id, 'kind' => 'fact', 'custom' => true, 'question' => $question,
+        'expected' => $expected, 'answer' => $answer, 'passed' => $passed, 'score' => $score,
+        'evidence' => $evidence, 'live_reply' => null, 'live_passed' => null, 'live_at' => null,
+    ]];
+}
+
+/** Deletes a verification check from a training run. */
+function fine_tune_delete_check(array $u, string $runId, string $checkId): array
+{
+    $run = fine_tune_run_row($u, $runId);
+    if (!is_uuid($checkId)) {
+        api_fail(404, 'Check not found');
+    }
+    $c = q1('SELECT id FROM fine_tune_checks WHERE id=? AND run_id=? AND tenant_id=?', $checkId, $run['id'], $u['tenant_id']);
+    if (!$c) {
+        api_fail(404, 'Check not found');
+    }
+    q('DELETE FROM fine_tune_checks WHERE id=? AND run_id=? AND tenant_id=?', $checkId, $run['id'], $u['tenant_id']);
+    return ['ok' => true];
+}
+
+/**
+ * Unpublishes/removes active fine-tuning training from an agent (both DB hash & live runtime),
+ * clears its dense Qdrant vectors, and preserves historical runs so managers can re-apply later.
+ */
+function fine_tune_unpublish(array $u, string $agentId): array
+{
+    $agent = fine_tune_agent_row($u, $agentId);
+    $live = false;
+    if (in_array($agent['state'], ['active', 'unhealthy'], true)) {
+        try {
+            broker('PUT', "/agents/{$agent['id']}/fine-tune", ['fine_tune' => null], [], 40);
+            $live = true;
+        } catch (StepError $e) {
+            api_fail($e->getCode() >= 400 && $e->getCode() < 600 ? $e->getCode() : 502, 'Could not remove live training: ' . $e->getMessage());
+        }
+    }
+    q("UPDATE agents SET fine_tune_hash='' WHERE id=? AND tenant_id=?", $agent['id'], $u['tenant_id']);
+    q('UPDATE fine_tune_runs SET applied_at=NULL WHERE agent_id=? AND tenant_id=?', $agent['id'], $u['tenant_id']);
+    try {
+        fine_tune_qdrant_delete([
+            ['key' => 'tenant_id', 'match' => ['value' => $u['tenant_id']]],
+            ['key' => 'agent_id', 'match' => ['value' => $agent['id']]],
+        ]);
+    } catch (Throwable) {
+        // Best-effort cleanup when Qdrant is offline.
+    }
+    event($u['tenant_id'], $agent['id'], 'fine_tune_unpublished', 'completed', $agent['id']);
+    return ['ok' => true, 'live' => $live, 'pending_deploy' => !$live];
 }
 
 function fine_tune_apply(array $u, string $runId): array
@@ -2001,22 +2195,44 @@ function fine_tune_process_run(array $run): void
         };
         fine_tune_step_set($runId, $tenantId, 'publish', 'Publish context package', 'pending', 'Waiting for verification', 80);
 
-        $res = fine_tune_analyze($run, $docs, $onStep);
+        // Preserve manager-authored custom Q&A checks across re-training runs.
+        $customChecks = q(
+            'SELECT id, question, expected FROM fine_tune_checks WHERE run_id=? AND tenant_id=? AND custom=true ORDER BY created_at, id',
+            $runId, $tenantId
+        );
+
+        // Build a dense Qdrant indexer callback so step 3 embeds into Qdrant BEFORE step 5 verifies!
+        $denseIndexedChunks = [];
+        $denseIndexer = function (array $chunks) use ($run, $tenantId, $agentId, $runId, &$denseIndexedChunks): array {
+            $version = hash('sha256', json_encode(array_column($chunks, 'content_hash')));
+            $rag = fine_tune_rag_index_run($run, $chunks, $version);
+            $denseIndexedChunks = $chunks;
+            $scorer = null;
+            if (!empty($rag['dense_indexed'])) {
+                $scorer = function (string $question) use ($tenantId, $agentId, $runId, $chunks): ?array {
+                    return fine_tune_dense_scores($tenantId, $agentId, $runId, $chunks, $question, 12);
+                };
+            }
+            return ['rag' => $rag, 'scorer' => $scorer];
+        };
+
+        $res = fine_tune_analyze($run, $docs, $onStep, $denseIndexer, $customChecks);
         q('DELETE FROM fine_tune_chunks WHERE run_id=? AND tenant_id=?', $runId, $tenantId);
         q('DELETE FROM fine_tune_checks WHERE run_id=? AND tenant_id=?', $runId, $tenantId);
+        $denseFlag = !empty($res['summary']['dense_indexed']);
         foreach ($res['chunks'] as $c) {
             q(
-                'INSERT INTO fine_tune_chunks(run_id, tenant_id, agent_id, doc_id, seq, title, filename, content, tokens, content_hash)
-                 VALUES (?,?,?,?,?,?,?,?,?::jsonb,?)',
+                'INSERT INTO fine_tune_chunks(run_id, tenant_id, agent_id, doc_id, seq, title, filename, content, tokens, content_hash, dense_indexed)
+                 VALUES (?,?,?,?,?,?,?,?,?::jsonb,?,?)',
                 $runId, $tenantId, $agentId, $c['doc_id'], (int)$c['seq'], $c['title'], (string)($c['filename'] ?? ''), $c['content'],
-                json_encode($c['tokens'], JSON_UNESCAPED_UNICODE), (string)($c['content_hash'] ?? '')
+                json_encode($c['tokens'], JSON_UNESCAPED_UNICODE), (string)($c['content_hash'] ?? ''), $denseFlag
             );
         }
         foreach ($res['checks'] as $c) {
             q(
-                'INSERT INTO fine_tune_checks(id, run_id, tenant_id, kind, question, expected, answer, passed, score, evidence)
-                 VALUES (?,?,?,?,?,?,?,?,?,?::jsonb)',
-                uuid4(), $runId, $tenantId, $c['kind'], $c['question'], $c['expected'] ?? '', $c['answer'] ?? '',
+                'INSERT INTO fine_tune_checks(id, run_id, tenant_id, kind, custom, question, expected, answer, passed, score, evidence)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?::jsonb)',
+                uuid4(), $runId, $tenantId, $c['kind'], !empty($c['custom']), $c['question'], $c['expected'] ?? '', $c['answer'] ?? '',
                 !empty($c['passed']), (int)($c['score'] ?? 0), json_encode($c['evidence'] ?? [], JSON_UNESCAPED_UNICODE)
             );
         }
@@ -2036,23 +2252,6 @@ function fine_tune_process_run(array $run): void
             json_encode($res['manifest'], JSON_UNESCAPED_UNICODE), $res['manifest_hash'],
             json_encode($summary, JSON_UNESCAPED_UNICODE), $runId, $tenantId
         );
-
-        // Dense indexing: embed the stored chunks into Qdrant (best effort —
-        // on failure the run still publishes on the BM25/TF-IDF hybrid).
-        $rag = fine_tune_rag_index_run($run, fine_tune_stored_chunks($tenantId, $runId), $res['manifest_hash']);
-        $summary = array_merge($summary, $rag);
-        q(
-            'UPDATE fine_tune_runs SET summary=?::jsonb, updated_at=now() WHERE id=? AND tenant_id=?',
-            json_encode($summary, JSON_UNESCAPED_UNICODE), $runId, $tenantId
-        );
-        if ($rag['dense_indexed']) {
-            fine_tune_step_set(
-                $runId, $tenantId, 'index', 'Embed, Qdrant & BM25 index', 'completed',
-                count($res['chunks']) . ' chunks indexed · ' . (int)$summary['bm25_terms'] . ' BM25 terms · '
-                . (int)$rag['dense_vectors'] . ' dense vectors in Qdrant',
-                54
-            );
-        }
 
         $timings['publish'] = microtime(true);
         fine_tune_step_set($runId, $tenantId, 'publish', 'Publish context package', 'running', 'Publishing the verified training package', 86);

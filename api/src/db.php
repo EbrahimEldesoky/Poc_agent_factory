@@ -254,6 +254,7 @@ CREATE TABLE IF NOT EXISTS fine_tune_checks (
   score integer NOT NULL DEFAULT 0, evidence jsonb NOT NULL DEFAULT '[]', live_reply text, live_passed boolean, live_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS fine_tune_checks_run ON fine_tune_checks (run_id, kind, created_at);
+ALTER TABLE fine_tune_checks ADD COLUMN IF NOT EXISTS custom boolean NOT NULL DEFAULT false;
 -- Fingerprint of the fine-tuning corpus the agent has active ('' = none).
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS fine_tune_hash text NOT NULL DEFAULT '';
 -- RAG metadata: content fingerprints for deduplication and dense-index state per chunk.

@@ -2802,7 +2802,7 @@ test('fine tuning: manifest compiler bounds and strict broker schema validation'
         ['title' => 'Second', 'content' => str_repeat('b', 500)],
     ];
     $chunks = [];
-    for ($i = 0; $i < 100; $i++) {
+    for ($i = 0; $i < 140; $i++) {
         $tokens = [];
         for ($j = 0; $j < 100; $j++) {
             $tokens[] = 'tok' . $i . '-' . $j . '-' . str_repeat('x', 70);
@@ -3583,6 +3583,112 @@ test('fine tuning RAG: BM25 ranking, RRF fusion, reranking, context builder, ded
     // Services fail soft: unreachable embeddings/Qdrant yield null, never an exception.
     assert_true(fine_tune_embed_texts(['hello'], 2) === null, 'embeddings helper fails soft');
     assert_true(fine_tune_dense_scores('t', 'a', 'r', [['id' => 1, 'seq' => 1, 'dense_indexed' => false]], 'query') === null, 'dense scores are null when chunks are not dense-indexed');
+});
+
+test('fine tuning pro upgrades: manifest parity, truncation stats, dense-before-verify ordering, custom checks, unpublish and circle share', function () {
+    assert_eq(FINE_TUNE_MAX_CHUNKS, FINE_TUNE_MANIFEST_CHUNKS, 'all indexed chunks reach the live runtime');
+
+    // Truncation stats accurately count dropped chunks & truncated docs.
+    $bigDocs = [];
+    for ($i = 0; $i < 5; $i++) {
+        $bigDocs[] = ['id' => "d$i", 'title' => "Doc $i", 'filename' => "doc$i.txt",
+            'content' => str_repeat("Section $i states that refunds take 14 business days and shipping costs 50 EGP. ", 80)];
+    }
+    $dropped = 0;
+    $limited = fine_tune_chunk_docs($bigDocs, 200, 3, $dropped);
+    assert_eq(3, count($limited));
+    assert_true($dropped > 0, 'dropped chunk count is reported when corpus exceeds limit');
+
+    $docsTruncated = 0;
+    $compiled = fine_tune_compile_manifest(['id' => 'r-trunc'], $bigDocs, $limited, 80, $docsTruncated);
+    assert_true($docsTruncated > 0, 'truncated/omitted documents are reported');
+    assert_true(count($compiled['docs']) > 0);
+
+    // Dense indexing runs BEFORE verification and custom Q&A checks are preserved and evaluated.
+    $order = [];
+    $scorerCalled = 0;
+    $sample = [['id' => 'ds1', 'title' => 'Policy', 'filename' => 'policy.txt',
+        'content' => 'Customers receive a full refund within 14 days with a receipt. Standard delivery takes 3 business days across Egypt.']];
+    $custom = [['id' => 'cc1', 'question' => 'How many days for a refund?', 'expected' => '14 days full refund']];
+    $res = fine_tune_analyze(
+        ['id' => 'r-ord'],
+        $sample,
+        function (string $key, string $label, string $status) use (&$order): void {
+            if ($status === 'completed') {
+                $order[] = $key;
+            }
+        },
+        function (array $chunks) use (&$scorerCalled): array {
+            return [
+                'rag' => ['dense_indexed' => true, 'dense_vectors' => count($chunks), 'qdrant_points' => count($chunks), 'rag_mode' => 'hybrid'],
+                'scorer' => function (string $q) use (&$scorerCalled): array {
+                    $scorerCalled++;
+                    return [1 => 0.92];
+                },
+            ];
+        },
+        $custom
+    );
+    assert_true(array_search('index', $order, true) < array_search('verify', $order, true), 'index step completes before verify step');
+    assert_true($scorerCalled > 0, 'dense scorer is actually called during verification');
+    assert_eq('hybrid', $res['summary']['rag_mode']);
+    assert_eq(1, $res['summary']['custom_checks']);
+    assert_true((bool)array_filter($res['checks'], fn($c) => !empty($c['custom']) && $c['question'] === 'How many days for a refund?'));
+
+    // Unpublish & Share to Knowledge circles.
+    $tid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    $aid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    $rid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    $did = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    $u = ['id' => 'u1', 'tenant_id' => $tid, 'role' => 'owner'];
+    $brokerCalls = [];
+    $hashCleared = false;
+    $sharedInsert = false;
+    set_pdo(new MockPdo(function (string $sql, array $p) use ($tid, $aid, $rid, $did, &$hashCleared, &$sharedInsert): array {
+        if (str_starts_with($sql, 'SELECT * FROM agents WHERE id=?')) {
+            return ['rows' => [['id' => $aid, 'tenant_id' => $tid, 'name' => 'Sam', 'state' => 'active', 'runtime' => 'hermes', 'fine_tune_hash' => 'abc']]];
+        }
+        if (str_starts_with($sql, "UPDATE agents SET fine_tune_hash=''")) {
+            $hashCleared = true;
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT * FROM fine_tune_runs WHERE id=?')) {
+            return ['rows' => [['id' => $rid, 'tenant_id' => $tid, 'agent_id' => $aid, 'status' => 'completed']]];
+        }
+        if (str_starts_with($sql, 'SELECT id, title, filename, content, chars FROM fine_tune_docs WHERE id=?')) {
+            return ['rows' => [['id' => $did, 'title' => 'Refund Guide', 'filename' => 'refund.md', 'content' => 'Full refund in 14 days.', 'chars' => 23]]];
+        }
+        if (str_starts_with($sql, 'SELECT id, agent_id, circle_id, title, filename, chars, created_at FROM knowledge_docs WHERE tenant_id=? AND agent_id=? AND lower(title)=lower(?)')) {
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT count(*) AS n FROM knowledge_docs')) {
+            return ['rows' => [['n' => 0]]];
+        }
+        if (str_starts_with($sql, 'INSERT INTO knowledge_docs(')) {
+            $sharedInsert = true;
+            return ['rows' => []];
+        }
+        if (str_starts_with($sql, 'SELECT id, agent_id, circle_id, title, filename, chars, created_at FROM knowledge_docs WHERE id=?')) {
+            return ['rows' => [['id' => $p[0], 'agent_id' => $aid, 'circle_id' => null, 'title' => 'Refund Guide', 'filename' => 'refund.md', 'chars' => 23, 'created_at' => '2026-12-23']]];
+        }
+        return ['rows' => []];
+    }));
+    set_broker_handler(function (string $method, string $path, ?array $json) use (&$brokerCalls): array {
+        $brokerCalls[] = [$method, $path, $json];
+        return ['ok' => true, 'chunks' => 0, 'changed' => true];
+    });
+    $unpub = fine_tune_unpublish($u, $aid);
+    set_broker_handler(null);
+    assert_eq(true, $unpub['ok']);
+    assert_eq(true, $unpub['live']);
+    assert_true($hashCleared, 'agent fine_tune_hash cleared');
+    assert_eq('PUT', $brokerCalls[0][0]);
+    assert_eq(null, $brokerCalls[0][2]['fine_tune']);
+
+    $shared = fine_tune_share_doc_to_knowledge($u, $rid, $did);
+    assert_true($sharedInsert, 'document copied into knowledge_docs');
+    assert_eq(false, $shared['already_shared']);
+    assert_eq('Refund Guide', $shared['doc']['title']);
 });
 
 echo "\nSummary: $passed passed, $failed failed\n";
