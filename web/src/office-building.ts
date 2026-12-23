@@ -202,10 +202,10 @@ export class Tower {
   }
 
   /**
-   * shells: the live floor's room and building shell, copied for every other floor.
+   * shells(k): what floor k is made of (the room of its kind and the building shell), copied.
    * fill: puts the agents of floor k (desks and seated people) in its group; returns what to dispose.
    */
-  build(floors: number, current: number, shells: THREE.Object3D[], fill: (k: number, g: THREE.Group) => {dispose(): void}[]): void {
+  build(floors: number, current: number, shells: (k: number) => THREE.Object3D[], fill: (k: number, g: THREE.Group) => {dispose(): void}[]): void {
     this.clear();
     this.current = current;
     const L = this.L;
@@ -217,7 +217,7 @@ export class Tower {
       if (k !== current) {
         const g = new THREE.Group();
         g.position.y = y;
-        for (const sh of shells) {
+        for (const sh of shells(k)) {
           const c = shareClone(sh);
           if (c) g.add(c);
         }

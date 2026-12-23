@@ -321,7 +321,8 @@ export function computeLayout(n: number): Layout {
 }
 
 /** Builds the room and the fixed furniture. Desks are added per agent with addDesk(). */
-export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE.Group {
+/** fatherOffice: Agent Father's glass office (only on the first floor; upper floors have an open corner). */
+export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout, fatherOffice = true): THREE.Group {
   // An American-style coworking loft: exposed brick, herringbone wood floor, black steel factory
   // windows, a lounge, phone booths, a coffee bar, shared wooden tables, industrial lamps.
   const room = group(scene);
@@ -418,7 +419,9 @@ export function buildRoom(scene: THREE.Object3D, M: Materials, L: Layout): THREE
   box(board, M.steel, 0.04, 1.9, 0.04, -0.82, 0.95, 0);
   box(board, M.steel, 0.04, 1.9, 0.04, 0.82, 0.95, 0);
 
-  buildFatherOffice(room, M, L);
+  if (fatherOffice) buildFatherOffice(room, M, L);
+  else openCorner(room, M, L);
+  room.userData.fatherOffice = fatherOffice;
 
   // Live dashboard on the brick wall (drawn by the page with real numbers) and a neon sign above it.
   const dash = document.createElement('canvas');
@@ -536,7 +539,7 @@ const BOOTH_STAND = 0.2;
 export const BAR_STOOLS: [number, number][] = [[-0.62, -0.45], [0.62, 0.45], [0.55, -0.55]];
 
 /** Floor footprints of everything people must walk around (mirrors buildRoom and the real furniture). */
-export function obstacles(L: Layout): Rect[] {
+export function obstacles(L: Layout, fatherOffice = true): Rect[] {
   const W = L.width;
   const D = L.depth;
   const bz = -D / 2;
@@ -549,13 +552,15 @@ export function obstacles(L: Layout): Rect[] {
     out.push({x: d.x, z: d.z, w: 2.3, d: 0.8});
     out.push({x: d.chair.x, z: d.chair.z, w: 0.55, d: 0.55}); // its chair (only its owner sits in it)
   }
-  out.push({x: f.chair.pos.x, z: f.chair.pos.z, w: 0.55, d: 0.55});
+  if (fatherOffice) out.push({x: f.chair.pos.x, z: f.chair.pos.z, w: 0.55, d: 0.55});
   for (const v of f.visitors.slice(0, 2)) out.push({x: v.pos.x, z: v.pos.z, w: 0.55, d: 0.55});
   for (const [dx, dz] of BAR_STOOLS) out.push({x: L.barTable.x + dx, z: L.barTable.z + dz, w: 0.45, d: 0.45});
-  out.push({x: f.desk.x, z: f.desk.z, w: 1.8, d: 0.85, rot: -Math.PI / 2});
-  out.push({x: (f.x0 + f.x1) / 2, z: f.z0, w: f.x1 - f.x0, d: 0.06});
-  out.push({x: f.x1, z: (f.z0 + door0) / 2, w: 0.06, d: door0 - f.z0});
-  out.push({x: f.x1, z: (door1 + f.z1) / 2, w: 0.06, d: f.z1 - door1});
+  if (fatherOffice) {
+    out.push({x: f.desk.x, z: f.desk.z, w: 1.8, d: 0.85, rot: -Math.PI / 2});
+    out.push({x: (f.x0 + f.x1) / 2, z: f.z0, w: f.x1 - f.x0, d: 0.06});
+    out.push({x: f.x1, z: (f.z0 + door0) / 2, w: 0.06, d: door0 - f.z0});
+    out.push({x: f.x1, z: (door1 + f.z1) / 2, w: 0.06, d: f.z1 - door1});
+  }
   out.push({x: L.sofa.x, z: L.sofa.z + 0.1, w: 1.81, d: 0.82});
   for (const sp of L.sofaSpots.slice(2)) out.push({x: sp.pos.x, z: sp.pos.z + 0.05, w: 0.85, d: 0.77});
   out.push({x: L.sofa.x, z: L.sofa.z + 1.3, w: 1.2, d: 0.6});
@@ -633,6 +638,14 @@ function rug(room: THREE.Object3D, x: number, z: number, w: number, d: number, c
   r.position.set(x, 0.006, z);
   r.receiveShadow = true;
   room.add(r);
+}
+
+/** Upper floors: where Agent Father has his office downstairs, an open corner (rug and two chairs). */
+function openCorner(room: THREE.Object3D, M: Materials, L: Layout): void {
+  const f = L.father;
+  officeChair(room, M, f.visitors[0].pos.x, f.visitors[0].pos.z, Math.PI / 2);
+  officeChair(room, M, f.visitors[1].pos.x, f.visitors[1].pos.z, Math.PI / 2);
+  rug(room, f.desk.x + 0.6, f.desk.z, 2.6, 2.4, 0x6f7f74);
 }
 
 /** Agent Father's office: glass partitions with metal posts, a door, a sign, visitor chairs. */

@@ -206,7 +206,7 @@ interface Seat {
 }
 const seats = new Map<string, Seat>();
 let allSeats: Seat[] = [];
-const syncAllSeats = () => { allSeats = father?.seat ? [...seats.values(), father.seat] : [...seats.values()]; };
+const syncAllSeats = () => { allSeats = father?.seat && !father.away ? [...seats.values(), father.seat] : [...seats.values()]; };
 let nav = new NavGrid(20, 12);
 let agents: OfficeAgent[] = [];
 // ---------------------------------------------------------------- floors
@@ -223,6 +223,7 @@ let buildingMode = false;
 let tower: Tower | null = null;
 let towerSig = '';
 let towerBuiltAt = 0;
+let towerOther: THREE.Group | null = null;
 let cursor = 0;
 let selected: string | null = null;
 const clock = new THREE.Clock();
@@ -316,12 +317,14 @@ function rebuild(list: OfficeAgent[]): void {
   // With several floors every floor has the same room (6 desks), so the building lines up.
   const multi = floorCount() > 1;
   const L = computeLayout(multi ? FLOOR_SIZE : list.length);
-  if (!roomGroup || L.width !== layout.width || L.depth !== layout.depth) {
+  // Agent Father's glass office is on the first floor only.
+  const withOffice = floor === 0;
+  if (!roomGroup || L.width !== layout.width || L.depth !== layout.depth || roomGroup.userData.fatherOffice !== withOffice) {
     if (roomGroup) {
       disposeRoom(roomGroup);
       scene.remove(roomGroup);
     }
-    roomGroup = buildRoom(scene, M, L);
+    roomGroup = buildRoom(scene, M, L, withOffice);
     atmo.build(roomGroup, L);
     const fb = roomGroup.userData.foosball as {rods: THREE.Group[]; ball: THREE.Mesh} | undefined;
     mergeStatic(roomGroup, fb ? [...fb.rods, fb.ball] : []);
@@ -337,7 +340,7 @@ function rebuild(list: OfficeAgent[]): void {
   }
   layout = L;
   nav = new NavGrid(L.width, L.depth);
-  for (const r of obstacles(L)) nav.block(r);
+  for (const r of obstacles(L, withOffice)) nav.block(r);
   if (multi) {
     const up = floor < floorCount() - 1;
     const down = floor > 0;
@@ -350,7 +353,7 @@ function rebuild(list: OfficeAgent[]): void {
     seats.set(a.id, seat);
     renderLabel(seat);
   });
-  buildFather(L);
+  buildFather(L, withOffice);
   syncAllSeats();
   lastDashSig = '';
   lastListSig = '';
@@ -420,6 +423,8 @@ function poseFor(s: Seat, now: number): {pose: Pose; seated: boolean} {
     const thinking = BUSY.includes(s.agent.status);
     return s.spot?.seated ? {pose: thinking ? 'think' : 'listen', seated: true} : {pose: 'stand', seated: false};
   }
+  // Waiting by the stairs (a visitor, or Agent Father upstairs): standing, not seated in the air.
+  if (s.home) return {pose: 'stand', seated: false};
   if (s.agent.id === FATHER) return {pose: fatherPose(now), seated: true};
   switch (s.agent.status) {
     case 'working':
@@ -873,6 +878,17 @@ function fillFloor(k: number, g: THREE.Group): {dispose(): void}[] {
     g.add(ch.root);
     out.push(desk, {dispose: () => ch.dispose?.()});
   });
+  if (k === 0 && floor !== 0 && father?.away !== false) {
+    // Agent Father at his desk in his office (unless he came up to the floor on view).
+    const f = layout.father;
+    const desk = addDesk(g, M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
+    const ch = new Character(M, '#3d3d46', 11, FATHER);
+    ch.root.position.copy(f.chair.pos);
+    ch.root.rotation.y = f.chair.facing;
+    ch.animate('type', 0, 2, 3.3, true);
+    g.add(ch.root);
+    out.push(desk, {dispose: () => ch.dispose?.()});
+  }
   return out;
 }
 
@@ -890,12 +906,23 @@ function refreshBuilding(force = false): void {
   if (buildingMode && roomGroup && (force || (sig !== towerSig && performance.now() - towerBuiltAt > 10000))) {
     towerSig = sig;
     towerBuiltAt = performance.now();
-    tower.build(floorCount(), floor, [roomGroup, atmo.shell], fillFloor);
+    // Floor 1 has Agent Father's office, the floors above an open corner: one room of the other kind
+    // is built for the copies (merged, freed when the building view closes).
+    const live = roomGroup;
+    if (towerOther) disposeRoom(towerOther);
+    const other = buildRoom(new THREE.Group(), M, layout, !live.userData.fatherOffice);
+    mergeStatic(other);
+    towerOther = other;
+    tower.build(floorCount(), floor, (k) => [(k === 0) === Boolean(live.userData.fatherOffice) ? live : other, atmo.shell], fillFloor);
   }
   tower.group.visible = buildingMode;
   if (!buildingMode && towerSig) {
     tower.clear(); // nothing kept in memory while you are inside a floor
     towerSig = '';
+  }
+  if (!buildingMode && towerOther) {
+    disposeRoom(towerOther);
+    towerOther = null;
   }
 }
 
@@ -1029,22 +1056,41 @@ async function visitFloor(named: OfficeAgent[], text: string): Promise<void> {
     logLine(`${off.map((a) => esc(a.name)).join(', ')} ${off.length > 1 ? 'are' : 'is'} switched off: switch ${off.length > 1 ? 'them' : 'it'} on first.`, 'err');
     return;
   }
+  const visitors = await moveToFloor(guests, host);
+  if (!visitors) return;
+  handleCommand(text);
+  void sendBackWhenDone(visitors);
+}
+
+/**
+ * Takes these agents to floor `host` by the stairs: those on the floor on view walk to the stairs and
+ * leave, then the view goes to `host` and they come in one after the other. Returns their seats there.
+ */
+async function moveToFloor(guests: OfficeAgent[], host: number): Promise<Seat[] | null> {
+  guests = guests.filter((a) => floorOfAgent(a.id) !== host || floor !== host);
   for (const a of guests) {
-    logLine(`<b>${esc(a.name)}</b> takes the stairs ${floorOfAgent(a.id) < host ? 'up' : 'down'} to Floor ${host + 1} <span class="muted">· visual</span>`, 'order');
+    logLine(`<b>${esc(a.name)}</b> takes the stairs ${floor < host ? 'up' : 'down'} to Floor ${host + 1} <span class="muted">· visual</span>`, 'order');
   }
-  // Those on the floor on view walk to the stairs first.
-  const leaving = guests.map((a) => seats.get(a.id)).filter((x): x is Seat => Boolean(x) && !x?.visitor);
+  const leaving = guests.map((a) => seats.get(a.id)).filter((x): x is Seat => Boolean(x));
   if (buildingMode) setBuildingMode(false);
+  const from = floor;
   await Promise.all(leaving.map((x) => leaveByStairs(x, host)));
-  if (!setFloor(host)) return;
-  // Then they come in one after the other.
+  if (!setFloor(host)) return null;
   const visitors: Seat[] = [];
   for (const a of guests) {
-    if (seats.get(a.id)) continue;
-    visitors.push(await arriveByStairs(a, floorOfAgent(a.id)));
+    const here = seats.get(a.id);
+    if (here) {
+      visitors.push(here); // already lives on this floor
+      continue;
+    }
+    // Those who just left the floor on view come from there; the others from their own floor.
+    visitors.push(await arriveByStairs(a, leaving.some((x) => x.agent.id === a.id) ? from : floorOfAgent(a.id)));
   }
-  handleCommand(text);
-  // Back to their floor once the discussion, the coffee or the message is over.
+  return visitors.filter((v) => v.visitor);
+}
+
+/** Visitors go back to their own floor by the stairs once the discussion, coffee or visit is over. */
+async function sendBackWhenDone(visitors: Seat[]): Promise<void> {
   const startedAt = performance.now();
   await wait(() => performance.now() - startedAt > 15000 && !meeting && !coffee
     && visitors.every((v) => !v.inMeeting && !v.coffeeChat && (!v.say || v.say.kind !== 'wait') && performance.now() / 1000 > (v.say?.until ?? 0)), 15 * 60000);
@@ -1055,6 +1101,44 @@ async function visitFloor(named: OfficeAgent[], text: string): Promise<void> {
     await leaveByStairs(v, floorOfAgent(v.agent.id));
     removeSeat(v);
   }
+}
+
+/** Upstairs: Agent Father comes up from his office by the stairs (and goes back down when idle). */
+async function fatherComesUp(): Promise<void> {
+  if (!father || !father.away) return;
+  const me = father;
+  const seat = me.seat;
+  const pts = stairsIn(floor, 0);
+  const start = pts.shift() as THREE.Vector3;
+  seat.ch.root.position.copy(start);
+  seat.ch.root.visible = true;
+  me.label.style.visibility = '';
+  seat.home = {pos: pts[pts.length - 1].clone(), facing: Math.PI, seated: false};
+  seat.place = 'desk';
+  seat.spot = null;
+  seat.path = [];
+  me.away = false;
+  syncAllSeats();
+  logLine(`<b style="color:#e9c46a">Agent Father</b> comes up from Floor 1 <span class="muted">· visual</span>`, 'order');
+  await new Promise<void>((done) => { seat.climb = {pts, done}; });
+  void fatherGoesBackWhenIdle(me);
+}
+
+async function fatherGoesBackWhenIdle(me: FatherActor): Promise<void> {
+  const seat = me.seat;
+  let idleFrom = performance.now();
+  await wait(() => {
+    if (father !== me) return true;
+    if (!(seat.place === 'desk' && !seat.path.length && !seat.climb && !seat.ordered && !seat.inMeeting)) idleFrom = performance.now();
+    return performance.now() - idleFrom > 15000;
+  }, 60 * 60000);
+  if (father !== me || floor === 0 || me.away) return;
+  logLine(`<b style="color:#e9c46a">Agent Father</b> goes back down to his office <span class="muted">· visual</span>`, 'order');
+  await leaveByStairs(seat, 0);
+  if (father !== me) return;
+  me.away = true;
+  seat.home = null;
+  syncAllSeats();
 }
 
 /** A message naming agents of another floor goes there first; agents of several floors can't meet. */
@@ -1326,11 +1410,13 @@ interface FatherActor {
   screenSig: string;
   /** Same life as the agents (walks, activities, orders), driven by his real status. */
   seat: Seat;
+  /** On an upper floor he is downstairs (his office is on the first floor) unless he came up. */
+  away: boolean;
 }
 let father: FatherActor | null = null;
 let afCursor = 0;
 
-function buildFather(L: Layout): void {
+function buildFather(L: Layout, home = true): void {
   if (father) {
     father.desk.dispose();
     father.ring.geometry.dispose();
@@ -1340,7 +1426,8 @@ function buildFather(L: Layout): void {
     father.bubble.remove();
   }
   const f = L.father;
-  const desk = addDesk(deskGroup, M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
+  // Upstairs he has no desk: it is built hidden, only for the screen drawn in his panel.
+  const desk = addDesk(home ? deskGroup : new THREE.Group(), M, {x: f.desk.x, z: f.desk.z, chair: f.chair.pos, aisleZ: 0}, FATHER, {rot: -Math.PI / 2, width: 1.8, executive: true});
   const ch = new Character(M, '#3d3d46', 11, FATHER);
   ch.root.position.copy(f.chair.pos);
   ch.root.rotation.y = f.chair.facing;
@@ -1365,7 +1452,11 @@ function buildFather(L: Layout): void {
     place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
     nextAmbient: now + 10 + Math.random() * 20, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null, inMeeting: false,
   };
-  father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: '', seat};
+  father = {state: father?.state ?? null, ch, desk, label, bubble, ring, gesture: null, gestureUntil: 0, say: null, screenSig: '', seat, away: !home};
+  if (!home) {
+    ch.root.visible = false;
+    label.style.visibility = 'hidden';
+  }
   syncAllSeats();
   renderFatherLabel();
 }
@@ -1461,8 +1552,14 @@ function updateFather(t: number, dt: number, now: number): void {
   // Waiting for your answer or your confirmation: he stays at his desk for you.
   father.seat.agent.live = !(father.state && (father.state.pending.length || father.state.question));
   const seat = father.seat;
-  updateBehaviour(seat, now, dt);
-  const {pose, seated} = poseFor(seat, now);
+  if (father.away) {
+    // Downstairs: only his screen and status live here (his chat works from every floor).
+    if (father.say && now > father.say.until) father.say = null;
+    return;
+  }
+  if (seat.climb) climbStep(seat, dt);
+  else updateBehaviour(seat, now, dt);
+  const {pose, seated} = seat.climb ? {pose: 'walk' as Pose, seated: false} : poseFor(seat, now);
   father.ch.animate(pose, t, dt, 3.3, seated);
   const f = father.state;
   const sig = [f?.status, f?.pending.length, f?.question, f?.last_reply, f?.current_task].join('|');
@@ -1577,12 +1674,28 @@ function handleFather(text: string, extraTargets: Seat[] = []): void {
     const others = (extraTargets.length ? extraTargets : team.length ? team : addresseesNamed(text)).filter((x) => x !== father?.seat);
     // "Agent Father, tell the agents to go to the meeting table": he passes the order on and stays put.
     if (others.length && FATHER_RELAY.test(t)) {
+      if (father.away) {
+        // He is downstairs: the order reaches them anyway (he calls up), they do it.
+        applyOrder(others, order);
+        logLine('<span class="muted">Agent Father passed it on from Floor 1.</span>');
+        return;
+      }
       applyOrder(others, order);
       father.say = {text: `OK, I told ${others.length === seats.size ? 'everyone' : others.map((s) => s.agent.name).join(', ')}.`, kind: 'agent', until: performance.now() / 1000 + 5};
       renderSay(father.bubble, father.say);
       return;
     }
-    applyOrder([father.seat, ...others], order);
+    if (father.away && !(order.kind === 'move' && order.place === 'father')) {
+      // Upstairs without him: he comes up by the stairs first, then does it.
+      const me = father;
+      void fatherComesUp().then(() => { if (father === me) applyOrder([me.seat, ...others], order); });
+      return;
+    }
+    if (father.away && !others.length) {
+      logLine('<span class="muted">Agent Father is in his office on Floor 1.</span>');
+      return;
+    }
+    applyOrder(father.away ? others : [father.seat, ...others], order);
     return;
   }
   // "Agent Father, ask them for their solution and analyse it": the meeting lead presents it to him.
@@ -1640,6 +1753,13 @@ async function meetingToFather(s: Seat, ask: string): Promise<void> {
     return;
   }
   const met = recentMeeting();
+  // His office is on the first floor: from upstairs the agent goes down to see him, then back up.
+  let visit: Seat[] | null = null;
+  if (floor !== 0) {
+    visit = await moveToFloor([s.agent], 0);
+    if (!visit?.length) return;
+    s = visit[0];
+  }
   sendTo(s, 'father', true);
   logLine(`<b style="color:${s.color}">${esc(s.agent.name)}</b> → Agent Father <span class="muted">· presenting ${met ? 'the meeting solution' : 'a proposal'}</span>`, 'order');
   // In the meeting's own session the agent remembers the whole discussion.
@@ -1652,6 +1772,7 @@ async function meetingToFather(s: Seat, ask: string): Promise<void> {
     + (met ? `, au nom de l'équipe (${met.participants.join(', ')} : tous des agents de la plateforme) après une réunion sur : « ${met.instruction} »` : '') + ']\n\n'
     + `${pitch}\n\n[Demande de l'utilisateur : « ${ask} ». Analyse cette proposition : points forts, risques, et ce que tu peux concrètement `
     + 'configurer sur les agents pour la mettre en œuvre (sans rien appliquer sans confirmation).]');
+  if (visit) void sendBackWhenDone(visit);
 }
 
 async function talkToFather(text: string): Promise<void> {
@@ -2091,6 +2212,19 @@ function logLine(html: string, cls = ''): void {
 }
 
 function applyOrder(who: Seat[], order: Order): void {
+  // His office is on the first floor: from upstairs, the agents go down to see him.
+  if (order.kind === 'move' && order.place === 'father' && floor !== 0) {
+    const goers = who.filter((s) => s.agent.id !== FATHER);
+    if (goers.length) {
+      void (async () => {
+        const visitors = await moveToFloor(goers.map((s) => s.agent), 0);
+        if (!visitors) return;
+        applyOrder(visitors, order);
+        void sendBackWhenDone(visitors);
+      })();
+      return;
+    }
+  }
   const now = performance.now() / 1000;
   const names = who.map((s) => esc(s.agent.name)).join(', ');
   for (const s of who) {
