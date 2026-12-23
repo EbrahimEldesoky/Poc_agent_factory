@@ -89,6 +89,9 @@ html, body {
 }
 .agent-list { left: 12px; width: 248px; max-height: calc(100% - 100px); overflow: auto; padding: 6px; }
 .agent-list ul { list-style: none; margin: 0; padding: 0; }
+.agent-list li.floor-h { padding: 8px 8px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted, #8a93a6); }
+.floors { display: flex; gap: 4px; }
+.floors .tbtn.on { background: rgba(96, 165, 250, 0.22); border-color: rgba(96, 165, 250, 0.6); }
 .agent-list li button {
   width: 100%;
   display: flex;

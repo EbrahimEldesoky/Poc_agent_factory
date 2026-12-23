@@ -203,6 +203,14 @@ let allSeats: Seat[] = [];
 const syncAllSeats = () => { allSeats = father?.seat ? [...seats.values(), father.seat] : [...seats.values()]; };
 let nav = new NavGrid(20, 12);
 let agents: OfficeAgent[] = [];
+// ---------------------------------------------------------------- floors
+// At most 6 agents per floor; one more floor for each extra 6. Only the floor on view is built, so
+// the scene stays as light as a single office whatever the number of agents.
+const FLOOR_SIZE = 6;
+let floor = 0;
+const floorCount = () => Math.max(1, Math.ceil(agents.length / FLOOR_SIZE));
+const floorOfAgent = (id: string) => Math.floor(Math.max(0, agents.findIndex((a) => a.id === id)) / FLOOR_SIZE);
+const onFloor = () => agents.slice(floor * FLOOR_SIZE, floor * FLOOR_SIZE + FLOOR_SIZE);
 let cursor = 0;
 let selected: string | null = null;
 const clock = new THREE.Clock();
@@ -283,9 +291,10 @@ function rebuild(list: OfficeAgent[]): void {
   const now = performance.now() / 1000;
   list.forEach((a, i) => {
     const slot = L.desks[i];
-    const color = COLORS[i % COLORS.length];
+    const g = floor * FLOOR_SIZE + i; // index in the whole company: same colour on every view
+    const color = COLORS[g % COLORS.length];
     const desk = addDesk(deskGroup, M, slot, a.id, {width: 2.3, bench: true});
-    const ch = new Character(M, color, i * 3 + 1, a.id);
+    const ch = new Character(M, color, g * 3 + 1, a.id);
     ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
     ch.root.rotation.y = Math.PI;
     deskGroup.add(ch.root);
@@ -719,13 +728,14 @@ function renderAgentList(force = false): void {
   const listEl = $('#agent-list');
   if (!force && listEl.hidden) return;
   const f = father?.state;
-  const sig = `${selected ?? ''}|${f?.status ?? ''}|${agents.map((a) => `${a.id}:${a.name}:${a.status}`).join(',')}`;
+  const sig = `${floor}|${selected ?? ''}|${f?.status ?? ''}|${agents.map((a) => `${a.id}:${a.name}:${a.status}`).join(',')}`;
   if (!force && sig === lastListSig) return;
   lastListSig = sig;
   const head = f ? `<li><button data-agent="${FATHER}" class="${selected === FATHER ? 'sel' : ''}">
     <span class="swatch" style="background:#e9c46a"></span><span class="nm">Agent Father</span>
     <span class="lbl-mini s-${f.status}"><span class="dot"></span></span><small class="muted">${esc(STATUS_LABEL[f.status])}</small></button></li>` : '';
-  $('#agent-list-items').innerHTML = head + agents.map((a, i) => `<li><button data-agent="${a.id}" class="${selected === a.id ? 'sel' : ''}">
+  const many = floorCount() > 1;
+  $('#agent-list-items').innerHTML = head + agents.map((a, i) => (many && i % FLOOR_SIZE === 0 ? `<li class="floor-h">Floor ${i / FLOOR_SIZE + 1}</li>` : '') + `<li><button data-agent="${a.id}" class="${selected === a.id ? 'sel' : ''}">
     <span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span><span class="nm">${esc(a.name)}</span>
     <span class="lbl-mini s-${a.status}"><span class="dot"></span></span><small class="muted">${esc(STATUS_LABEL[a.status])}</small></button></li>`).join('');
 }
@@ -779,6 +789,47 @@ function focusAgent(id: string): void {
   flyTo(pos, target);
   openPanel(s);
   renderAgentList();
+}
+
+/** Shows another floor: its agents get their desks, the others stay live in the list. */
+function setFloor(n: number): boolean {
+  n = Math.max(0, Math.min(n, floorCount() - 1));
+  if (n === floor) return true;
+  if (meeting || coffee) {
+    logLine('A meeting or a coffee break is going on: wait for the end before changing floor.', 'err');
+    return false;
+  }
+  floor = n;
+  if (selected && selected !== FATHER) closePanel();
+  rebuild(onFloor());
+  renderFloors();
+  return true;
+}
+
+function renderFloors(): void {
+  const el = $('#floors');
+  const n = floorCount();
+  el.hidden = n <= 1;
+  if (n <= 1) return;
+  el.innerHTML = Array.from({length: n}, (_, k) => `<button class="tbtn${k === floor ? ' on' : ''}" data-floor="${k}" `
+    + `title="${agents.slice(k * FLOOR_SIZE, k * FLOOR_SIZE + FLOOR_SIZE).map((a) => esc(a.name)).join(', ')}">Floor ${k + 1}</button>`).join('');
+}
+
+/** A message naming agents of another floor goes there first; agents of several floors can't meet. */
+function followNamedAgents(text: string): boolean {
+  if (floorCount() <= 1) return true;
+  const t = norm(text);
+  const ids = new Set(parseMentionRouting(text, agents.map((a) => ({seat: a, name: a.name}))).mentionedAgents.map((x) => x.seat.id));
+  for (const a of agents) {
+    if (new RegExp(`(^|[^a-z0-9])${norm(a.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(t)) ids.add(a.id);
+  }
+  const floors = new Set([...ids].map(floorOfAgent));
+  if (floors.size > 1) {
+    logLine(`These agents work on different floors (${[...floors].sort().map((k) => k + 1).join(', ')}): talk to the agents of one floor at a time.`, 'err');
+    return false;
+  }
+  const [only] = floors;
+  return only === undefined || setFloor(only);
 }
 
 function closePanel(): void {
@@ -970,8 +1021,10 @@ async function poll(): Promise<void> {
   const ids = snap.agents.map((a) => a.id).join(',');
   if (ids !== agents.map((a) => a.id).join(',')) {
     agents = snap.agents;
-    rebuild(agents);
-    if (selected && !seats.has(selected)) closePanel();
+    floor = Math.min(floor, floorCount() - 1);
+    rebuild(onFloor());
+    if (selected && selected !== FATHER && !seats.has(selected)) closePanel();
+    renderFloors();
   }
   agents = snap.agents;
   $('#empty').hidden = agents.length > 0;
@@ -1261,6 +1314,9 @@ function renderFatherPanel(): void {
 
 const FATHER_RX = /\b(agent ?father|agentfather|le pere|the father)\b/;
 const mentionsFather = (text: string) => FATHER_RX.test(norm(text));
+/** Who Agent Father is asked to pass an order to: everyone, or "the agents". */
+const FATHER_TEAM = /\b(tout le monde|tous|toutes|everyone|everybody|all of you|team|equipe|agents|employes|collegues|colleagues)\b/;
+const FATHER_RELAY = /\b(dis|dit|dites|dire|demande|demandez|demander|ordonne|tell|ask)\b/;
 const FATHER_FIRST = /^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfather)\b/;
 
 /** "Agent Father, …": orders stay visual (he keeps his office), anything else goes to his real chat. */
@@ -1270,12 +1326,86 @@ function handleFather(text: string, extraTargets: Seat[] = []): void {
   const body = text.replace(/^\W*(hey |hi |salut |bonjour |dis )?(agent ?father|agentfather)\b[\s,:;!-]*/i, '');
   const order = parseOrder(body);
   if (order) {
-    const others = extraTargets.length ? extraTargets : addresseesNamed(text);
-    applyOrder([father.seat, ...others.filter((x) => x !== father?.seat)], order);
+    const t = norm(body);
+    const team = FATHER_TEAM.test(t) ? [...seats.values()] : [];
+    const others = (extraTargets.length ? extraTargets : team.length ? team : addresseesNamed(text)).filter((x) => x !== father?.seat);
+    // "Agent Father, tell the agents to go to the meeting table": he passes the order on and stays put.
+    if (others.length && FATHER_RELAY.test(t)) {
+      applyOrder(others, order);
+      father.say = {text: `OK, I told ${others.length === seats.size ? 'everyone' : others.map((s) => s.agent.name).join(', ')}.`, kind: 'agent', until: performance.now() / 1000 + 5};
+      renderSay(father.bubble, father.say);
+      return;
+    }
+    applyOrder([father.seat, ...others], order);
     return;
   }
-  const clean = text.replace(/@?(agent ?father|agentfather)\b/gi, '').replace(/^[\s,:;-]+/, '').trim() || body.trim() || text;
-  void talkToFather(clean);
+  // "Agent Father, ask them for their solution and analyse it": the meeting lead presents it to him.
+  const met = recentMeeting();
+  if (met && ASK_TEAM.test(norm(body)) && MEETING_REF.test(norm(body))) {
+    const lead = seats.get(met.lead) ?? [...seats.values()].find((x) => met.participants.includes(x.agent.name));
+    if (lead) {
+      void meetingToFather(lead, body.trim());
+      return;
+    }
+  }
+  // Only a leading "Agent Father," is the addressee; elsewhere in the sentence his name is meaning.
+  const clean = text.replace(/^\W*(hey |hi |salut |bonjour )?@?(agent ?father|agentfather)\b[\s,:;!-]*/i, '').replace(/@(agent ?father|agentfather)\b/gi, '$1').trim() || text;
+  void talkToFather(withMeetingContext(clean));
+}
+
+// ---------------------------------------------------------------- meetings ↔ Agent Father
+// The last meeting's solution, so an agent can present it to Agent Father and he can analyse it.
+type MeetingResult = {id: string; at: number; instruction: string; lead: string; participants: string[]; solution: string};
+const MEETING_KEY = 'office.lastMeeting';
+const MEETING_RECENT_MS = 24 * 3600 * 1000;
+const MEETING_REF = /\b(reunion|meeting|solution|plan|proposition|idee|idees|conclusion|resultat|decision)\b/;
+const HANDOFF = /\b(propose|proposez|proposer|presente|presentez|presenter|envoie|envoyez|envoyer|transmets|transmettez|transmettre|partage|partagez|partager|explique|expliquez|expliquer|donne|donnez|soumets|soumettez|send|share|present|pitch|report|submit|tell|dis|dites)\b/;
+const ASK_TEAM = /\b(demande|demandez|demander|ask|interroge|recupere|recuperer|get)\b/;
+let lastMeeting: MeetingResult | null = null;
+try {
+  lastMeeting = JSON.parse(localStorage.getItem(MEETING_KEY) || 'null');
+} catch {
+  lastMeeting = null;
+}
+function rememberMeeting(r: MeetingResult): void {
+  lastMeeting = r;
+  try {
+    localStorage.setItem(MEETING_KEY, JSON.stringify(r));
+  } catch {
+    // private window: kept for this page only
+  }
+}
+const recentMeeting = () => (lastMeeting && Date.now() - lastMeeting.at < MEETING_RECENT_MS ? lastMeeting : null);
+
+/** What Agent Father needs to know about the office: the agents really meet, here is the last result. */
+function withMeetingContext(text: string): string {
+  const met = recentMeeting();
+  if (!met || !MEETING_REF.test(norm(text))) return text;
+  return `[Contexte du bureau Agent Factory] Les agents ${met.participants.join(', ')} ont tenu une vraie réunion dans le bureau `
+    + `(chaque agent parle avec son propre modèle). Consigne : « ${met.instruction} ».\nSolution retenue :\n${met.solution}\n\n`
+    + `Message de l'utilisateur : ${text}`;
+}
+
+/** An agent presents the meeting's solution (or anything asked) to Agent Father, who analyses it. */
+async function meetingToFather(s: Seat, ask: string): Promise<void> {
+  if (!father) return;
+  if (!['active', 'unhealthy'].includes(s.agent.state)) {
+    logLine(`<b>${esc(s.agent.name)}</b> is not running: switch it on first.`, 'err');
+    return;
+  }
+  const met = recentMeeting();
+  sendTo(s, 'father', true);
+  logLine(`<b style="color:${s.color}">${esc(s.agent.name)}</b> → Agent Father <span class="muted">· presenting ${met ? 'the meeting solution' : 'a proposal'}</span>`, 'order');
+  // In the meeting's own session the agent remembers the whole discussion.
+  const pitch = await speak(s, (met
+    ? `La réunion est terminée. Présente maintenant à Agent Father (l'assistant qui gère l'équipe d'agents de l'entreprise) la solution retenue par l'équipe pour : « ${met.instruction} ». `
+    : `Présente à Agent Father (l'assistant qui gère l'équipe d'agents de l'entreprise) ta proposition. Demande de l'utilisateur : « ${ask} ». `)
+    + 'Le bureau lui transmet ton message tel quel : écris directement ce que tu lui dis, sans préambule ni remarque sur tes outils, en 3 à 6 points concrets, dans la langue de la consigne.', met?.id ?? 'office');
+  if (pitch === null) return;
+  await talkToFather(`[Message de ${s.agent.name}, agent « ${s.agent.job} » de l'entreprise, envoyé depuis le bureau Agent Factory`
+    + (met ? `, au nom de l'équipe (${met.participants.join(', ')} : tous des agents de la plateforme) après une réunion sur : « ${met.instruction} »` : '') + ']\n\n'
+    + `${pitch}\n\n[Demande de l'utilisateur : « ${ask} ». Analyse cette proposition : points forts, risques, et ce que tu peux concrètement `
+    + 'configurer sur les agents pour la mettre en œuvre (sans rien appliquer sans confirmation).]');
 }
 
 async function talkToFather(text: string): Promise<void> {
@@ -1543,9 +1673,15 @@ $('#tab-feed').addEventListener('scroll', () => {
   const el = $('#tab-feed');
   followFeed = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
 });
+$('#floors').addEventListener('click', (e) => {
+  const k = (e.target as HTMLElement).closest<HTMLElement>('[data-floor]')?.dataset.floor;
+  if (k !== undefined) setFloor(Number(k));
+});
 $('#agent-list').addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('[data-agent]')?.dataset.agent;
-  if (id) focusAgent(id);
+  if (!id) return;
+  if (id !== FATHER && floorOfAgent(id) !== floor && !setFloor(floorOfAgent(id))) return;
+  focusAgent(id);
 });
 const toggle = (btn: string, box: string, onOpen?: () => void) => $(btn).addEventListener('click', () => {
   const el = $(box);
@@ -1590,7 +1726,7 @@ type Order = {kind: 'move'; place: Place} | {kind: 'sleep'} | {kind: 'wake'} | {
 const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’']/g, ' ');
 const RX = {
   everyone: /\b(tout le monde|tous|toutes|everyone|everybody|all of you|team|equipe|l equipe)\b/,
-  move: /\b(va|vas|allez|aller|go|move|rejoins|rejoignez|rejoindre|venez|viens|retourne|retournez|retourner|reviens|revenez|revenir|back|come|filez|file|installe|installez|assieds|asseyez|prenez|prends|take)\b/,
+  move: /\b(va|vas|allez|aller|go|move|rejoins|rejoignez|rejoindre|venez|viens|venir|retourne|retournez|retourner|reviens|revenez|revenir|back|come|filez|file|installe|installez|assieds|asseyez|prenez|prends|take)\b/,
   father: /\b(agent ?father|agentfather)\b/,
   meeting: /\b(reunion|meeting|salle de reunion|table de reunion)\b/,
   coffee: /\b(cafe|coffee|cuisine|kitchen|machine a cafe)\b/,
@@ -1943,6 +2079,7 @@ async function runDiscussion(seatsIn: Seat[], instruction: string): Promise<void
         + 'Rédige la solution retenue par l\'équipe en 3 à 6 points concrets, sans introduction, dans la langue de la consigne.', m.id, true);
       if (summary !== null) {
         logLine(`✅ <b>Solution</b> <span class="muted">(written by ${esc(lead.agent.name)})</span>\n${rich(summary)}`, 'solution');
+        rememberMeeting({id: m.id, at: Date.now(), instruction, lead: lead.agent.id, participants: team.map((s) => s.agent.name), solution: summary});
       }
     } else {
       logLine('Meeting stopped.', 'muted');
@@ -2135,6 +2272,7 @@ $('#cmd').addEventListener('submit', (e) => {
   if (!text) return;
   input.value = '';
   logLine(`<span class="you">You</span> ${formatMentionsHtml(text)}`, 'you');
+  if (!followNamedAgents(text)) return;
 
   const seatEntries = [...seats.values()].map((s) => ({seat: s, name: s.agent.name}));
   const routed = parseMentionRouting(text, seatEntries);
@@ -2146,6 +2284,17 @@ $('#cmd').addEventListener('submit', (e) => {
     : named.length === 0
       ? mentionsFather(text) || selected === FATHER
       : FATHER_FIRST.test(norm(text)); // "Agent Father, ask Alex…" vs "Alex, go to Agent Father's office"
+
+  // "@Alex propose la solution à Agent Father" / right after a meeting "proposez votre solution à Agent Father".
+  const met = recentMeeting();
+  const fatherAsTarget = (routed.mentionsFather || mentionsFather(text)) && HANDOFF.test(norm(text)) && !routed.fatherFirst && !FATHER_FIRST.test(norm(text));
+  if (fatherAsTarget && (named.length || routed.mentionsEveryone || (met && MEETING_REF.test(norm(text))))) {
+    const lead = named[0] ?? (met ? seats.get(met.lead) : undefined) ?? [...seats.values()][0];
+    if (lead) {
+      void meetingToFather(lead, text);
+      return;
+    }
+  }
 
   if (toFather) {
     handleFather(routed.cleanedMessage || text, named);
