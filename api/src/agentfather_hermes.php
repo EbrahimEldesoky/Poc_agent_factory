@@ -400,7 +400,8 @@ function af_apply_proposal(string $proposalId, array $u, array $body = []): arra
                     $payload['skills'] ?? [],
                     $payload['features'] ?? [],
                     null,
-                    $payload['member_ids'] ?? (isset($payload['owner_user_id']) ? (string)$payload['owner_user_id'] : null)
+                    $payload['member_ids'] ?? (isset($payload['owner_user_id']) ? (string)$payload['owner_user_id'] : null),
+                    (string)$p['id']
                 );
                 $targetAgentId = $agent['id'];
                 $note = "Created agent {$agent['name']} ({$agent['channel_account']}). Deployment started.";

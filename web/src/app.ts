@@ -1837,6 +1837,27 @@ function renderProposalDetails(p: AfProposal): string {
   return `<dl class="af-prop-details">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
 }
 
+/** Builds WhatsApp direct-chat and share-on-WhatsApp links for an Agent Father create proposal. */
+function proposalWhatsappLinks(p: AfProposal): {code: string; name: string; chatUrl: string | null; shareUrl: string} {
+  const cfg = ((p.payload?.config ?? {}) as Partial<AgentConfig>);
+  const name = (cfg.name?.trim() || p.title.replace(/^Create\s+/i, '').trim() || 'Agent');
+  const job = cfg.job?.trim() || p.summary?.trim() || '';
+  const targetId = p.status === 'applied' && p.agent_id ? p.agent_id : p.id;
+  const code = targetId.slice(0, 8).toLowerCase();
+  const chatUrl = whatsappNumber
+    ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(`Hi ${name}! #${code}`)}`
+    : null;
+  const companyName = company?.name?.trim() || '';
+  const header = companyName ? `${name} (${companyName})` : name;
+  const lines = [`*${header}*`];
+  if (job) lines.push(job);
+  lines.push('', `WhatsApp code: #${code}`);
+  if (chatUrl) {
+    lines.push('', 'Chat on WhatsApp:', chatUrl);
+  }
+  return {code, name, chatUrl, shareUrl: `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`};
+}
+
 function renderProposalCard(p: AfProposal): string {
   const applying = afApplyingProposal.has(p.id);
   const typeCls = p.action_type === 'delete' ? 'delete' : '';
@@ -1852,16 +1873,32 @@ function renderProposalCard(p: AfProposal): string {
         <input type="password" data-prop-token="${p.id}" autocomplete="off" spellcheck="false" placeholder="123456789:AA…" ${applying ? 'disabled' : ''}>
       </div>`
     : '';
+  const wa = p.action_type === 'create' && p.status !== 'rejected' ? proposalWhatsappLinks(p) : null;
+  const waBtns = wa
+    ? `${wa.chatUrl
+        ? `<a class="btn small af-wa-btn" href="${esc(wa.chatUrl)}" target="_blank" rel="noopener" title="Open WhatsApp with code #${esc(wa.code)}">Chat on WhatsApp</a>`
+        : `<button class="btn small af-wa-btn" type="button" disabled title="Link WhatsApp in Model providers first">Chat on WhatsApp</button>`}
+       <a class="btn small af-wa-share-btn" href="${esc(wa.shareUrl)}" target="_blank" rel="noopener" title="Share ${esc(wa.name)} (#${esc(wa.code)}) on WhatsApp">Share on WhatsApp</a>`
+    : '';
+  const waHint = wa
+    ? `<p class="af-wa-note muted small">WhatsApp code: <code>#${esc(wa.code)}</code>${p.status === 'pending'
+        ? (whatsappNumber
+            ? ' · Same code stays active once approved — send it to your linked WhatsApp number to chat with this agent.'
+            : ' · Link your WhatsApp number in <a href="#providers">Model providers</a> to enable direct WhatsApp chat.')
+        : (whatsappNumber ? ' · Send this code on WhatsApp to talk directly to this agent.' : ' · Link WhatsApp in <a href="#providers">Model providers</a>.')}</p>`
+    : '';
   const createdAgent = p.status === 'applied' && p.action_type === 'create' && p.agent_id
     ? agents.find((x) => x.id === p.agent_id)
     : undefined;
-  const shareAction = createdAgent
+  const shareAction = createdAgent || waBtns
     ? `<div class="af-prop-applied-actions">
-        <button class="btn small" type="button" data-share-agent="${esc(createdAgent.id)}" aria-haspopup="menu" aria-expanded="false">Share ${esc(createdAgent.name)}</button>
+        ${createdAgent ? `<button class="btn small" type="button" data-share-agent="${esc(createdAgent.id)}" aria-haspopup="menu" aria-expanded="false">Share ${esc(createdAgent.name)}</button>` : ''}
+        ${waBtns}
       </div>`
     : '';
   const buttons = p.status === 'pending'
-    ? `<div class="row-btns">
+    ? `<div class="row-btns af-prop-actions">
+        ${waBtns}
         <button class="btn small" type="button" data-prop-reject="${p.id}" ${applying ? 'disabled' : ''}>Dismiss</button>
         <button class="btn small ${p.action_type === 'delete' ? 'danger' : 'primary'}" type="button" data-prop-apply="${p.id}" ${applying ? 'disabled' : ''}>${applying ? 'Applying…' : p.action_type === 'email_send' ? 'Approve & Send' : 'Approve & Apply'}</button>
       </div>`
@@ -1875,6 +1912,7 @@ function renderProposalCard(p: AfProposal): string {
     <p class="af-prop-summary">${esc(p.summary)}</p>
     ${renderProposalDetails(p)}
     ${tokenField}
+    ${waHint}
     ${buttons}
   </div>`;
 }

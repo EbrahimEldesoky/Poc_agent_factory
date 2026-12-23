@@ -767,6 +767,19 @@ function wa_agents_resolve(array $req): array
         api_fail(422, 'Send an agent code or name.');
     }
     if (count($rows) !== 1) {
+        if ($code !== '' && count($rows) === 0) {
+            $pending = q1(
+                "SELECT title, payload FROM agentfather_proposals
+                 WHERE action_type='create' AND status='pending' AND id::text LIKE ?
+                 LIMIT 1",
+                $code . '%'
+            );
+            if ($pending) {
+                $pPayload = is_string($pending['payload'] ?? null) ? json_decode($pending['payload'], true) : ($pending['payload'] ?? []);
+                $pName = trim((string)($pPayload['config']['name'] ?? $pending['title'] ?? 'This agent'));
+                api_fail(409, "$pName (#$code) is still pending in Agent Father. Approve & Apply it first so it can answer on WhatsApp.");
+            }
+        }
         api_fail(404, 'No agent matches this link. Ask for a new one.');
     }
     $a = $rows[0];
