@@ -1324,22 +1324,44 @@ function formatChatText(raw: string): string {
 
 let csrfToken = '';
 
+function isTransientNetworkError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e ?? '');
+  return /failed to fetch|networkerror|load failed|network request failed|connection was interrupted|connection reset|502|503|504/i.test(msg);
+}
+
 async function api<T>(path: string, opts: {method?: string; body?: unknown} = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = {'content-type': 'application/json'};
   if (method !== 'GET' && csrfToken) {
     headers['X-CSRF-Token'] = csrfToken;
   }
-  const r = await fetch('/api' + path, {
-    method,
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  if (r.status === 401) {
+  let r: Response;
+  const maxAttempts = method === 'GET' ? 2 : 1;
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      r = await fetch('/api' + path, {
+        method,
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        await new Promise((res) => setTimeout(res, 600));
+      }
+    }
+  }
+  if (lastErr !== null) {
+    throw new Error('Connection was interrupted while reaching the server. Please check your connection or retry.');
+  }
+  if (r!.status === 401) {
     location.href = '/login';
     throw new Error('Not signed in');
   }
-  const raw = await r.text();
+  const raw = await r!.text();
   let parsed: unknown = null;
   if (raw.trim() !== '') {
     try {
@@ -1348,11 +1370,11 @@ async function api<T>(path: string, opts: {method?: string; body?: unknown} = {}
       parsed = null;
     }
   }
-  if (!r.ok) {
+  if (!r!.ok) {
     const detail = parsed && typeof parsed === 'object' && 'detail' in parsed
       ? String((parsed as {detail?: unknown}).detail ?? '')
       : '';
-    throw new Error(detail || `Request failed (${r.status})`);
+    throw new Error(detail || `Request failed (${r!.status})`);
   }
   if (parsed === null || typeof parsed !== 'object') {
     throw new Error('Backend API returned an empty or invalid response. Check .env configuration and api container logs.');
@@ -3027,11 +3049,43 @@ async function sendAfMessage(text: string): Promise<void> {
     afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
     void refresh();
   } catch (e) {
-    afChatError = (e as Error).message;
-    try {
-      setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}`));
-    } catch {
-      // Keep optimistic message visible if refresh fails.
+    const recoverReply = isTransientNetworkError(e);
+    let recovered = false;
+    if (recoverReply) {
+      // The browser connection dropped, but the server often keeps running the turn and saves the reply.
+      // Poll briefly to recover the completed reply seamlessly instead of showing "Failed to fetch".
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline && afChat?.id === chatId) {
+        try {
+          const polled = await api<AfChat & {turn_active?: boolean}>(`/agent-father/chats/${chatId}`);
+          setAfChat(polled);
+          const vis = visibleAfMessages(polled);
+          const lastAssistantIdx = vis.map((m, i) => (m.role === 'assistant' ? i : -1)).filter((i) => i >= 0).pop() ?? -1;
+          const newAssistantCount = vis.filter((m) => m.role === 'assistant').length;
+          if (lastAssistantIdx >= 0 && newAssistantCount > prevAssistantCount) {
+            newReplyToReveal = {index: lastAssistantIdx, content: vis[lastAssistantIdx].content};
+            afChatError = null;
+            recovered = true;
+            break;
+          }
+          if (!polled.turn_active) {
+            break;
+          }
+        } catch {
+          // Keep trying briefly while recovering from a transient blip.
+        }
+        await new Promise((res) => setTimeout(res, 2000));
+      }
+    }
+    if (!recovered) {
+      afChatError = recoverReply
+        ? 'Connection was interrupted while waiting for Agent Father. Your message was sent — please refresh the chat in a moment or send it again.'
+        : (e as Error).message;
+      try {
+        setAfChat(await api<AfChat>(`/agent-father/chats/${chatId}`));
+      } catch {
+        // Keep optimistic message visible if refresh fails.
+      }
     }
   } finally {
     clearInterval(pollTimer);

@@ -279,6 +279,7 @@ function af_chat_out(array $chat): array
         'pending_question' => is_array($pendingQ) ? $pendingQ : null,
         'proposals' => array_map('af_proposal_out', $proposals),
         'sessions' => $sessions,
+        'turn_active' => !empty($chat['active_turn_id']) && (!isset($chat['active_turn_expires_at']) || strtotime((string)$chat['active_turn_expires_at']) > time()),
         'created_at' => (new DateTimeImmutable($chat['created_at']))->format(DATE_ATOM),
         'updated_at' => (new DateTimeImmutable($chat['updated_at']))->format(DATE_ATOM),
     ];
@@ -286,6 +287,10 @@ function af_chat_out(array $chat): array
 
 function af_chat_send_message(string $chatId, array $u, string $rawText): array
 {
+    // If the browser connection drops mid-turn, still finish saving Agent Father's reply so the UI recovers it cleanly.
+    if (function_exists('ignore_user_abort')) {
+        ignore_user_abort(true);
+    }
     $text = trim(redact($rawText));
     if ($text === '') {
         api_fail(422, 'Type a message for Agent Father.');
