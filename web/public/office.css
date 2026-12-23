@@ -28,6 +28,7 @@ html, body {
 #stage { position: fixed; inset: 0; }
 #stage canvas { display: block; outline: none; }
 #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+#labels[hidden] { display: none; }
 [hidden] { display: none !important; }
 
 /* ---------- top bar */

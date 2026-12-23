@@ -4,8 +4,9 @@
 // moment a real event arrives.
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
-import {Materials, computeLayout, buildRoom, mergeStatic, addDesk, disposeRoom, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
+import {Materials, computeLayout, type DeskSlot, buildRoom, mergeStatic, addDesk, disposeRoom, Character, obstacles, type Layout, type DeskParts, type Pose, type Spot} from './office-scene.js';
 import {NavGrid} from './office-nav.js';
+import {Tower, buildStairs, stairsObstacles, stairsSpot, disposeGroup, STOREY} from './office-building.js';
 import {Atmosphere, type Mood} from './office-atmo.js';
 import {
   applyMentionInsertion,
@@ -197,6 +198,11 @@ interface Seat {
   coffeeChat?: {speaking: boolean} | null; // in a real coffee-break conversation
   speed?: number;            // current walking speed (m/s): people speed up and slow down
   ui?: {lx: number; ly: number; lVis: boolean; bx: number; by: number; bVis: boolean};
+  /** Where "its desk" is while it is not at its own desk: a visitor from another floor waits by the stairs. */
+  home?: Spot | null;
+  visitor?: boolean;
+  /** Taking the stairs: walks these points (3D, up or down the flight), then calls done. */
+  climb?: {pts: THREE.Vector3[]; done: () => void} | null;
 }
 const seats = new Map<string, Seat>();
 let allSeats: Seat[] = [];
@@ -211,6 +217,12 @@ let floor = 0;
 const floorCount = () => Math.max(1, Math.ceil(agents.length / FLOOR_SIZE));
 const floorOfAgent = (id: string) => Math.floor(Math.max(0, agents.findIndex((a) => a.id === id)) / FLOOR_SIZE);
 const onFloor = () => agents.slice(floor * FLOOR_SIZE, floor * FLOOR_SIZE + FLOOR_SIZE);
+let stairsGroup: THREE.Group | null = null;
+// The building seen from outside: every floor at once, click one to go in.
+let buildingMode = false;
+let tower: Tower | null = null;
+let towerSig = '';
+let towerBuiltAt = 0;
 let cursor = 0;
 let selected: string | null = null;
 const clock = new THREE.Clock();
@@ -258,14 +270,52 @@ function disposeSeat(s: Seat): void {
   s.bubble.remove();
 }
 
+/**
+ * One person in the office. g: index in the whole company (same colour on every floor). A visitor
+ * from another floor has no desk here (slot null): its desk is built hidden, only for its screen.
+ */
+function makeSeat(a: OfficeAgent, i: number, g: number, slot: DeskSlot | undefined, at?: THREE.Vector3): Seat {
+  const now = performance.now() / 1000;
+  const color = COLORS[g % COLORS.length];
+  const desk = addDesk(slot ? deskGroup : new THREE.Group(), M, slot ?? layout.desks[0], a.id, {width: 2.3, bench: true});
+  const ch = new Character(M, color, g * 3 + 1, a.id);
+  if (slot) ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
+  else if (at) ch.root.position.copy(at);
+  ch.root.rotation.y = Math.PI;
+  deskGroup.add(ch.root);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.52, 40), new THREE.MeshBasicMaterial({color: 0x4054d6, transparent: true, opacity: 0.85}));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(ch.root.position.x, 0.012, ch.root.position.z);
+  ring.visible = false;
+  deskGroup.add(ring);
+  const label = document.createElement('div');
+  label.className = 'lbl';
+  const bubble = document.createElement('div');
+  bubble.className = 'say';
+  bubble.hidden = true;
+  bubble.dataset.agent = a.id;
+  $('#labels').append(label, bubble);
+  const seat: Seat = {
+    agent: a, index: i, color, desk, ch, label, bubble, ring, screenSig: '',
+    place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
+    nextAmbient: now + 4 + Math.random() * 10, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
+    inMeeting: false,
+  };
+  return seat;
+}
+
 function rebuild(list: OfficeAgent[]): void {
   // Called when the set of agents changes: the office grows to give everyone a desk.
   for (const s of seats.values()) disposeSeat(s);
   seats.clear();
   scene.remove(deskGroup);
+  disposeGroup(stairsGroup);
+  stairsGroup = null;
   deskGroup = new THREE.Group();
   scene.add(deskGroup);
-  const L = computeLayout(list.length);
+  // With several floors every floor has the same room (6 desks), so the building lines up.
+  const multi = floorCount() > 1;
+  const L = computeLayout(multi ? FLOOR_SIZE : list.length);
   if (!roomGroup || L.width !== layout.width || L.depth !== layout.depth) {
     if (roomGroup) {
       disposeRoom(roomGroup);
@@ -288,34 +338,15 @@ function rebuild(list: OfficeAgent[]): void {
   layout = L;
   nav = new NavGrid(L.width, L.depth);
   for (const r of obstacles(L)) nav.block(r);
-  const now = performance.now() / 1000;
+  if (multi) {
+    const up = floor < floorCount() - 1;
+    const down = floor > 0;
+    stairsGroup = buildStairs(L, floor, {up, down, upLabel: up ? `▲ Floor ${floor + 2}` : undefined, downLabel: down ? `▼ Floor ${floor}` : undefined});
+    deskGroup.add(stairsGroup);
+    for (const r of stairsObstacles(L, floor, up, down)) nav.block(r);
+  }
   list.forEach((a, i) => {
-    const slot = L.desks[i];
-    const g = floor * FLOOR_SIZE + i; // index in the whole company: same colour on every view
-    const color = COLORS[g % COLORS.length];
-    const desk = addDesk(deskGroup, M, slot, a.id, {width: 2.3, bench: true});
-    const ch = new Character(M, color, g * 3 + 1, a.id);
-    ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
-    ch.root.rotation.y = Math.PI;
-    deskGroup.add(ch.root);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.52, 40), new THREE.MeshBasicMaterial({color: 0x4054d6, transparent: true, opacity: 0.85}));
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(slot.chair.x, 0.012, slot.chair.z);
-    ring.visible = false;
-    deskGroup.add(ring);
-    const label = document.createElement('div');
-    label.className = 'lbl';
-    const bubble = document.createElement('div');
-    bubble.className = 'say';
-    bubble.hidden = true;
-    bubble.dataset.agent = a.id;
-    $('#labels').append(label, bubble);
-    const seat: Seat = {
-      agent: a, index: i, color, desk, ch, label, bubble, ring, screenSig: '',
-      place: 'desk', spot: null, path: [], stayUntil: 0, ordered: false, asleep: false, gesture: null, gestureUntil: 0,
-      nextAmbient: now + 4 + Math.random() * 10, idleSince: now, idleVariant: 'idle', idleVariantUntil: 0, say: null,
-      inMeeting: false,
-    };
+    const seat = makeSeat(a, i, floor * FLOOR_SIZE + i, L.desks[i]);
     seats.set(a.id, seat);
     renderLabel(seat);
   });
@@ -327,6 +358,7 @@ function rebuild(list: OfficeAgent[]): void {
 }
 // ---------------------------------------------------------------- behaviour (driven by real status)
 function deskSpot(s: Seat): Spot {
+  if (s.home) return s.home;
   if (s.agent.id === FATHER) return layout.father.chair;
   const c = layout.desks[s.index].chair;
   return {pos: new THREE.Vector3(c.x, 0, c.z - 0.02), facing: Math.PI, seated: true};
@@ -430,7 +462,7 @@ function updateBehaviour(s: Seat, now: number, dt: number): void {
   if (!s.ordered && s.place !== 'desk' && s.stayUntil && now > s.stayUntil && !s.path.length) sendTo(s, 'desk', false);
   // Ambient life while really idle (never during real work): coffee, lounge, a call in a booth,
   // the whiteboard, a chat at the high table with another idle colleague, a stretch.
-  if (s.place === 'desk' && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 8 && now > s.nextAmbient) {
+  if (s.place === 'desk' && !s.home && !s.path.length && !s.asleep && !s.gesture && idle && settings.ambient && now - s.idleSince > 8 && now > s.nextAmbient) {
     const r = Math.random();
     const partner = r < 0.55 ? idlePartner(s, now) : null;
     const stay = (a: number, b: number) => now + a + Math.random() * (b - a);
@@ -771,7 +803,7 @@ function focusAgent(id: string): void {
   }
   // Over the agent's shoulder: the character and its monitor in view. On wide screens the agent is
   // kept left of centre so the floating panel sits next to it without covering it.
-  const slot = layout.desks[s.index];
+  const slot = s.visitor ? {x: s.ch.root.position.x, z: s.ch.root.position.z - 0.6} : layout.desks[s.index];
   const target = new THREE.Vector3(slot.x, 0.95, slot.z + 0.3);
   const pos = new THREE.Vector3(slot.x + 1.0, 2.75, slot.z + 3.0);
   if (viewW > 820) {
@@ -794,7 +826,10 @@ function focusAgent(id: string): void {
 /** Shows another floor: its agents get their desks, the others stay live in the list. */
 function setFloor(n: number): boolean {
   n = Math.max(0, Math.min(n, floorCount() - 1));
-  if (n === floor) return true;
+  if (n === floor) {
+    setBuildingMode(false);
+    return true;
+  }
   if (meeting || coffee) {
     logLine('A meeting or a coffee break is going on: wait for the end before changing floor.', 'err');
     return false;
@@ -803,6 +838,7 @@ function setFloor(n: number): boolean {
   if (selected && selected !== FATHER) closePanel();
   rebuild(onFloor());
   renderFloors();
+  setBuildingMode(false);
   return true;
 }
 
@@ -815,6 +851,212 @@ function renderFloors(): void {
     + `title="${agents.slice(k * FLOOR_SIZE, k * FLOOR_SIZE + FLOOR_SIZE).map((a) => esc(a.name)).join(', ')}">Floor ${k + 1}</button>`).join('');
 }
 
+/** Pose of a seated agent on another floor (frozen: only the floor you are on is animated). */
+function stillPose(status: string): Pose {
+  return status === 'thinking' ? 'think' : ['working', 'searching'].includes(status) ? 'type'
+    : status === 'paused' ? 'paused' : status === 'failed' ? 'slump' : 'idle';
+}
+
+/** Desks and seated agents of floor k, for the building view. */
+function fillFloor(k: number, g: THREE.Group): {dispose(): void}[] {
+  const out: {dispose(): void}[] = [];
+  agents.slice(k * FLOOR_SIZE, k * FLOOR_SIZE + FLOOR_SIZE).forEach((a, j) => {
+    const gi = k * FLOOR_SIZE + j;
+    const slot = layout.desks[j];
+    if (!slot) return;
+    const desk = addDesk(g, M, slot, a.id, {width: 2.3, bench: true});
+    drawScreen({agent: a, desk, asleep: false} as unknown as Seat, 0);
+    const ch = new Character(M, COLORS[gi % COLORS.length], gi * 3 + 1, a.id);
+    ch.root.position.copy(slot.chair).add(new THREE.Vector3(0, 0, -0.02));
+    ch.root.rotation.y = Math.PI;
+    ch.animate(stillPose(a.status), 0, 2, gi * 1.7, true);
+    g.add(ch.root);
+    out.push(desk, {dispose: () => ch.dispose?.()});
+  });
+  return out;
+}
+
+/** (Re)builds the other floors when the building view opens or their agents change. */
+function refreshBuilding(force = false): void {
+  if (!tower || tower.layoutRef !== layout) {
+    tower?.clear();
+    tower?.group.removeFromParent();
+    tower = new Tower(layout);
+    scene.add(tower.group);
+    force = true;
+  }
+  const sig = `${floor}|${agents.map((a) => `${a.id}:${a.status}`).join(',')}`;
+  // A status change on another floor redraws it at most every 10 s (it is a ~0.1 s rebuild).
+  if (buildingMode && roomGroup && (force || (sig !== towerSig && performance.now() - towerBuiltAt > 10000))) {
+    towerSig = sig;
+    towerBuiltAt = performance.now();
+    tower.build(floorCount(), floor, [roomGroup, atmo.shell], fillFloor);
+  }
+  tower.group.visible = buildingMode;
+  if (!buildingMode && towerSig) {
+    tower.clear(); // nothing kept in memory while you are inside a floor
+    towerSig = '';
+  }
+}
+
+/** Outside view of the whole building, or back inside the current floor. */
+function setBuildingMode(on: boolean): void {
+  if (on === buildingMode) return;
+  if (on && (meeting || coffee)) {
+    logLine('A meeting or a coffee break is going on: wait for the end before leaving the floor.', 'err');
+    return;
+  }
+  buildingMode = on;
+  if (on && selected) closePanel();
+  refreshBuilding(true);
+  // The floor you are on stays live in the middle of the building; its name tags are hidden.
+  $('#labels').hidden = on;
+  controls.maxDistance = on ? 160 : 45;
+  renderer.domElement.style.cursor = '';
+  $('#btn-building').textContent = on ? `↩ Floor ${floor + 1}` : '🏢 Building';
+  const v = on ? (tower as Tower).view(viewW / viewH) : defaultView(layout);
+  flyTo(v.pos, v.target, 1100);
+}
+
+/** Goes into one floor (from the building view, the floor buttons or the list). */
+function enterFloor(k: number): void {
+  if (!setFloor(k)) return;
+  setBuildingMode(false);
+  renderFloors();
+}
+
+// ---------------------------------------------------------------- taking the stairs
+const CLIMB_SPEED = 1.0; // m/s along the flight
+const wait = (cond: () => boolean, ms: number) => new Promise<void>((res) => {
+  const t0 = performance.now();
+  const tick = () => (cond() || performance.now() - t0 > ms ? res() : setTimeout(tick, 200));
+  tick();
+});
+
+/** One step of a stairs walk (frame loop): straight along the points, facing where it goes. */
+function climbStep(s: Seat, dt: number): void {
+  const c = s.climb;
+  if (!c) return;
+  const p = s.ch.root.position;
+  let budget = CLIMB_SPEED * dt;
+  while (c.pts.length && budget > 0) {
+    const to = c.pts[0];
+    const d = to.clone().sub(p);
+    const len = d.length();
+    if (Math.hypot(d.x, d.z) > 1e-3) s.ch.root.rotation.y = lerpAngle(s.ch.root.rotation.y, Math.atan2(d.x, d.z), Math.min(1, dt * 10));
+    if (len <= budget) {
+      p.copy(to);
+      c.pts.shift();
+      budget -= len;
+    } else {
+      p.addScaledVector(d, budget / len);
+      budget = 0;
+    }
+  }
+  if (!c.pts.length) {
+    s.climb = null;
+    c.done();
+  }
+}
+
+/** The way out of floor f towards floor `to`: where to walk first, then the flight (floor coordinates). */
+function stairsOut(f: number, to: number): {entry: THREE.Vector3; pts: THREE.Vector3[]} {
+  const st = stairsSpot(layout, f);
+  const H = STOREY; // one full storey, slab included
+  return to > f
+    ? {entry: new THREE.Vector3(st.upX, 0, st.z0 + 0.6), pts: [new THREE.Vector3(st.upX, 0, st.z0), new THREE.Vector3(st.upX, H, st.z1), new THREE.Vector3(st.upX, H + 0.3, st.z1 - 0.4)]}
+    : {entry: new THREE.Vector3(st.downX, 0, st.z1 - 0.6), pts: [new THREE.Vector3(st.downX, 0, st.z1), new THREE.Vector3(st.downX, -H, st.z0)]};
+}
+
+/** The way into floor f coming from floor `from`: start point, then the flight and the first step off it. */
+function stairsIn(f: number, from: number): THREE.Vector3[] {
+  const st = stairsSpot(layout, f);
+  const H = STOREY; // one full storey, slab included
+  return from < f
+    ? [new THREE.Vector3(st.downX, -H, st.z0), new THREE.Vector3(st.downX, 0, st.z1), new THREE.Vector3(st.downX, 0, st.z1 - 0.8)]
+    : [new THREE.Vector3(st.upX, H + 0.3, st.z1 - 0.4), new THREE.Vector3(st.upX, H, st.z1), new THREE.Vector3(st.upX, 0, st.z0), new THREE.Vector3(st.upX, 0, st.z0 + 0.7)];
+}
+
+/** Walks a person on the floor on view to the stairs and up or down out of sight. */
+async function leaveByStairs(s: Seat, to: number): Promise<void> {
+  const out = stairsOut(floor, to);
+  s.home = {pos: out.entry, facing: 0, seated: false};
+  s.inMeeting = false;
+  sendTo(s, 'desk', true);
+  await wait(() => !s.path.length && s.ch.root.position.distanceTo(out.entry) < 0.35, 25000);
+  await new Promise<void>((done) => { s.climb = {pts: out.pts, done}; });
+  s.ch.root.visible = false;
+  s.label.style.visibility = 'hidden';
+}
+
+/** A person from floor `from` arriving on the floor on view by the stairs; it waits by the stairs. */
+async function arriveByStairs(a: OfficeAgent, from: number): Promise<Seat> {
+  const pts = stairsIn(floor, from);
+  const start = pts.shift() as THREE.Vector3;
+  const seat = makeSeat(a, FLOOR_SIZE + seats.size, agents.indexOf(a), undefined, start);
+  seat.visitor = true;
+  seat.home = {pos: pts[pts.length - 1].clone(), facing: from < floor ? Math.PI : 0, seated: false};
+  seats.set(a.id, seat);
+  syncAllSeats();
+  renderLabel(seat);
+  await new Promise<void>((done) => { seat.climb = {pts, done}; });
+  return seat;
+}
+
+function removeSeat(s: Seat): void {
+  if (seats.get(s.agent.id) !== s) return;
+  seats.delete(s.agent.id);
+  disposeSeat(s);
+  s.ch.root.removeFromParent();
+  s.ring.removeFromParent();
+  syncAllSeats();
+}
+
+/**
+ * Agents named from several floors: the first one named is asked, so the others are visited — every
+ * agent not on that floor takes the stairs there, then the request runs as usual (a discussion, a
+ * coffee, an order, a message), and the visitors go back by the stairs once it is over.
+ */
+async function visitFloor(named: OfficeAgent[], text: string): Promise<void> {
+  if (meeting || coffee) {
+    logLine('A meeting or a coffee break is going on: wait for the end.', 'err');
+    return;
+  }
+  const host = floorOfAgent((named[1] ?? named[0]).id);
+  const guests = named.filter((a) => floorOfAgent(a.id) !== host);
+  const off = guests.filter((a) => !['active', 'unhealthy'].includes(a.state));
+  if (off.length) {
+    logLine(`${off.map((a) => esc(a.name)).join(', ')} ${off.length > 1 ? 'are' : 'is'} switched off: switch ${off.length > 1 ? 'them' : 'it'} on first.`, 'err');
+    return;
+  }
+  for (const a of guests) {
+    logLine(`<b>${esc(a.name)}</b> takes the stairs ${floorOfAgent(a.id) < host ? 'up' : 'down'} to Floor ${host + 1} <span class="muted">· visual</span>`, 'order');
+  }
+  // Those on the floor on view walk to the stairs first.
+  const leaving = guests.map((a) => seats.get(a.id)).filter((x): x is Seat => Boolean(x) && !x?.visitor);
+  if (buildingMode) setBuildingMode(false);
+  await Promise.all(leaving.map((x) => leaveByStairs(x, host)));
+  if (!setFloor(host)) return;
+  // Then they come in one after the other.
+  const visitors: Seat[] = [];
+  for (const a of guests) {
+    if (seats.get(a.id)) continue;
+    visitors.push(await arriveByStairs(a, floorOfAgent(a.id)));
+  }
+  handleCommand(text);
+  // Back to their floor once the discussion, the coffee or the message is over.
+  const startedAt = performance.now();
+  await wait(() => performance.now() - startedAt > 15000 && !meeting && !coffee
+    && visitors.every((v) => !v.inMeeting && !v.coffeeChat && (!v.say || v.say.kind !== 'wait') && performance.now() / 1000 > (v.say?.until ?? 0)), 15 * 60000);
+  await new Promise((r) => setTimeout(r, 4000));
+  for (const v of visitors) {
+    if (seats.get(v.agent.id) !== v) continue; // the floor on view changed meanwhile
+    logLine(`<b>${esc(v.agent.name)}</b> goes back to Floor ${floorOfAgent(v.agent.id) + 1} <span class="muted">· visual</span>`, 'order');
+    await leaveByStairs(v, floorOfAgent(v.agent.id));
+    removeSeat(v);
+  }
+}
+
 /** A message naming agents of another floor goes there first; agents of several floors can't meet. */
 function followNamedAgents(text: string): boolean {
   if (floorCount() <= 1) return true;
@@ -825,7 +1067,10 @@ function followNamedAgents(text: string): boolean {
   }
   const floors = new Set([...ids].map(floorOfAgent));
   if (floors.size > 1) {
-    logLine(`These agents work on different floors (${[...floors].sort().map((k) => k + 1).join(', ')}): talk to the agents of one floor at a time.`, 'err');
+    // Named in the text order: the first one is asked, it goes to the floor of the next one named.
+    const named = [...ids].map((id) => agents.find((a) => a.id === id) as OfficeAgent)
+      .sort((x, y) => t.indexOf(norm(x.name)) - t.indexOf(norm(y.name)));
+    void visitFloor(named, text);
     return false;
   }
   const [only] = floors;
@@ -1060,6 +1305,7 @@ async function poll(): Promise<void> {
   cursor = snap.cursor;
   if (snap.agent_father) applyFather(snap.agent_father);
   drawDashboard(snap.stats);
+  if (buildingMode) refreshBuilding();
   if (selected) renderPanel();
   renderAgentList();
 }
@@ -1582,10 +1828,10 @@ function frame(tickMs = performance.now()): void {
   pendingDt = Math.min(pendingDt + rawDt, 0.25);
 
   const now = tickMs / 1000;
-  const busyMotion = Boolean(flight) || cameraMoving || (now - lastCamChange < 0.8) || allSeats.some((s) => s.path.length > 0);
+  const busyMotion = Boolean(flight) || cameraMoving || (now - lastCamChange < 0.8) || allSeats.some((s) => s.path.length > 0 || s.climb);
   // Frame budget (keeps the machine cool): 30 fps while something moves, 15 fps when the office is
   // calm, 5 fps when the window is not focused; nothing at all when the tab is hidden.
-  const budget = !document.hasFocus() ? 0.2 : busyMotion ? 1 / 30 : 1 / 15;
+  const budget = !document.hasFocus() ? 0.2 : busyMotion ? 1 / 30 : buildingMode ? 0.5 : 1 / 15;
   if (now - lastRenderTime < budget - 0.004) return;
 
   lastRenderTime = now;
@@ -1602,8 +1848,9 @@ function frame(tickMs = performance.now()): void {
   }
   controls.update();
   for (const s of seats.values()) {
-    updateBehaviour(s, now, dt);
-    const {pose, seated} = poseFor(s, now);
+    if (s.climb) climbStep(s, dt);
+    else updateBehaviour(s, now, dt);
+    const {pose, seated} = s.climb ? {pose: 'walk' as Pose, seated: false} : poseFor(s, now);
     s.ch.animate(pose, t, dt, s.index * 1.7, seated);
     const sig = screenSignature(s.agent);
     const animated = s.agent.status === 'thinking' || s.agent.status === 'working' || s.agent.status === 'searching' || s.agent.status === 'starting';
@@ -1634,8 +1881,27 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) return;
   const p = new THREE.Vector2((e.clientX / viewW) * 2 - 1, -(e.clientY / viewH) * 2 + 1);
   ray.setFromCamera(p, camera);
-  const hit = ray.intersectObjects(deskGroup.children, true).find((h) => h.object.userData.agentId);
-  if (hit) focusAgent(hit.object.userData.agentId as string);
+  if (buildingMode) {
+    const k = tower?.pick(ray.ray) ?? -1;
+    if (k >= 0) enterFloor(k);
+    return;
+  }
+  const hits = ray.intersectObjects(deskGroup.children, true);
+  const hit = hits.find((h) => h.object.userData.agentId);
+  if (hit) {
+    focusAgent(hit.object.userData.agentId as string);
+    return;
+  }
+  // Click on the staircase: up (or down) one floor.
+  const st = hits.find((h) => h.object.userData.stairs);
+  if (st) setFloor(floor + (st.object.userData.stairs as number));
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!buildingMode || !tower || e.buttons) return;
+  ray.setFromCamera(new THREE.Vector2((e.clientX / viewW) * 2 - 1, -(e.clientY / viewH) * 2 + 1), camera);
+  const k = tower.pick(ray.ray);
+  tower.highlight(k);
+  renderer.domElement.style.cursor = k >= 0 ? 'pointer' : '';
 });
 addEventListener('resize', () => {
   viewW = innerWidth;
@@ -1675,8 +1941,9 @@ $('#tab-feed').addEventListener('scroll', () => {
 });
 $('#floors').addEventListener('click', (e) => {
   const k = (e.target as HTMLElement).closest<HTMLElement>('[data-floor]')?.dataset.floor;
-  if (k !== undefined) setFloor(Number(k));
+  if (k !== undefined) enterFloor(Number(k));
 });
+$('#btn-building').addEventListener('click', () => (buildingMode ? enterFloor(floor) : setBuildingMode(true)));
 $('#agent-list').addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('[data-agent]')?.dataset.agent;
   if (!id) return;
@@ -2273,6 +2540,11 @@ $('#cmd').addEventListener('submit', (e) => {
   input.value = '';
   logLine(`<span class="you">You</span> ${formatMentionsHtml(text)}`, 'you');
   if (!followNamedAgents(text)) return;
+  handleCommand(text);
+});
+
+/** Everything typed in the talk bar, once the people named are on the floor on view. */
+function handleCommand(text: string): void {
 
   const seatEntries = [...seats.values()].map((s) => ({seat: s, name: s.agent.name}));
   const routed = parseMentionRouting(text, seatEntries);
@@ -2359,7 +2631,7 @@ $('#cmd').addEventListener('submit', (e) => {
   }
 
   for (const s of who) void talkTo(s, msg);
-});
+}
 $('#cmd-input').addEventListener('input', () => {
   mentionSelectedIdx = 0;
   renderMentionMenu();

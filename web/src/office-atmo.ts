@@ -371,6 +371,10 @@ export class Atmosphere {
   private readonly bgTex: THREE.CanvasTexture;
   private readonly windowMat: THREE.ShaderMaterial[] = [];
   private group = new THREE.Group();
+  /** The building shell around the room (slab, outer walls, lamp shades): copied for the other floors. */
+  get shell(): THREE.Group {
+    return this.group;
+  }
   private shaftMat: THREE.ShaderMaterial | null = null;
   private shaftMesh: THREE.Mesh | null = null;
   private patches: THREE.MeshBasicMaterial[] = [];
