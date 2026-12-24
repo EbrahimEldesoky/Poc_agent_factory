@@ -273,6 +273,18 @@ function set_pdo(?PDO $custom): void
     pdo($custom, true);
 }
 
+/**
+ * Long-running services (worker, activity, learner, trainer) call this when a database call failed:
+ * the connection is dropped and a new one is opened on the next call. Without it, a database restart
+ * would leave the service failing on a dead connection forever.
+ */
+function db_reconnect_after(Throwable $e): void
+{
+    if ($e instanceof PDOException) {
+        pdo(null, true);
+    }
+}
+
 function pdo(?PDO $override = null, bool $replace = false): PDO
 {
     static $pdo = null;

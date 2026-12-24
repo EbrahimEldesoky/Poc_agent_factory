@@ -36,7 +36,8 @@ while (true) {
             $lastAutoRedeploy = microtime(true);
         }
     } catch (Throwable $e) {
-        fwrite(STDERR, 'worker loop error: ' . get_class($e) . "\n");
+        fwrite(STDERR, 'worker loop error: ' . get_class($e) . ': ' . $e->getMessage() . "\n");
+        db_reconnect_after($e);
     }
     usleep(500_000);
 }

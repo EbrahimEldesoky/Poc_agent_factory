@@ -28,7 +28,8 @@ while (true) {
             $lastRecover = microtime(true);
         }
     } catch (Throwable $e) {
-        fwrite(STDERR, 'trainer loop error: ' . get_class($e) . "\n");
+        fwrite(STDERR, 'trainer loop error: ' . get_class($e) . ': ' . $e->getMessage() . "\n");
+        db_reconnect_after($e);
     }
     usleep(500_000);
 }

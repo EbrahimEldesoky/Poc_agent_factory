@@ -61,7 +61,8 @@ while (true) {
         }
     } catch (Throwable $e) {
         fwrite(STDERR, 'learner loop error: ' . get_class($e) . ': ' . $e->getMessage() . "\n");
-        $listenRegistered = false;
+        $listenRegistered = false; // LISTEN again on the new connection
+        db_reconnect_after($e);
         sleep(2);
     }
 }

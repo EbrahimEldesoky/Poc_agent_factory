@@ -18,7 +18,8 @@ while (true) {
         office_ingest();
         office_ingest_agentfather();
     } catch (Throwable $e) {
-        fwrite(STDERR, 'activity loop error: ' . get_class($e) . "\n");
+        fwrite(STDERR, 'activity loop error: ' . get_class($e) . ': ' . $e->getMessage() . "\n");
+        db_reconnect_after($e);
     }
     $sleep = max(2, min(15, (int)(getenv('ACTIVITY_POLL_SECONDS') ?: 3)));
     sleep($sleep);
