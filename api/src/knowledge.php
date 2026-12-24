@@ -382,11 +382,15 @@ function knowledge_compile(string $agentId, array $data, int $budget = KNOWLEDGE
     $report = [];
     $used = 0;
     $ids = [];
+    $same = [];
     foreach ($candidates as [$d, $source]) {
-        if (isset($ids[$d['id']])) {
+        // A file shared into a circle is a copy: the same text is learned only once.
+        $sig = md5((string)$d['content']);
+        if (isset($ids[$d['id']]) || isset($same[$sig])) {
             continue;
         }
         $ids[$d['id']] = true;
+        $same[$sig] = true;
         $content = (string)$d['content'];
         $len = mb_strlen($content);
         $left = $budget - $used;
@@ -450,9 +454,10 @@ function knowledge_tenant_data(string $tenantId): array
     $docs = q('SELECT id, agent_id, circle_id, title, filename, content, chars, created_at FROM knowledge_docs WHERE tenant_id=? ORDER BY created_at', $tenantId);
     $docs = array_values(array_filter($docs, fn($d) => empty($d['agent_id']) || isset($agents[$d['agent_id']])));
     $circles = [];
-    foreach (q('SELECT id, name, color, pool, memory, memory_personal FROM knowledge_circles WHERE tenant_id=? ORDER BY created_at', $tenantId) as $c) {
+    foreach (q('SELECT id, name, color, pool, memory, memory_personal, live FROM knowledge_circles WHERE tenant_id=? ORDER BY created_at', $tenantId) as $c) {
         $circles[$c['id']] = ['name' => $c['name'], 'color' => $c['color'], 'pool' => knowledge_bool($c['pool']),
-            'memory' => knowledge_bool($c['memory'] ?? false), 'memory_personal' => knowledge_bool($c['memory_personal'] ?? false), 'agent_ids' => []];
+            'memory' => knowledge_bool($c['memory'] ?? false), 'memory_personal' => knowledge_bool($c['memory_personal'] ?? false),
+            'live' => knowledge_bool($c['live'] ?? true), 'agent_ids' => []];
     }
     foreach (q('SELECT circle_id, agent_id FROM knowledge_circle_agents WHERE tenant_id=?', $tenantId) as $r) {
         if (isset($circles[$r['circle_id']]) && isset($agents[$r['agent_id']])) {
@@ -544,6 +549,7 @@ function knowledge_overview(array $u): array
         }
         $circlesOut[] = [
             'id' => $cid, 'name' => $c['name'], 'color' => $c['color'], 'pool' => $c['pool'], 'memory' => $c['memory'], 'memory_personal' => $c['memory_personal'],
+            'live' => $c['live'],
             'facts' => array_slice($facts[$cid] ?? [], 0, KNOWLEDGE_MEMORY_SHOW), 'facts_total' => count($facts[$cid] ?? []),
             'agents' => array_values(array_map(fn($id) => ['id' => $id, 'name' => $data['agents'][$id]['name']], $c['agent_ids'])),
             'docs' => array_values(array_map('knowledge_doc_out', array_filter($data['docs'], fn($d) => ($d['circle_id'] ?? '') === $cid))),
@@ -701,6 +707,9 @@ function knowledge_circle_fields(array $b, bool $partial): array
     if (array_key_exists('memory_personal', $b) || !$partial) {
         $f['memory_personal'] = ($b['memory_personal'] ?? false) === true;
     }
+    if (array_key_exists('live', $b) || !$partial) {
+        $f['live'] = ($b['live'] ?? true) !== false;
+    }
     return $f;
 }
 
@@ -731,6 +740,43 @@ function knowledge_circle_create(array $u, array $b): array
         }
         $importIds = array_keys($importIds);
     }
+    // Facts an agent recalled from its conversations (never stored before): added to the new circle.
+    $newFacts = [];
+    if (array_key_exists('new_facts', $b) && $b['new_facts'] !== null) {
+        if (!is_array($b['new_facts']) || count($b['new_facts']) > 200) {
+            api_fail(422, 'new_facts: a list of facts');
+        }
+        foreach ($b['new_facts'] as $nf) {
+            $text = trim(preg_replace('/\s+/u', ' ', (string)(is_array($nf) ? ($nf['fact'] ?? '') : '')) ?? '');
+            $src = is_array($nf) && is_string($nf['agent_id'] ?? null) && is_uuid($nf['agent_id']) ? $nf['agent_id'] : null;
+            if (mb_strlen($text) < 3 || mb_strlen($text) > KNOWLEDGE_MEMORY_FACT_MAX) {
+                api_fail(422, 'One of the selected facts is empty or too long.');
+            }
+            if ($src !== null && !q1('SELECT 1 FROM agents WHERE id=? AND tenant_id=?', $src, $u['tenant_id'])) {
+                api_fail(422, 'One of the selected facts comes from an unknown agent.');
+            }
+            $newFacts[] = ['fact' => $text, 'agent_id' => $src, 'personal' => is_array($nf) && ($nf['personal'] ?? false) === true];
+        }
+    }
+    // Files chosen from what the agents know: copied into the new circle's files.
+    $importDocIds = [];
+    if (array_key_exists('import_doc_ids', $b) && $b['import_doc_ids'] !== null) {
+        if (!is_array($b['import_doc_ids']) || count($b['import_doc_ids']) > 100) {
+            api_fail(422, 'import_doc_ids: a list of knowledge file ids');
+        }
+        foreach ($b['import_doc_ids'] as $did) {
+            $did = is_string($did) ? trim($did) : '';
+            if (!is_uuid($did)) {
+                api_fail(422, 'One of the selected files is invalid.');
+            }
+            $importDocIds[$did] = true;
+        }
+        $importDocIds = array_keys($importDocIds);
+        $count = (int)(q1('SELECT count(*) AS n FROM knowledge_docs WHERE tenant_id=?', $u['tenant_id'])['n'] ?? 0);
+        if ($count + count($importDocIds) > KNOWLEDGE_MAX_DOCS) {
+            api_fail(409, 'Your company already has ' . KNOWLEDGE_MAX_DOCS . ' knowledge files. Remove some before sharing more.');
+        }
+    }
     if ((int)(q1('SELECT count(*) AS n FROM knowledge_circles WHERE tenant_id=?', $u['tenant_id'])['n'] ?? 0) >= KNOWLEDGE_MAX_CIRCLES) {
         api_fail(409, 'Your company already has ' . KNOWLEDGE_MAX_CIRCLES . ' circles.');
     }
@@ -738,11 +784,33 @@ function knowledge_circle_create(array $u, array $b): array
         api_fail(409, 'A circle with this name already exists.');
     }
     $id = uuid4();
-    $imported = tx(function () use ($u, $id, $f, $ids, $importIds): int {
-        q('INSERT INTO knowledge_circles(id, tenant_id, name, color, pool, memory, memory_personal, created_by) VALUES (?,?,?,?,?,?,?,?)',
-            $id, $u['tenant_id'], $f['name'], $f['color'], $f['pool'], $f['memory'], $f['memory_personal'], $u['id'] ?? null);
+    $docsCopied = 0;
+    $imported = tx(function () use ($u, $id, $f, $ids, $importIds, $importDocIds, $newFacts, &$docsCopied): int {
+        q('INSERT INTO knowledge_circles(id, tenant_id, name, color, pool, memory, memory_personal, live, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
+            $id, $u['tenant_id'], $f['name'], $f['color'], $f['pool'], $f['memory'], $f['memory_personal'], $f['live'], $u['id'] ?? null);
         knowledge_set_circle_agents($u, $id, $ids);
+        if ($importDocIds !== []) {
+            $ph = implode(',', array_fill(0, count($importDocIds), '?'));
+            foreach (q("SELECT title, filename, content, chars FROM knowledge_docs WHERE tenant_id=? AND id IN ($ph) ORDER BY created_at", $u['tenant_id'], ...$importDocIds) as $d) {
+                q('INSERT INTO knowledge_docs(id, tenant_id, agent_id, circle_id, title, filename, content, chars, created_by) VALUES (?,?,NULL,?,?,?,?,?,?)',
+                    uuid4(), $u['tenant_id'], $id, $d['title'], $d['filename'], $d['content'], (int)$d['chars'], $u['id'] ?? null);
+                $docsCopied++;
+            }
+        }
         $importedCount = 0;
+        foreach ($newFacts as $nf) {
+            $fk = knowledge_fact_key($nf['fact']);
+            if ($fk === '') {
+                continue;
+            }
+            $done = q(
+                'INSERT INTO knowledge_memories(id, tenant_id, circle_id, agent_id, fact, fact_key, personal, created_by)
+                 VALUES (?,?,?,?,?,?,?,?)
+                 ON CONFLICT (circle_id, fact_key) WHERE fact_key <> \'\' DO NOTHING RETURNING id',
+                uuid4(), $u['tenant_id'], $id, $nf['agent_id'], $nf['fact'], $fk, $nf['personal'], $u['id'] ?? null
+            );
+            $importedCount += count($done);
+        }
         if ($importIds !== []) {
             $ph = implode(',', array_fill(0, count($importIds), '?'));
             $srcFacts = q(
@@ -767,10 +835,10 @@ function knowledge_circle_create(array $u, array $b): array
                 $importedCount++;
             }
         }
+        if ($f['memory'] && $f['live']) {
+            $importedCount += knowledge_circle_bootstrap($u['tenant_id'], $id, $ids, $f['memory_personal']);
+        }
         if ($f['memory'] || $importedCount > 0) {
-            if ($f['memory']) {
-                knowledge_memory_start($ids);
-            }
             knowledge_enqueue_sync($u['tenant_id'], $ids, false);
         }
         return $importedCount;
@@ -778,7 +846,8 @@ function knowledge_circle_create(array $u, array $b): array
     if (($f['memory'] || $imported > 0) && $ids !== []) {
         knowledge_notify_sync();
     }
-    return ['id' => $id, 'imported_facts' => $imported, 'sync_queued' => ($f['memory'] || $imported > 0) ? count($ids) : 0];
+    return ['id' => $id, 'imported_facts' => $imported, 'imported_files' => $docsCopied,
+        'sync_queued' => ($f['memory'] || $imported > 0) ? count($ids) : 0];
 }
 
 function knowledge_circle_update(array $u, string $id, array $b): array
@@ -798,7 +867,12 @@ function knowledge_circle_update(array $u, string $id, array $b): array
             knowledge_set_circle_agents($u, $c['id'], knowledge_circle_agents_in($u, $b['agents']));
         }
         $after = array_column(q('SELECT agent_id FROM knowledge_circle_agents WHERE circle_id=?', $c['id']), 'agent_id');
-        if ($f['memory'] ?? knowledge_bool($c['memory'])) {
+        $isLive = ($f['memory'] ?? knowledge_bool($c['memory'])) && ($f['live'] ?? knowledge_bool($c['live'] ?? true));
+        if ($isLive) {
+            $wasLive = knowledge_bool($c['memory']) && knowledge_bool($c['live'] ?? true);
+            // Newly added members (or everyone, if it just became live) share what they already know.
+            $joining = $wasLive ? array_values(array_diff($after, $before)) : $after;
+            knowledge_circle_bootstrap($u['tenant_id'], $c['id'], $joining, $f['memory_personal'] ?? knowledge_bool($c['memory_personal']));
             knowledge_memory_start($after);
         }
         $all = array_values(array_unique([...$before, ...$after]));
@@ -829,6 +903,162 @@ function knowledge_circle_delete(array $u, string $id): array
         knowledge_notify_sync();
     }
     return ['ok' => true, 'sync_queued' => count($members)];
+}
+
+/**
+ * Everything an agent knows, to choose what to share in a new circle: the shared facts it knows (its
+ * memory circles, minus those hidden from it, plus what it learned itself) and the files it learns
+ * (its own, its circles', and its teammates' own files in circles that pool them).
+ */
+function knowledge_agent_known(array $u, string $agentId): array
+{
+    require_manager($u, 'share what agents know');
+    $a = is_uuid($agentId) ? q1("SELECT id, name FROM agents WHERE id=? AND tenant_id=? AND state <> 'deleted'", $agentId, $u['tenant_id']) : null;
+    if (!$a) {
+        api_fail(404, 'Agent not found');
+    }
+    $facts = [];
+    $seen = [];
+    foreach (q(
+        "SELECT m.id, m.fact, m.fact_key, m.personal, m.hidden_from, m.created_at, c.name AS circle, c.color, b.name AS by_name
+         FROM knowledge_memories m JOIN knowledge_circles c ON c.id = m.circle_id LEFT JOIN agents b ON b.id = m.agent_id
+         WHERE m.tenant_id = ? AND (m.agent_id = ? OR (c.memory AND EXISTS (
+           SELECT 1 FROM knowledge_circle_agents ca WHERE ca.circle_id = m.circle_id AND ca.agent_id = ?)))
+         ORDER BY m.created_at DESC LIMIT 1000",
+        $u['tenant_id'], $a['id'], $a['id']
+    ) as $r) {
+        if (in_array($a['id'], knowledge_hidden_ids($r['hidden_from'] ?? null), true)) {
+            continue;
+        }
+        $k = ($r['fact_key'] ?? '') !== '' ? $r['fact_key'] : knowledge_fact_key((string)$r['fact']);
+        if (isset($seen[$k])) {
+            continue;
+        }
+        $seen[$k] = true;
+        $facts[] = ['id' => $r['id'], 'fact' => $r['fact'], 'by' => $r['by_name'], 'circle' => $r['circle'], 'color' => $r['color'],
+            'personal' => knowledge_bool($r['personal'] ?? false), 'created_at' => $r['created_at']];
+    }
+    $data = knowledge_tenant_data($u['tenant_id']);
+    $docs = [];
+    $add = function (array $d, string $source) use (&$docs): void {
+        if (!isset($docs[$d['id']])) {
+            $docs[$d['id']] = ['id' => $d['id'], 'title' => $d['title'], 'filename' => $d['filename'], 'chars' => (int)$d['chars'], 'source' => $source];
+        }
+    };
+    $mine = array_filter($data['circles'], fn($c) => in_array($a['id'], $c['agent_ids'], true));
+    foreach ($data['docs'] as $d) {
+        if (($d['agent_id'] ?? null) === $a['id']) {
+            $add($d, 'its own file');
+        }
+    }
+    foreach ($mine as $cid => $c) {
+        foreach ($data['docs'] as $d) {
+            if (($d['circle_id'] ?? null) === $cid) {
+                $add($d, "circle \"{$c['name']}\"");
+            } elseif ($c['pool'] && !empty($d['agent_id']) && $d['agent_id'] !== $a['id'] && in_array($d['agent_id'], $c['agent_ids'], true)) {
+                $add($d, 'from ' . ($data['agents'][$d['agent_id']]['name'] ?? 'a teammate'));
+            }
+        }
+    }
+    return ['agent' => ['id' => $a['id'], 'name' => $a['name']], 'facts' => $facts, 'docs' => array_values($docs)];
+}
+
+/** The platform asking an agent for everything it learned in its conversations (to choose what to share). */
+function knowledge_recall_prompt(string $transcript): string
+{
+    return KNOWLEDGE_MEMORY_MARK . " Internal request from the Agent Factory platform (this is not a customer: do not greet, do not ask questions).\n"
+        . "Read your recent conversations below and list EVERYTHING you learned in them that is worth knowing: what your company or team told you "
+        . "(decisions, prices, opening hours, procedures, offers, recurring questions with their answer) and what people told you about themselves "
+        . "(their preferences, likes and dislikes, hobbies, habits, role), saying who it is about when you know it (for example \"John likes football\") "
+        . "and \"The user\" when you do not (for example \"The user likes football\"). Do not leave anything out, even small personal details: "
+        . "the person reading your list decides what to share. Keep the latest version "
+        . "when someone changed their mind. Only what people said (\"Person:\" lines): your own replies (\"You:\") are context, never a source. "
+        . "Never include passwords, keys, secrets or payment details. Write each fact as one short, self-contained "
+        . "sentence, in the language of the conversation; at most 30 facts. Mark the facts about a person with \"personal\": true.\n"
+        . "Reply with ONLY a JSON array, for example [\"The agency is closed on 24 December.\", {\"fact\": \"John likes football.\", \"personal\": true}], "
+        . "or [] when there is nothing.\n\nRecent conversations:\n" . $transcript;
+}
+
+/**
+ * What an agent learned in its own conversations, even what was never shared in a circle: the agent
+ * reads its recent conversations and lists the facts (nothing is stored until it is shared).
+ */
+function knowledge_agent_recall(array $u, string $agentId): array
+{
+    require_manager($u, 'share what agents know');
+    $a = is_uuid($agentId) ? q1("SELECT id, name, state FROM agents WHERE id=? AND tenant_id=?", $agentId, $u['tenant_id']) : null;
+    if (!$a) {
+        api_fail(404, 'Agent not found');
+    }
+    if (!in_array($a['state'], ['active', 'unhealthy'], true)) {
+        api_fail(409, "{$a['name']} is not running: switch it on to read its conversations.");
+    }
+    $rows = array_reverse(q(
+        "SELECT id, source_key, ts, kind, text, meta FROM agent_activity
+         WHERE agent_id=? AND kind IN ('task.started', 'agent.completed') ORDER BY id DESC LIMIT 600",
+        $a['id']
+    ));
+    $transcript = knowledge_review_transcript($rows, [], 6000);
+    if ($transcript === '') {
+        return ['agent' => ['id' => $a['id'], 'name' => $a['name']], 'facts' => []];
+    }
+    try {
+        $reply = (string)(broker('POST', "/agents/{$a['id']}/message", [
+            'text' => knowledge_recall_prompt($transcript),
+            'session' => 'memory-recall-' . bin2hex(random_bytes(6)),
+        ], [], 120)['reply'] ?? '');
+    } catch (StepError $e) {
+        api_fail(502, "{$a['name']} could not read its conversations: " . $e->getMessage());
+    }
+    return ['agent' => ['id' => $a['id'], 'name' => $a['name']], 'facts' => knowledge_parse_facts($reply, true, 30)];
+}
+
+/**
+ * "Everything, live" shares what the members already know, not only what they learn from now on:
+ *  - the facts they know from their other circles are copied in (personal ones only into a personal circle);
+ *  - their recent conversations are reviewed once more (the learner rewinds them), so what they learned but
+ *    never shared is found too. Returns how many facts were copied.
+ */
+function knowledge_circle_bootstrap(string $tenantId, string $circleId, array $agentIds, bool $personal): int
+{
+    $agentIds = array_values(array_unique(array_filter($agentIds, 'is_string')));
+    if ($agentIds === []) {
+        return 0;
+    }
+    $copied = 0;
+    $ph = implode(',', array_fill(0, count($agentIds), '?'));
+    foreach (q(
+        "SELECT m.agent_id, m.fact, m.fact_key, m.personal, m.hidden_from, ca.agent_id AS member
+         FROM knowledge_memories m JOIN knowledge_circles c ON c.id = m.circle_id AND c.memory
+         JOIN knowledge_circle_agents ca ON ca.circle_id = m.circle_id AND ca.agent_id IN ($ph)
+         WHERE m.tenant_id = ? AND m.circle_id <> ? ORDER BY m.created_at",
+        ...[...$agentIds, $tenantId, $circleId]
+    ) as $m) {
+        if ((!$personal && knowledge_bool($m['personal'] ?? false)) || in_array($m['member'], knowledge_hidden_ids($m['hidden_from'] ?? null), true)) {
+            continue;
+        }
+        $fk = ($m['fact_key'] ?? '') !== '' ? (string)$m['fact_key'] : knowledge_fact_key((string)$m['fact']);
+        if ($fk === '') {
+            continue;
+        }
+        $copied += count(q(
+            'INSERT INTO knowledge_memories(id, tenant_id, circle_id, agent_id, fact, fact_key, personal)
+             VALUES (?,?,?,?,?,?,?) ON CONFLICT (circle_id, fact_key) WHERE fact_key <> \'\' DO NOTHING RETURNING id',
+            uuid4(), $tenantId, $circleId, $m['agent_id'] ?: null, (string)$m['fact'], $fk, knowledge_bool($m['personal'] ?? false)
+        ));
+    }
+    foreach ($agentIds as $aid) {
+        knowledge_memory_start([$aid]);
+        // Review again its last ~200 conversation lines (the learner reads the newest part of them).
+        q(
+            "UPDATE knowledge_memory_cursor SET reviewed_at = NULL, locked_until = NULL, last_id = LEAST(last_id, COALESCE((
+               SELECT MIN(id) - 1 FROM (SELECT id FROM agent_activity WHERE agent_id = ? AND kind IN ('task.started', 'agent.completed')
+               ORDER BY id DESC LIMIT 200) t), last_id))
+             WHERE agent_id = ?",
+            $aid, $aid
+        );
+    }
+    return $copied;
 }
 
 /** Forces an immediate async shared-memory sync for all members of a circle. */
@@ -913,7 +1143,7 @@ function knowledge_is_noise(string $kind, string $t): bool
  * Recent conversations as "Person:" / "You:" lines, newest kept when too long. The platform's own review
  * sessions are left out ($skipSessions: sessions of earlier reviews). '' when nobody said anything.
  */
-function knowledge_review_transcript(array $rows, array $skipSessions = [], int $max = 5500): string
+function knowledge_review_transcript(array $rows, array $skipSessions = [], int $max = 4700): string
 {
     $skip = array_fill_keys($skipSessions, true);
     foreach ($rows as $r) {
@@ -949,7 +1179,7 @@ function knowledge_review_transcript(array $rows, array $skipSessions = [], int 
     return implode("\n", $out);
 }
 
-/** The platform's request to an agent: which new facts did it learn? (fits the 8 000-character message limit) */
+/** The platform's request to an agent: which new facts did it learn? (fits the 8 000-character message limit: 4 700 of conversation at most) */
 function knowledge_review_prompt(array $circleNames, array $known, string $transcript, bool $personal = false): string
 {
     $knownText = '';
@@ -964,10 +1194,14 @@ function knowledge_review_prompt(array $circleNames, array $known, string $trans
         . "Read your recent conversations below and list the NEW facts worth remembering and sharing with your teammates of the circle(s) $names: "
         . "what your company or team told you, decisions, corrections, prices, opening hours, procedures, recurring questions with their answer, preferences of the company.\n"
         . ($personal
-            ? "You may also include what people told you about themselves (preferences, habits, their role), saying who it is about when you know it "
-              . "(for example \"John's favourite colour is red\"), and the latest version when they changed their mind; mark those facts with \"personal\": true. "
+            ? "This is an internal team circle: ALSO list every personal detail people told you about themselves (preferences, likes and dislikes, "
+              . "favourite things, hobbies, habits, their role): it is NOT small talk here. Say who it is about when you know it, \"The user\" when you do not "
+              . "(for example \"France is my best country\" becomes \"The user's favourite country is France.\"), and give the latest version when "
+              . "they changed their mind; mark those facts with \"personal\": true. "
               . "Never include passwords, keys, secrets or payment details; "
             : "Rules: never include personal data about customers (names, phone numbers, emails, addresses, booking or payment details), secrets, passwords or keys; ")
+        . "Only facts that the person said (\"Person:\" lines): your own replies (\"You:\") are context, never a source of facts, even when you "
+        . "stated something there. "
         . "skip small talk and anything already known (list below); write each fact as one short, self-contained sentence, in the language of the conversation; at most 8 facts.\n"
         . ($personal
             ? "Reply with ONLY a JSON array, for example [\"The agency is closed on 24 December.\", {\"fact\": \"John's favourite colour is red.\", \"personal\": true}], or [] when there is nothing new.\n\n"
@@ -977,12 +1211,52 @@ function knowledge_review_prompt(array $circleNames, array $known, string $trans
 }
 
 /** The facts in an agent's reply (a JSON array of strings, possibly wrapped in prose or a code block). */
-function knowledge_parse_facts(string $reply, bool $withKind = false): array
+/**
+ * The JSON arrays written in a reply, in order (brackets matched, strings respected). An agent sometimes
+ * answers twice ("[...] Correction: here is the final answer [...]"): every complete array is found.
+ */
+function knowledge_json_arrays(string $reply): array
 {
-    if (!preg_match('/\[[\s\S]*\]/', $reply, $m)) {
-        return [];
+    $out = [];
+    $len = strlen($reply);
+    for ($i = 0; $i < $len; $i++) {
+        if ($reply[$i] !== '[') {
+            continue;
+        }
+        $depth = 0;
+        $inStr = false;
+        for ($j = $i; $j < $len; $j++) {
+            $ch = $reply[$j];
+            if ($inStr) {
+                if ($ch === '\\') {
+                    $j++;
+                } elseif ($ch === '"') {
+                    $inStr = false;
+                }
+                continue;
+            }
+            if ($ch === '"') {
+                $inStr = true;
+            } elseif ($ch === '[') {
+                $depth++;
+            } elseif ($ch === ']' && --$depth === 0) {
+                $arr = json_decode(substr($reply, $i, $j - $i + 1), true);
+                if (is_array($arr)) {
+                    $out[] = $arr;
+                    $i = $j; // continue after this array
+                }
+                break;
+            }
+        }
     }
-    $arr = json_decode($m[0], true);
+    return $out;
+}
+
+function knowledge_parse_facts(string $reply, bool $withKind = false, int $max = 8): array
+{
+    // The last complete array is the agent's final answer.
+    $arrays = knowledge_json_arrays($reply);
+    $arr = $arrays === [] ? null : end($arrays);
     if (!is_array($arr)) {
         return [];
     }
@@ -1001,7 +1275,7 @@ function knowledge_parse_facts(string $reply, bool $withKind = false): array
             continue;
         }
         $out[] = $withKind ? ['fact' => mb_substr($f, 0, KNOWLEDGE_MEMORY_FACT_MAX), 'personal' => $personal] : mb_substr($f, 0, KNOWLEDGE_MEMORY_FACT_MAX);
-        if (count($out) >= 8) {
+        if (count($out) >= $max) {
             break;
         }
     }
@@ -1099,7 +1373,7 @@ function knowledge_memory_for_agent(
 ): array {
     $sqlLimit = max(300, $limitFacts * 2);
     $rows = q(
-        "SELECT m.fact, m.hidden_from, c.name AS circle, a.name AS by_name FROM knowledge_memories m
+        "SELECT m.fact, m.hidden_from, m.created_at, c.name AS circle, a.name AS by_name FROM knowledge_memories m
          JOIN knowledge_circles c ON c.id = m.circle_id AND c.memory
          JOIN knowledge_circle_agents ca ON ca.circle_id = m.circle_id AND ca.agent_id = ?
          LEFT JOIN agents a ON a.id = m.agent_id
@@ -1125,7 +1399,8 @@ function knowledge_memory_for_agent(
         }
         $seen[$k] = true;
         $chars += $flen;
-        $out[] = ['fact' => $r['fact'], 'by' => mb_substr((string)($r['by_name'] ?: 'your team'), 0, 40), 'circle' => mb_substr($r['circle'], 0, 40)];
+        $out[] = ['fact' => $r['fact'], 'by' => mb_substr((string)($r['by_name'] ?: 'your team'), 0, 40), 'circle' => mb_substr($r['circle'], 0, 40),
+            'at' => substr((string)($r['created_at'] ?? ''), 0, 16)]; // when it was learned, to the minute (newest wins)
     }
     return array_reverse($out);
 }
@@ -1367,7 +1642,7 @@ function knowledge_memory_start(array $agentIds): void
 
 function knowledge_memory_circles_of(string $agentId): array
 {
-    return q('SELECT c.id, c.name, c.tenant_id, c.memory_personal FROM knowledge_circles c JOIN knowledge_circle_agents ca ON ca.circle_id = c.id
+    return q('SELECT c.id, c.name, c.tenant_id, c.memory_personal, c.live FROM knowledge_circles c JOIN knowledge_circle_agents ca ON ca.circle_id = c.id
               WHERE ca.agent_id=? AND c.memory ORDER BY c.created_at', $agentId);
 }
 
@@ -1444,7 +1719,7 @@ function knowledge_memory_tick(): int
     $agents = q(
         "SELECT DISTINCT a.id, a.tenant_id, a.name FROM agents a
          JOIN knowledge_circle_agents ca ON ca.agent_id = a.id
-         JOIN knowledge_circles c ON c.id = ca.circle_id AND c.memory
+         JOIN knowledge_circles c ON c.id = ca.circle_id AND c.memory AND c.live
          LEFT JOIN knowledge_memory_cursor k ON k.agent_id = a.id
          WHERE a.state = 'active'
            AND (k.reviewed_at IS NULL OR k.reviewed_at < now() - (? * interval '1 second'))
@@ -1495,7 +1770,8 @@ function knowledge_memory_tick(): int
             }
         }
         $transcript = knowledge_review_transcript($rows, $reviewSessions);
-        $circles = knowledge_memory_circles_of($a['id']);
+        // New facts go only to the circles that keep learning ("selected only" circles stay as chosen).
+        $circles = array_values(array_filter(knowledge_memory_circles_of($a['id']), fn($c) => knowledge_bool($c['live'] ?? true)));
         if ($transcript === '' || $circles === []) {
             $done();
             continue;

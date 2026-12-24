@@ -191,6 +191,8 @@ CREATE INDEX IF NOT EXISTS knowledge_docs_tenant ON knowledge_docs (tenant_id);
 ALTER TABLE knowledge_circles ADD COLUMN IF NOT EXISTS memory boolean NOT NULL DEFAULT false;
 -- Internal teams only: also share what people say about themselves (off: business knowledge only).
 ALTER TABLE knowledge_circles ADD COLUMN IF NOT EXISTS memory_personal boolean NOT NULL DEFAULT false;
+-- Live: the circle keeps learning from its members' conversations. Off: only the facts and files chosen when it was made.
+ALTER TABLE knowledge_circles ADD COLUMN IF NOT EXISTS live boolean NOT NULL DEFAULT true;
 CREATE TABLE IF NOT EXISTS knowledge_memories (
   id uuid PRIMARY KEY, tenant_id uuid NOT NULL, circle_id uuid NOT NULL, agent_id uuid, fact text NOT NULL,
   created_by uuid, created_at timestamptz NOT NULL DEFAULT now());

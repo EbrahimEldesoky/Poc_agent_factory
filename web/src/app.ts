@@ -4885,7 +4885,7 @@ interface KnAgent {
 }
 interface KnFact { id: string; fact: string; by: string | null; hidden_from?: string[]; created_at: string }
 interface KnCircle {
-  id: string; name: string; color: string; pool: boolean; memory: boolean; memory_personal: boolean; agents: {id: string; name: string}[]; docs: KnDoc[];
+  id: string; name: string; color: string; pool: boolean; memory: boolean; memory_personal: boolean; live?: boolean; agents: {id: string; name: string}[]; docs: KnDoc[];
   facts: KnFact[]; facts_total: number; sync?: {synced: number; pending: number; error: number};
 }
 interface KnOverview {
@@ -4904,6 +4904,29 @@ let knFactVisOpen: string | null = null; // fact id whose per-agent visibility c
 const knImportSelected = new Set<string>(); // shared memory fact ids to copy into a newly created circle
 let knImportAgent: string | null = null; // agent id whose known facts are currently expanded
 let knImportFilter = '';
+const knImportDocs = new Set<string>(); // knowledge file ids to copy into a newly created circle
+let knImportMode: 'selected' | 'live' = 'selected'; // share only what is ticked, or everything live
+/** What each agent knows (loaded when its chip is clicked). */
+interface KnKnown {
+  facts: {id: string; fact: string; by: string | null; circle: string; color: string; personal: boolean}[];
+  docs: {id: string; title: string; filename: string; chars: number; source: string}[];
+}
+const knKnown = new Map<string, KnKnown | 'loading' | {error: string}>();
+/** What each agent recalled from its own conversations (read on demand). */
+type KnRecalled = {fact: string; personal: boolean}[];
+const knRecall = new Map<string, KnRecalled | 'loading' | {error: string}>();
+/** Recalled facts ticked for the new circle, by "agentId|fact". */
+const knImportNew = new Map<string, {fact: string; agent_id: string; personal: boolean}>();
+const knResetImport = (): void => {
+  knImportSelected.clear();
+  knImportDocs.clear();
+  knImportNew.clear();
+  knRecall.clear();
+  knImportAgent = null;
+  knImportFilter = '';
+  knImportMode = 'selected';
+  knKnown.clear();
+};
 const knBusy = new Map<string, string>(); // target -> what is happening
 
 const knColor = (c: string): string => KN_COLORS[c] ?? KN_COLORS.violet;
@@ -5121,11 +5144,13 @@ function knMemoryBlock(c: KnCircle, manage: boolean): string {
   const sync = c.sync;
   const syncBadge = sync && (sync.pending > 0 || sync.error > 0)
     ? `<span class="kn-badge ${sync.error > 0 ? 'bad' : 'warn'}">${sync.error > 0 ? `${sync.error} retrying` : `syncing ${sync.pending}`}</span>`
-    : `<span class="kn-live">live</span>`;
+    : (c.live === false ? '<span class="kn-badge">selected only</span>' : `<span class="kn-live">live</span>`);
   return `<div class="kn-memory">
     <h4>🧠 Shared memory ${syncBadge}${manage && sync && (sync.pending > 0 || sync.error > 0) ? ` <button type="button" class="link-btn small" data-kn-circle-sync="${esc(c.id)}">Retry sync</button>` : ''}</h4>
     <p class="small kn-mem-scope">${c.memory_personal ? '👥 Internal team: also what people say about themselves' : '🏢 Business knowledge only (nothing personal about customers)'}</p>
-    <p class="muted small">What ${c.agents.length > 1 ? 'these agents learn' : 'this agent learns'} in conversations is shared asynchronously with the others in parallel within seconds, without restarting them.</p>
+    <p class="muted small">${c.live === false
+      ? 'Only the facts and files chosen for this circle are shared with its members; nothing new is learned from conversations.'
+      : `What ${c.agents.length > 1 ? 'these agents learn' : 'this agent learns'} in conversations is shared asynchronously with the others in parallel within seconds, without restarting them.`}</p>
     <ul class="kn-facts">${facts || '<li class="muted small">Nothing learned yet. Talk to one of these agents: the others will know it soon.</li>'}</ul>
     ${c.facts_total > c.facts.length ? `<p class="muted small">… and ${c.facts_total - c.facts.length} older facts.</p>` : ''}
     ${manage ? `<form class="kn-fact-form" data-kn-fact-form="${esc(c.id)}">
@@ -5138,122 +5163,181 @@ function renderKnAgents(): void {
   // Replaced by the embedded Fine Tuning section (#kn-ft-section) below Circles.
 }
 
-interface KnImportFact { id: string; fact: string; by: string | null; circleName: string; circleColor: string }
-
-/** Collects all shared memory facts from existing circles so a new circle can import any (or all) of them. */
-function knAllCircleFacts(d: KnOverview): KnImportFact[] {
-  const out: KnImportFact[] = [];
-  for (const ci of d.circles) {
-    for (const f of ci.facts) {
-      out.push({id: f.id, fact: f.fact, by: f.by, circleName: ci.name, circleColor: ci.color});
-    }
-  }
-  return out;
+/** What an agent knows, once loaded (null while loading or if it failed). */
+function knKnownOf(agentId: string): KnKnown | null {
+  const k = knKnown.get(agentId);
+  return k && k !== 'loading' && !('error' in k) ? k : null;
 }
 
-/** Facts that a specific agent knows (all facts in its circles that are not hidden from it). */
-function knFactsForAgent(d: KnOverview, agentId: string): KnImportFact[] {
-  const seen = new Set<string>();
-  const out: KnImportFact[] = [];
-  const agent = d.agents.find((a) => a.id === agentId);
-  for (const ci of d.circles) {
-    const isMember = ci.agents.some((a) => a.id === agentId);
-    for (const f of ci.facts) {
-      const hidden = f.hidden_from ?? [];
-      if (hidden.includes(agentId)) continue;
-      if (!isMember && !(agent && f.by === agent.name)) continue;
-      if (seen.has(f.id)) continue;
-      seen.add(f.id);
-      out.push({id: f.id, fact: f.fact, by: f.by, circleName: ci.name, circleColor: ci.color});
-    }
+async function knLoadKnown(agentId: string): Promise<void> {
+  if (knKnown.has(agentId) && knKnown.get(agentId) !== 'loading' && !('error' in (knKnown.get(agentId) as object))) return;
+  knKnown.set(agentId, 'loading');
+  try {
+    knKnown.set(agentId, await api<KnKnown>(`/knowledge/agents/${encodeURIComponent(agentId)}/known`));
+  } catch (e) {
+    knKnown.set(agentId, {error: (e as Error).message});
   }
-  return out;
 }
 
-function knImportListHtml(facts: KnImportFact[]): string {
+function knImportListHtml(agentId: string): string {
+  const k = knKnownOf(agentId);
   const q = knImportFilter.trim().toLowerCase();
-  const visible = q ? facts.filter((f) => f.fact.toLowerCase().includes(q) || f.circleName.toLowerCase().includes(q) || (f.by ?? '').toLowerCase().includes(q)) : facts;
-  if (visible.length === 0) {
-    return '<p class="muted small kn-import-empty">No matching facts.</p>';
-  }
-  return visible.map((f) => `<label class="kn-import-opt">
+  if (!k) return '';
+  if (!k.docs.length && !k.facts.length) return knRecallHtml(agentId);
+  const docs = q ? k.docs.filter((d) => d.title.toLowerCase().includes(q) || d.source.toLowerCase().includes(q)) : k.docs;
+  const facts = q ? k.facts.filter((f) => f.fact.toLowerCase().includes(q) || f.circle.toLowerCase().includes(q) || (f.by ?? '').toLowerCase().includes(q)) : k.facts;
+  if (!docs.length && !facts.length && q) return `<p class="muted small kn-import-empty">Nothing matches.</p>${knRecallHtml(agentId)}`;
+  const docHtml = docs.map((d) => `<label class="kn-import-opt">
+    <input type="checkbox" name="import_doc_ids" value="${esc(d.id)}" ${knImportDocs.has(d.id) ? 'checked' : ''}>
+    <span class="kn-import-body">
+      <span class="kn-import-text">📄 ${esc(d.title)}</span>
+      <span class="kn-import-meta"><span>${esc(d.source)}</span><span>${knChars(d.chars)}</span></span>
+    </span>
+  </label>`).join('');
+  const factHtml = facts.map((f) => `<label class="kn-import-opt">
     <input type="checkbox" name="import_memory_ids" value="${esc(f.id)}" ${knImportSelected.has(f.id) ? 'checked' : ''}>
     <span class="kn-import-body">
       <span class="kn-import-text">${esc(f.fact)}</span>
       <span class="kn-import-meta">
-        <span class="kn-import-circle" style="--kn-c:${knColor(f.circleColor)}">● ${esc(f.circleName)}</span>
-        <span>${f.by ? `learned by ${esc(f.by)}` : 'added by your team'}</span>
+        <span class="kn-import-circle" style="--kn-c:${knColor(f.color)}">● ${esc(f.circle)}</span>
+        <span>${f.by ? `learned by ${esc(f.by)}` : 'added by your team'}${f.personal ? ' · personal' : ''}</span>
       </span>
     </span>
   </label>`).join('');
+  return `${docs.length ? `<p class="kn-import-group">Files <span class="muted small">(${docs.length})</span></p>${docHtml}` : ''}
+    ${facts.length ? `<p class="kn-import-group">Shared facts <span class="muted small">(${facts.length})</span></p>${factHtml}` : ''}
+    ${knRecallHtml(agentId)}`;
 }
 
-function knImportAgentChipsHtml(d: KnOverview): string {
-  const items = d.agents.map((a) => ({id: a.id, name: a.name, facts: knFactsForAgent(d, a.id)}));
-  if (items.length === 0) return '';
-  return items.map((item) => {
-    const empty = item.facts.length === 0;
-    const active = !empty && knImportAgent === item.id;
-    const selCount = item.facts.filter((f) => knImportSelected.has(f.id)).length;
-    return `<button type="button" class="kn-import-agent${active ? ' active' : ''}${selCount > 0 ? ' has-sel' : ''}${empty ? ' empty' : ''}" data-kn-import-agent="${esc(item.id)}" aria-pressed="${active ? 'true' : 'false'}"${empty ? ' disabled title="No shared facts yet"' : ''}>
-      <span class="kn-import-agent-name">${esc(item.name)}</span>
-      <span class="kn-import-agent-cnt">${selCount > 0 ? `${selCount}/${item.facts.length}` : `${item.facts.length}`}</span>
-    </button>`;
-  }).join('');
+/** "From its conversations": what the agent learned talking to people, even what was never shared. */
+function knRecallHtml(agentId: string): string {
+  const r = knRecall.get(agentId);
+  const name = knData?.agents.find((a) => a.id === agentId)?.name ?? 'this agent';
+  const q = knImportFilter.trim().toLowerCase();
+  let body: string;
+  if (!r) {
+    body = `<button type="button" class="btn small" data-kn-recall="${esc(agentId)}">📖 Read ${esc(name)}'s conversations</button>
+      <span class="muted small">${esc(name)} lists everything it learned talking to people (also what they said about themselves). Takes a few seconds.</span>`;
+  } else if (r === 'loading') {
+    body = `<span class="muted small">${esc(name)} is reading its conversations…</span>`;
+  } else if ('error' in r) {
+    body = `<span class="small">${esc(r.error)}</span> <button type="button" class="link-btn small" data-kn-recall="${esc(agentId)}">Try again</button>`;
+  } else if (!r.length) {
+    body = `<span class="muted small">Nothing learned in its recent conversations.</span> <button type="button" class="link-btn small" data-kn-recall="${esc(agentId)}">Read again</button>`;
+  } else {
+    const shown = q ? r.filter((f) => f.fact.toLowerCase().includes(q)) : r;
+    body = shown.map((f) => {
+      const key = `${agentId}|${f.fact}`;
+      return `<label class="kn-import-opt">
+        <input type="checkbox" name="import_new" value="${esc(key)}" data-personal="${f.personal ? '1' : ''}" ${knImportNew.has(key) ? 'checked' : ''}>
+        <span class="kn-import-body">
+          <span class="kn-import-text">${esc(f.fact)}</span>
+          <span class="kn-import-meta"><span>from ${esc(name)}'s conversations${f.personal ? ' · personal' : ''}</span></span>
+        </span>
+      </label>`;
+    }).join('') || '<p class="muted small kn-import-empty">Nothing matches.</p>';
+  }
+  const n = r && r !== 'loading' && !('error' in r) ? r.length : null;
+  return `<p class="kn-import-group">From its conversations ${n !== null ? `<span class="muted small">(${n})</span>` : ''}</p><div class="kn-recall">${body}</div>`;
+}
+
+async function knLoadRecall(agentId: string): Promise<void> {
+  knRecall.set(agentId, 'loading');
+  try {
+    const out = await api<{facts: KnRecalled}>(`/knowledge/agents/${encodeURIComponent(agentId)}/recall`, {method: 'POST', body: {}});
+    knRecall.set(agentId, out.facts);
+  } catch (e) {
+    knRecall.set(agentId, {error: (e as Error).message});
+  }
+}
+
+const knRecalledOf = (agentId: string): KnRecalled => {
+  const r = knRecall.get(agentId);
+  return r && r !== 'loading' && !('error' in r) ? r : [];
+};
+
+/** Count on an agent's card: what is ticked of what it knows (once its list was opened). */
+function knAgentBadgeText(agentId: string): string {
+  const k = knKnownOf(agentId);
+  if (!k) return '';
+  const rec = knRecalledOf(agentId);
+  const total = k.facts.length + k.docs.length + rec.length;
+  const sel = k.facts.filter((f) => knImportSelected.has(f.id)).length + k.docs.filter((x) => knImportDocs.has(x.id)).length
+    + rec.filter((f) => knImportNew.has(`${agentId}|${f.fact}`)).length;
+  return sel > 0 ? `${sel}/${total}` : String(total);
+}
+
+/** Opens an agent's list (what it knows) under the agent cards, loading it the first time. */
+function knOpenAgent(agentId: string | null): void {
+  const d = knData;
+  if (!d) return;
+  knImportAgent = agentId;
+  knImportFilter = '';
+  knImportSyncUi(d);
+  if (agentId && !knKnownOf(agentId)) void knLoadKnown(agentId).then(() => knImportSyncUi(d));
 }
 
 function knImportPanelHtml(d: KnOverview): string {
   if (!knImportAgent) return '';
   const agent = d.agents.find((a) => a.id === knImportAgent);
   if (!agent) return '';
-  const facts = knFactsForAgent(d, agent.id);
-  if (facts.length === 0) return '';
-  const allAgentSel = facts.every((f) => knImportSelected.has(f.id));
+  const raw = knKnown.get(agent.id);
+  const head = (extra: string) => `<div class="kn-import-panel-head">
+      <span class="kn-import-panel-title">What <b>${esc(agent.name)}</b> knows ${extra}</span>
+      <div class="kn-import-actions">${raw && raw !== 'loading' && !('error' in raw) && (raw.facts.length + raw.docs.length + knRecalledOf(agent.id).length) ? `<button type="button" class="btn small" data-kn-import-agent-all="${esc(agent.id)}">${knAgentAllSelected(agent.id) ? 'Clear' : 'Select all'}</button>` : ''}
+        <button type="button" class="kn-doc-x" data-kn-import-close aria-label="Close">✕</button></div>
+    </div>`;
+  if (!raw || raw === 'loading') return `<div class="kn-import-panel">${head('')}<p class="muted small kn-import-empty">Loading…</p></div>`;
+  if ('error' in raw) return `<div class="kn-import-panel">${head('')}<p class="small kn-import-empty">${esc(raw.error)}</p></div>`;
+  const n = raw.facts.length + raw.docs.length + knRecalledOf(agent.id).length;
   return `<div class="kn-import-panel">
-    <div class="kn-import-panel-head">
-      <span class="kn-import-panel-title"><b>${esc(agent.name)}</b>'s facts <span class="muted small">(${facts.length})</span></span>
-      <div class="kn-import-actions">
-        <button type="button" class="btn small" data-kn-import-agent-all="${esc(agent.id)}">${allAgentSel ? 'Clear' : 'Select all'}</button>
-        <button type="button" class="kn-doc-x" data-kn-import-close aria-label="Close">✕</button>
-      </div>
-    </div>
-    ${facts.length > 5 ? `<input type="search" class="kn-import-search" id="kn-import-search" value="${esc(knImportFilter)}" placeholder="Filter ${esc(agent.name)}'s facts…">` : ''}
-    <div class="kn-import-list" id="kn-import-list">${knImportListHtml(facts)}</div>
+    ${head(`<span class="muted small">(${knPlural(raw.docs.length, 'file')} · ${knPlural(raw.facts.length + knRecalledOf(agent.id).length, 'fact')})</span>`)}
+    ${n > 5 ? `<input type="search" class="kn-import-search" id="kn-import-search" value="${esc(knImportFilter)}" placeholder="Filter what ${esc(agent.name)} knows…">` : ''}
+    <div class="kn-import-list" id="kn-import-list">${knImportListHtml(agent.id)}</div>
   </div>`;
 }
 
+const knPlural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+const knSelectedText = (): string => `${knPlural(knImportDocs.size, 'file')} · ${knPlural(knImportSelected.size + knImportNew.size, 'fact')} selected`;
+
+function knAgentAllSelected(agentId: string): boolean {
+  const k = knKnownOf(agentId);
+  const rec = knRecalledOf(agentId);
+  return !!k && (k.facts.length + k.docs.length + rec.length) > 0 && k.facts.every((f) => knImportSelected.has(f.id))
+    && k.docs.every((x) => knImportDocs.has(x.id)) && rec.every((f) => knImportNew.has(`${agentId}|${f.fact}`));
+}
+
 function knImportSyncUi(d: KnOverview): void {
-  const all = knAllCircleFacts(d);
   const cnt = document.getElementById('kn-import-count');
-  if (cnt) cnt.textContent = `${knImportSelected.size} / ${all.length} selected`;
-  const allBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-all]');
-  if (allBtn) allBtn.textContent = all.length > 0 && all.every((x) => knImportSelected.has(x.id)) ? 'Clear all' : 'Select all';
-  const chips = document.getElementById('kn-import-agents');
-  if (chips) chips.innerHTML = knImportAgentChipsHtml(d);
-  if (knImportAgent) {
-    const facts = knFactsForAgent(d, knImportAgent);
-    const agentAllBtn = document.querySelector<HTMLButtonElement>('[data-kn-import-agent-all]');
-    if (agentAllBtn) agentAllBtn.textContent = facts.length > 0 && facts.every((f) => knImportSelected.has(f.id)) ? 'Clear' : 'Select all';
+  if (cnt) cnt.textContent = knSelectedText();
+  // Agent cards: which one is open, and how much is ticked in each.
+  document.querySelectorAll<HTMLElement>('#kn-circle-form .kn-pick-opt[data-kn-member]').forEach((card) => {
+    const id = card.dataset.knMember ?? '';
+    card.classList.toggle('kn-pick-active', knImportAgent === id);
+    const badge = card.querySelector<HTMLElement>('.kn-pick-cnt');
+    if (badge) {
+      const t = knAgentBadgeText(id);
+      badge.textContent = t;
+      badge.hidden = t === '';
+      badge.classList.toggle('has-sel', t.includes('/'));
+    }
+  });
+  const wrap = document.getElementById('kn-import-panel-wrap');
+  if (wrap && !document.getElementById('kn-import-search')?.matches(':focus')) wrap.innerHTML = knImportPanelHtml(d);
+  const share = document.querySelector<HTMLButtonElement>('#kn-circle-form button[type=submit]');
+  if (share && knEditCircle === 'new') {
+    const n = knImportDocs.size + knImportSelected.size + knImportNew.size;
+    share.textContent = knImportMode === 'selected' ? (n ? `Share ${n} selected` : 'Share') : 'Create and share live';
   }
 }
 
-function knImportSectionHtml(d: KnOverview): string {
-  const all = knAllCircleFacts(d);
-  if (all.length === 0) return '';
-  const allSelected = all.length > 0 && all.every((f) => knImportSelected.has(f.id));
-  const chips = knImportAgentChipsHtml(d);
-  if (!chips) return '';
-  return `<fieldset class="kn-import">
-    <div class="kn-import-head">
-      <legend>Share existing facts from other circles <span class="kn-import-count" id="kn-import-count">${knImportSelected.size} / ${all.length} selected</span></legend>
-      <div class="kn-import-actions">
-        <button type="button" class="btn small" data-kn-import-all>${allSelected ? 'Clear all' : 'Select all'}</button>
-      </div>
-    </div>
-    <p class="muted small kn-import-sub">Click an agent to view and choose from the facts it knows. Selected facts are copied into this new circle and stay intact in their original circles.</p>
-    <div class="kn-import-agents" id="kn-import-agents">${chips}</div>
-    <div id="kn-import-panel-wrap">${knImportPanelHtml(d)}</div>
-  </fieldset>`;
+function knModeHtml(): string {
+  return `<fieldset class="kn-mode"><legend>What to share</legend>
+      <label><input type="radio" name="share_mode" value="selected" ${knImportMode === 'selected' ? 'checked' : ''}>
+        <span><b>Only what I select</b><small>Click an agent below, tick the files and facts you want, click another agent and tick more, then Share. Only those are shared; nothing new is learned automatically.</small></span></label>
+      <label><input type="radio" name="share_mode" value="live" ${knImportMode === 'live' ? 'checked' : ''}>
+        <span><b>Everything, live</b><small>Members share all their files and everything they already know (also from their recent conversations), and what one learns from now on the others know within seconds.</small></span></label>
+    </fieldset>`;
 }
 
 function renderKnCircleForm(): void {
@@ -5274,23 +5358,29 @@ function renderKnCircleForm(): void {
       <fieldset class="kn-colors"><legend>Colour</legend>${d.colors.map((k) => `<label class="kn-swatch" style="--kn-c:${knColor(k)}">
         <input type="radio" name="color" value="${esc(k)}" ${k === color ? 'checked' : ''}><span aria-label="${esc(k)}"></span></label>`).join('')}</fieldset>
     </div>
-    <fieldset class="kn-pick"><legend>Agents in this circle</legend>
-      ${d.agents.map((a) => `<label class="kn-pick-opt"><input type="checkbox" name="agents" value="${esc(a.id)}" ${members.has(a.id) ? 'checked' : ''}>
-        <span><b>${esc(a.name)}</b><small>${esc(a.job)}</small></span></label>`).join('') || '<p class="muted small">No agents yet.</p>'}
+    ${c ? '' : knModeHtml()}
+    <fieldset class="kn-pick"><legend>Agents in this circle${c ? '' : ` <span class="kn-import-count" id="kn-import-count">${knSelectedText()}</span>`}</legend>
+      ${d.agents.map((a) => `<label class="kn-pick-opt${!c && knImportAgent === a.id ? ' kn-pick-active' : ''}" ${c ? '' : `data-kn-member="${esc(a.id)}"`}><input type="checkbox" name="agents" value="${esc(a.id)}" ${members.has(a.id) ? 'checked' : ''}>
+        <span><b>${esc(a.name)}</b><small>${esc(a.job)}</small></span>${c ? '' : `<em class="kn-pick-cnt" ${knAgentBadgeText(a.id) ? '' : 'hidden'}>${knAgentBadgeText(a.id)}</em>`}</label>`).join('') || '<p class="muted small">No agents yet.</p>'}
     </fieldset>
-    ${c ? '' : knImportSectionHtml(d)}
+    ${c ? '' : `<p class="muted small kn-import-sub">Click an agent to add it to the circle and see everything it knows (files, shared facts, its conversations). Tick what to share, then click another agent. Click the open agent again to take it out.</p>
+    <div id="kn-import-panel-wrap">${knImportPanelHtml(d)}</div>`}
+    <div id="kn-live-opts" ${!c && knImportMode === 'selected' ? 'hidden' : ''}>
     <label class="tog team-invite-tog"><input type="checkbox" name="pool" ${c ? (c.pool ? 'checked' : '') : 'checked'}>
       <span>Members also share their own files with each other <small class="muted">(otherwise they only share the circle's files and know each other)</small></span></label>
     <label class="tog team-invite-tog"><input type="checkbox" name="memory" ${c ? (c.memory ? 'checked' : '') : 'checked'}>
       <span>🧠 Shared memory <small class="muted">(what one member learns in its conversations, the others know too: shared live, no restart)</small></span></label>
+    ${c ? `<label class="tog team-invite-tog"><input type="checkbox" name="live" ${c.live !== false ? 'checked' : ''}>
+      <span>🔴 Live <small class="muted">(keeps learning from conversations; off: only the facts and files already in the circle)</small></span></label>` : ''}
     <fieldset class="kn-scope"><legend>What the shared memory keeps</legend>
       <label><input type="radio" name="memory_personal" value="no" ${c?.memory_personal ? '' : 'checked'}>
         <span><b>Business knowledge only</b><small>Prices, offers, hours, procedures, what the team decides. For agents that talk to customers: nothing a person says about themselves is shared.</small></span></label>
       <label><input type="radio" name="memory_personal" value="yes" ${c?.memory_personal ? 'checked' : ''}>
         <span><b>Everything, including what people say about themselves</b><small>For an internal team: “my favourite colour is blue” told to one agent, the others know it too.</small></span></label>
     </fieldset>
+    </div>
     <div class="row-btns">
-      <button class="btn primary" type="submit">${c ? 'Save' : 'Create circle'}</button>
+      <button class="btn primary" type="submit">${c ? 'Save' : (knImportMode === 'selected' ? 'Share' : 'Create and share live')}</button>
       <button class="btn" type="button" data-kn-cancel>Cancel</button>
       ${c ? `<button class="btn kn-danger" type="button" data-kn-delete="${esc(c.id)}">Delete circle</button>` : ''}
     </div>`;
@@ -5346,7 +5436,7 @@ async function knShowDoc(id: string): Promise<void> {
 }
 
 $('#kn-doc-close').addEventListener('click', () => $<HTMLDialogElement>('#kn-doc-dialog').close());
-$('#kn-new-circle').addEventListener('click', () => { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); });
+$('#kn-new-circle').addEventListener('click', () => { knResetImport(); knEditCircle = 'new'; renderKnCircleForm(); });
 $('#kn-file').addEventListener('change', () => {
   const input = $<HTMLInputElement>('#kn-file');
   const files = Array.from(input.files ?? []);
@@ -5356,9 +5446,30 @@ $('#kn-file').addEventListener('change', () => {
 
 $('#kn-circle-form').addEventListener('change', (e) => {
   const input = e.target as HTMLInputElement;
-  if (input.name !== 'import_memory_ids' || !knData) return;
-  if (input.checked) knImportSelected.add(input.value);
-  else knImportSelected.delete(input.value);
+  if (!knData) return;
+  if (input.name === 'share_mode') {
+    knImportMode = input.value === 'live' ? 'live' : 'selected';
+    const opts = document.getElementById('kn-live-opts');
+    if (opts) opts.hidden = knImportMode === 'selected';
+    knImportSyncUi(knData);
+    return;
+  }
+  if (input.name === 'agents' && knEditCircle === 'new') {
+    if (input.checked) knOpenAgent(input.value);
+    else if (knImportAgent === input.value) knOpenAgent(null);
+    return;
+  }
+  if (input.name === 'import_new') {
+    const [aid, ...rest] = input.value.split('|');
+    if (input.checked) knImportNew.set(input.value, {fact: rest.join('|'), agent_id: aid, personal: input.dataset.personal === '1'});
+    else knImportNew.delete(input.value);
+    knImportSyncUi(knData);
+    return;
+  }
+  const set = input.name === 'import_memory_ids' ? knImportSelected : input.name === 'import_doc_ids' ? knImportDocs : null;
+  if (!set) return;
+  if (input.checked) set.add(input.value);
+  else set.delete(input.value);
   knImportSyncUi(knData);
 });
 
@@ -5367,7 +5478,7 @@ $('#kn-circle-form').addEventListener('input', (e) => {
   if (input.id !== 'kn-import-search' || !knData || !knImportAgent) return;
   knImportFilter = input.value;
   const list = document.getElementById('kn-import-list');
-  if (list) list.innerHTML = knImportListHtml(knFactsForAgent(knData, knImportAgent));
+  if (list) list.innerHTML = knImportListHtml(knImportAgent);
 });
 
 $('#kn-circle-form').addEventListener('submit', (e) => {
@@ -5379,13 +5490,26 @@ $('#kn-circle-form').addEventListener('submit', (e) => {
     name: String(data.get('name') ?? ''), color: String(data.get('color') ?? 'violet'),
     pool: data.get('pool') === 'on', memory: data.get('memory') === 'on', memory_personal: data.get('memory_personal') === 'yes', agents: data.getAll('agents').map(String),
   };
-  if (!editing && knImportSelected.size > 0) {
-    body.import_memory_ids = Array.from(knImportSelected);
+  if (editing) body.live = data.get('live') === 'on';
+  else if (knImportMode === 'selected') {
+    // Only what was ticked: the facts are shared (memory on) but nothing new is learned (not live).
+    Object.assign(body, {pool: false, memory: true, live: false});
+    if (!knImportSelected.size && !knImportDocs.size && !knImportNew.size) {
+      showKnError('Tick at least one file or fact to share, or choose “Everything, live”.');
+      return;
+    }
+  } else body.live = true;
+  if (!editing && knImportSelected.size > 0) body.import_memory_ids = Array.from(knImportSelected);
+  if (!editing && knImportDocs.size > 0) body.import_doc_ids = Array.from(knImportDocs);
+  if (!editing && knImportNew.size > 0) {
+    body.new_facts = Array.from(knImportNew.values());
+    // A personal fact needs a circle that may keep what people say about themselves.
+    if (Array.from(knImportNew.values()).some((f) => f.personal)) body.memory_personal = true;
   }
   const btn = f.querySelector<HTMLButtonElement>('button[type=submit]');
   if (btn) btn.disabled = true;
   void api(editing ? `/knowledge/circles/${encodeURIComponent(editing)}` : '/knowledge/circles', {method: editing ? 'PATCH' : 'POST', body})
-    .then(async () => { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = null; await loadKnowledge(); })
+    .then(async () => { knResetImport(); knEditCircle = null; await loadKnowledge(); })
     .catch((err) => { showKnError((err as Error).message); if (btn) btn.disabled = false; });
 });
 
@@ -5393,45 +5517,53 @@ const knView = $('#view-knowledge');
 knView.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const hit = <T extends HTMLElement = HTMLElement>(sel: string): T | null => el.closest<T>(sel);
-  if (hit('[data-kn-new]')) { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = 'new'; renderKnCircleForm(); return; }
-  if (hit('[data-kn-cancel]')) { knImportSelected.clear(); knImportAgent = null; knImportFilter = ''; knEditCircle = null; renderKnCircleForm(); return; }
-  const importAgentBtn = hit('[data-kn-import-agent]');
-  if (importAgentBtn && knData) {
-    const aid = importAgentBtn.dataset.knImportAgent ?? '';
-    knImportAgent = knImportAgent === aid ? null : aid;
-    knImportFilter = '';
-    const wrap = document.getElementById('kn-import-panel-wrap');
-    if (wrap) wrap.innerHTML = knImportPanelHtml(knData);
-    knImportSyncUi(knData);
+  if (hit('[data-kn-new]')) { knResetImport(); knEditCircle = 'new'; renderKnCircleForm(); return; }
+  if (hit('[data-kn-cancel]')) { knResetImport(); knEditCircle = null; renderKnCircleForm(); return; }
+  // New circle: clicking an agent card adds it and opens what it knows; clicking the open one takes it out.
+  const member = knEditCircle === 'new' ? hit('.kn-pick-opt[data-kn-member]') : null;
+  if (member && knData) {
+    const input = member.querySelector<HTMLInputElement>('input[name=agents]');
+    if (!input || el === input) return; // the checkbox itself: its change event does it
+    e.preventDefault();
+    const id = member.dataset.knMember ?? '';
+    if (!input.checked) {
+      input.checked = true;
+      knOpenAgent(id);
+    } else if (knImportAgent !== id) knOpenAgent(id);
+    else {
+      input.checked = false;
+      knOpenAgent(null);
+    }
+    return;
+  }
+  // "Read <agent>'s conversations": the agent lists what it learned.
+  const recallBtn = hit('[data-kn-recall]');
+  if (recallBtn && knData) {
+    const aid = recallBtn.dataset.knRecall ?? '';
+    const d = knData;
+    void knLoadRecall(aid).then(() => knImportSyncUi(d));
+    knImportSyncUi(d);
     return;
   }
   if (hit('[data-kn-import-close]') && knData) {
     knImportAgent = null;
     knImportFilter = '';
-    const wrap = document.getElementById('kn-import-panel-wrap');
-    if (wrap) wrap.innerHTML = '';
     knImportSyncUi(knData);
     return;
   }
   const importAgentAll = hit('[data-kn-import-agent-all]');
   if (importAgentAll && knData) {
     const aid = importAgentAll.dataset.knImportAgentAll ?? '';
-    const facts = knFactsForAgent(knData, aid);
-    const allSel = facts.length > 0 && facts.every((f) => knImportSelected.has(f.id));
-    if (allSel) facts.forEach((f) => knImportSelected.delete(f.id));
-    else facts.forEach((f) => knImportSelected.add(f.id));
-    const list = document.getElementById('kn-import-list');
-    if (list && knImportAgent === aid) list.innerHTML = knImportListHtml(facts);
-    knImportSyncUi(knData);
-    return;
-  }
-  if (hit('[data-kn-import-all]') && knData) {
-    const all = knAllCircleFacts(knData);
-    const allSelected = all.length > 0 && all.every((x) => knImportSelected.has(x.id));
-    if (allSelected) knImportSelected.clear();
-    else all.forEach((x) => knImportSelected.add(x.id));
-    const list = document.getElementById('kn-import-list');
-    if (list && knImportAgent) list.innerHTML = knImportListHtml(knFactsForAgent(knData, knImportAgent));
+    const k = knKnownOf(aid);
+    if (k) {
+      const all = knAgentAllSelected(aid);
+      for (const f of k.facts) { if (all) knImportSelected.delete(f.id); else knImportSelected.add(f.id); }
+      for (const x of k.docs) { if (all) knImportDocs.delete(x.id); else knImportDocs.add(x.id); }
+      for (const f of knRecalledOf(aid)) {
+        const key = `${aid}|${f.fact}`;
+        if (all) knImportNew.delete(key); else knImportNew.set(key, {fact: f.fact, agent_id: aid, personal: f.personal});
+      }
+    }
     knImportSyncUi(knData);
     return;
   }

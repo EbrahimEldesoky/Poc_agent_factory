@@ -2586,8 +2586,8 @@ test('shared memory async engine: Arabic normalization, per-circle dedup, parall
         if (str_starts_with($sql, 'SELECT id, state FROM agents')) {
             return ['rows' => [['id' => $p[0], 'state' => $p[0] === $a4 ? 'inactive' : 'active']]];
         }
-        if (str_starts_with($sql, 'SELECT c.id, c.name, c.tenant_id, c.memory_personal FROM knowledge_circles')) {
-            return ['rows' => [['id' => 'c1', 'name' => 'Team', 'tenant_id' => $tid, 'memory_personal' => false]]];
+        if (str_starts_with($sql, 'SELECT c.id, c.name, c.tenant_id, c.memory_personal, c.live FROM knowledge_circles')) {
+            return ['rows' => [['id' => 'c1', 'name' => 'Team', 'tenant_id' => $tid, 'memory_personal' => false, 'live' => true]]];
         }
         if (str_contains($sql, 'FROM knowledge_memories m')) {
             return ['rows' => [['fact' => 'Shipping is free over 500 EGP', 'circle' => 'Team', 'by_name' => 'Lea']]];
@@ -2625,8 +2625,8 @@ test('shared memory async engine: Arabic normalization, per-circle dedup, parall
                 ['id' => 'd1', 'agent_id' => $a2, 'circle_id' => null, 'title' => 'سياسة الاسترجاع', 'filename' => '', 'content' => 'يُمكن استرجاع المنتج خلال 14 يومًا بدون رسوم', 'chars' => 45, 'created_at' => '2026-01-01'],
             ]];
         }
-        if (str_starts_with($sql, 'SELECT id, name, color, pool, memory, memory_personal FROM knowledge_circles')) {
-            return ['rows' => [['id' => $c1, 'name' => 'Support Circle', 'color' => 'blue', 'pool' => true, 'memory' => true, 'memory_personal' => false]]];
+        if (str_starts_with($sql, 'SELECT id, name, color, pool, memory, memory_personal, live FROM knowledge_circles')) {
+            return ['rows' => [['id' => $c1, 'name' => 'Support Circle', 'color' => 'blue', 'pool' => true, 'memory' => true, 'memory_personal' => false, 'live' => true]]];
         }
         if (str_starts_with($sql, 'SELECT circle_id, agent_id FROM knowledge_circle_agents')) {
             return ['rows' => [['circle_id' => $c1, 'agent_id' => $a1], ['circle_id' => $c1, 'agent_id' => $a2]]];
@@ -2695,8 +2695,8 @@ test('shared memory async engine: Arabic normalization, per-circle dedup, parall
                 ['id' => $a2, 'name' => 'Sam', 'job' => 'Support', 'channel_account' => '', 'state' => 'active', 'knowledge_hash' => ''],
             ]];
         }
-        if (str_starts_with($sql, 'SELECT id, name, color, pool, memory, memory_personal FROM knowledge_circles')) {
-            return ['rows' => [['id' => $c1, 'name' => 'Team', 'color' => 'blue', 'pool' => true, 'memory' => true, 'memory_personal' => false]]];
+        if (str_starts_with($sql, 'SELECT id, name, color, pool, memory, memory_personal, live FROM knowledge_circles')) {
+            return ['rows' => [['id' => $c1, 'name' => 'Team', 'color' => 'blue', 'pool' => true, 'memory' => true, 'memory_personal' => false, 'live' => true]]];
         }
         if (str_starts_with($sql, 'SELECT circle_id, agent_id FROM knowledge_circle_agents')) {
             return ['rows' => [['circle_id' => $c1, 'agent_id' => $a1], ['circle_id' => $c1, 'agent_id' => $a2]]];
