@@ -506,10 +506,17 @@ function renderSidebarUser(): void {
 function renderSidebarBadges(): void {
   const navCount = $('#nav-agents-count');
   const n = agents.length;
+  const activeCount = agents.filter((a) => a.state === 'active').length;
   navCount.textContent = String(n);
   navCount.hidden = n === 0;
   navCount.setAttribute('aria-label', `${n} ${n === 1 ? 'agent' : 'agents'} in workspace`);
   $('#nav-agents').dataset.tooltip = n > 0 ? `Agents (${n})` : 'Agents';
+  const statusSub = document.getElementById('side-status-sub');
+  if (statusSub) {
+    statusSub.textContent = n > 0
+      ? `${activeCount} active · ${n} total agent${n === 1 ? '' : 's'} · Hybrid RAG ready.`
+      : 'Hybrid RAG · Hermes runtime & live channels.';
+  }
 }
 
 function syncNavActiveState(el: HTMLElement, active: boolean): void {
@@ -2171,16 +2178,115 @@ function afChatHasActivity(chat: AfChat | null): boolean {
     || Boolean(afChatError);
 }
 
+// Local files attached to the current Agent Father draft message (extracted cleanly via /api/agent-father/extract).
+interface AfAttachment {
+  id: string;
+  name: string;
+  filename: string;
+  chars: number;
+  truncated: boolean;
+  text: string;
+}
+let afAttachments: AfAttachment[] = [];
+let afAttachingCount = 0;
+
+function renderAfAttachTray(): void {
+  const tray = document.getElementById('af-attach-tray');
+  if (!tray) return;
+  if (afAttachments.length === 0 && afAttachingCount === 0) {
+    tray.hidden = true;
+    tray.innerHTML = '';
+    return;
+  }
+  const chips = afAttachments.map((att) => {
+    const ext = (att.filename.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+    const sizeLbl = att.chars >= 1000 ? `${(att.chars / 1000).toFixed(1)}k chars` : `${att.chars} chars`;
+    return `<span class="af-attach-chip" title="${esc(att.filename)}${att.truncated ? ' (trimmed to fit turn)' : ''}">
+      <span class="af-attach-ext">${esc(ext)}</span>
+      <span class="af-attach-name">${esc(att.name)}</span>
+      <span class="af-attach-meta">${esc(sizeLbl)}${att.truncated ? ' · trim' : ''}</span>
+      <button type="button" class="af-attach-x" data-af-attach-rm="${esc(att.id)}" aria-label="Remove ${esc(att.name)}">✕</button>
+    </span>`;
+  }).join('');
+  const loading = afAttachingCount > 0
+    ? `<span class="af-attach-chip is-loading"><span class="ft-spin" aria-hidden="true"></span><span>Reading ${afAttachingCount} file${afAttachingCount === 1 ? '' : 's'}…</span></span>`
+    : '';
+  tray.innerHTML = chips + loading;
+  tray.hidden = false;
+}
+
+async function afAttachFiles(fileList: FileList | File[]): Promise<void> {
+  const files = Array.from(fileList);
+  if (!files.length) return;
+  const maxBytes = (ftData?.max_file_mb ?? knData?.max_file_mb ?? 15) * 1048576;
+  const errors: string[] = [];
+  afAttachingCount += files.length;
+  renderAfAttachTray();
+  syncComposerState();
+  for (const file of files) {
+    try {
+      if (file.size > maxBytes) {
+        errors.push(`${file.name}: larger than ${Math.round(maxBytes / 1048576)} MB`);
+        continue;
+      }
+      const data = await knReadBase64(file);
+      const res = await api<{title: string; filename: string; chars: number; truncated: boolean; text: string}>(
+        '/agent-father/extract',
+        {method: 'POST', body: {filename: file.name, data_base64: data}}
+      );
+      afAttachments.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: res.title || file.name,
+        filename: res.filename || file.name,
+        chars: res.chars,
+        truncated: res.truncated,
+        text: res.text,
+      });
+    } catch (err) {
+      errors.push(`${file.name}: ${(err as Error).message}`);
+    } finally {
+      afAttachingCount = Math.max(0, afAttachingCount - 1);
+      renderAfAttachTray();
+      syncComposerState();
+    }
+  }
+  if (errors.length) {
+    afChatError = errors.join(' · ');
+    renderAfChat();
+  }
+  $<HTMLTextAreaElement>('#af-input').focus();
+}
+
+function buildAfOutgoingMessage(typed: string, attachments: AfAttachment[]): string {
+  if (!attachments.length) return typed;
+  const totalBudget = 22500;
+  const header = typed || `Please review the attached file${attachments.length === 1 ? '' : 's'}.`;
+  let remaining = Math.max(500, totalBudget - header.length - 60);
+  const blocks: string[] = [];
+  for (const att of attachments) {
+    if (remaining < 200) break;
+    const perFile = Math.min(att.text.length, Math.max(200, Math.floor(remaining)));
+    const snippet = att.text.slice(0, perFile);
+    const block = `\n\n[Attached file: ${att.filename || att.name}]\n${snippet}`;
+    blocks.push(block);
+    remaining -= block.length;
+  }
+  return (header + blocks.join('')).slice(0, 23800);
+}
+
 function syncComposerState(): void {
   const inp = $<HTMLTextAreaElement>('#af-input');
   const send = $<HTMLButtonElement>('#af-send');
+  const plus = document.getElementById('af-plus-btn') as HTMLButtonElement | null;
+  const hasContent = Boolean(inp.value.trim()) || afAttachments.length > 0;
   inp.disabled = afBusy;
-  send.disabled = afBusy || !inp.value.trim();
+  send.disabled = afBusy || afAttachingCount > 0 || !hasContent;
+  if (plus) plus.disabled = afBusy;
   inp.placeholder = afChat?.pending_question && !afBusy
     ? 'Or type your custom answer here to reply directly to Agent Father…'
-    : 'Assign a task to Agent Father or type / for commands...';
+    : 'Assign a task to Agent Father or type / for commands…';
   inp.style.height = 'auto';
-  inp.style.height = `${Math.min(Math.max(inp.scrollHeight, 50), 180)}px`;
+  inp.style.height = `${Math.min(Math.max(inp.scrollHeight, 50), 190)}px`;
 }
 
 // Magical progressive typewriter state for the newest Agent Father reply.
@@ -2425,12 +2531,12 @@ function renderPlusPopover(): void {
   const pop = $('#af-plus-popover');
   closeTopAndComposerPopovers();
   pop.innerHTML = `
-    <div class="pop-title">Starter Blueprints</div>
-    ${AF_BLUEPRINTS.map((bp, idx) => `
-      <button type="button" class="slash-item" data-bp-idx="${idx}">
-        <span><b>${esc(bp.title)}</b></span>
-      </button>
-    `).join('')}
+    <button type="button" class="af-local-files-item" data-af-pick-files>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+      </svg>
+      <span>Local files</span>
+    </button>
   `;
   pop.hidden = false;
 }
@@ -3680,7 +3786,10 @@ $('#sidebar-toggle').addEventListener('click', () => {
   }
   setSidebarCollapsed(!shell.classList.contains('is-collapsed'));
 });
-$('#sidebar-expand-foot').addEventListener('click', () => setSidebarCollapsed(false));
+$('#sidebar-expand-foot').addEventListener('click', () => {
+  const shell = $('#shell');
+  setSidebarCollapsed(!shell.classList.contains('is-collapsed'));
+});
 $('#mobile-menu-btn').addEventListener('click', () => setMobileSidebarOpen(true));
 $('#sidebar-scrim').addEventListener('click', () => setMobileSidebarOpen(false));
 $('#brand-link').addEventListener('click', (e) => {
@@ -4092,12 +4201,49 @@ $('#af-plus-btn').addEventListener('click', (e) => {
   if (wasHidden) renderPlusPopover();
 });
 $('#af-plus-popover').addEventListener('click', (e) => {
-  const idx = (e.target as HTMLElement).closest<HTMLElement>('[data-bp-idx]')?.dataset.bpIdx;
-  if (idx === undefined) return;
-  const bp = AF_BLUEPRINTS[Number(idx)];
+  const pick = (e.target as HTMLElement).closest('[data-af-pick-files]');
+  if (!pick) return;
   $('#af-plus-popover').hidden = true;
-  if (bp) setComposerText(bp.prompt, true);
+  const fi = document.getElementById('af-file-input') as HTMLInputElement | null;
+  if (fi) {
+    fi.value = '';
+    fi.click();
+  }
 });
+document.getElementById('af-file-input')?.addEventListener('change', (e) => {
+  const input = e.target as HTMLInputElement;
+  if (input.files && input.files.length > 0) {
+    void afAttachFiles(input.files);
+  }
+});
+document.getElementById('af-attach-tray')?.addEventListener('click', (e) => {
+  const rm = (e.target as HTMLElement).closest<HTMLElement>('[data-af-attach-rm]')?.dataset.afAttachRm;
+  if (!rm) return;
+  afAttachments = afAttachments.filter((a) => a.id !== rm);
+  renderAfAttachTray();
+  syncComposerState();
+});
+const afComposerShell = document.querySelector<HTMLElement>('.af-composer-shell');
+if (afComposerShell) {
+  afComposerShell.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      afComposerShell.classList.add('is-drag-over');
+    }
+  });
+  afComposerShell.addEventListener('dragleave', (e) => {
+    if (!afComposerShell.contains(e.relatedTarget as Node | null)) {
+      afComposerShell.classList.remove('is-drag-over');
+    }
+  });
+  afComposerShell.addEventListener('drop', (e) => {
+    afComposerShell.classList.remove('is-drag-over');
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      e.preventDefault();
+      void afAttachFiles(e.dataTransfer.files);
+    }
+  });
+}
 
 $('#af-connect-btn').addEventListener('click', (e) => {
   e.stopPropagation();
@@ -4274,11 +4420,14 @@ $('#af-slash-menu').addEventListener('click', (e) => {
 $('#af-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const inp = $<HTMLTextAreaElement>('#af-input');
-  const text = inp.value.trim();
-  if (!text || afBusy) return;
+  const typed = inp.value.trim();
+  if ((!typed && afAttachments.length === 0) || afBusy || afAttachingCount > 0) return;
+  const outgoing = buildAfOutgoingMessage(typed, afAttachments);
   inp.value = '';
+  afAttachments = [];
+  renderAfAttachTray();
   syncComposerState();
-  void sendAfMessage(text);
+  void sendAfMessage(outgoing);
 });
 $('#af-input').addEventListener('input', () => {
   slashSelectedIdx = 0;
@@ -5073,7 +5222,7 @@ function knDrop(target: string): string {
   return `<div class="kn-drop${busy ? ' busy' : ''}" data-kn-drop="${esc(target)}">
       ${busy ? `<span class="kn-spin" aria-hidden="true"></span> ${esc(busy)}` : `<span>Drop files here, <button type="button" class="link-btn" data-kn-browse="${esc(target)}">browse</button>
       or <button type="button" class="link-btn" data-kn-note="${esc(target)}">write a note</button></span>
-      <small class="muted">${exts} · up to ${knData?.max_file_mb ?? 4} MB</small>`}
+      <small class="muted">${exts} · up to ${knData?.max_file_mb ?? 15} MB</small>`}
     </div>
     ${knNoteOpen === target ? `<form class="kn-note-form" data-kn-note-form="${esc(target)}">
       <input name="title" maxlength="120" required placeholder="Title, e.g. Opening hours">
@@ -5402,11 +5551,11 @@ function knTargetPath(target: string): string {
 }
 
 async function knUpload(target: string, files: File[]): Promise<void> {
-  const max = (knData?.max_file_mb ?? 4) * 1048576;
+  const max = (knData?.max_file_mb ?? 15) * 1048576;
   const errors: string[] = [];
   for (const file of files) {
     if (file.size > max) {
-      errors.push(`${file.name}: larger than ${knData?.max_file_mb ?? 4} MB`);
+      errors.push(`${file.name}: larger than ${knData?.max_file_mb ?? 15} MB`);
       continue;
     }
     knBusy.set(target, `Reading ${file.name}…`);
@@ -6280,22 +6429,6 @@ function ftRunPanel(run: FtRun, agent: FtAgent): string {
   </section>`;
 }
 
-function ftNewPanel(agent: FtAgent): string {
-  return `<section class="panel ft-run-panel ft-new-run">
-    <div class="ft-run-head">
-      <div class="ft-run-title">
-        <h2>Train ${esc(agent.name)}</h2>
-        ${ftPill('Not trained yet', 'neutral')}
-      </div>
-    </div>
-    <p class="ft-intro muted small">Add files below, then start training.</p>
-    ${ftDocsBlock(null)}
-    <div class="ft-step-preview">
-      ${FT_STEPS.map((s, i) => `<span class="ft-step-chip" title="${esc(s.hint)}"><b>${i + 1}</b>${esc(s.label)}</span>`).join('')}
-    </div>
-  </section>`;
-}
-
 function ftHistoryPanel(agent: FtAgent): string {
   const runs = agent.runs ?? [];
   if (runs.length < 2) return '';
@@ -6322,13 +6455,11 @@ function renderFtWorkspace(): void {
   const box = $('#ft-workspace');
   const a = ftAgent();
   if (!a) {
-    box.innerHTML = `<section class="panel ft-empty"><h2>Select an agent</h2><p class="muted">Create an agent first, then add files here to train it.</p></section>`;
+    box.innerHTML = '';
     return;
   }
   const run = ftRun;
-  box.innerHTML = `
-    ${run ? ftRunPanel(run, a) : ftNewPanel(a)}
-    ${ftHistoryPanel(a)}`;
+  box.innerHTML = `${run ? ftRunPanel(run, a) : ''}${ftHistoryPanel(a)}`;
 }
 
 async function ftNewRun(agent?: FtAgent | null): Promise<FtRun | null> {
@@ -6384,13 +6515,13 @@ async function ftUploadFiles(files: File[], agentId?: string): Promise<void> {
   showFtNotice(null);
   let run = ftRun && ftRun.agent_id === target.id && ftCanEdit(ftRun) ? ftRun : await ftNewRun(target);
   if (!run) return;
-  const max = (ftData?.max_file_mb ?? 4) * 1048576;
+  const max = (ftData?.max_file_mb ?? 15) * 1048576;
   const errors: string[] = [];
   let added = 0;
   for (const file of files) {
     if (!run) break;
     if (file.size > max) {
-      errors.push(`${file.name}: larger than ${ftData?.max_file_mb ?? 4} MB`);
+      errors.push(`${file.name}: larger than ${ftData?.max_file_mb ?? 15} MB`);
       continue;
     }
     const targetRunId = run.id;

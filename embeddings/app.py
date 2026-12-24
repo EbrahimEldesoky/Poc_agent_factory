@@ -20,7 +20,10 @@ MODEL_NAME = os.environ.get(
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
 )
 CACHE_DIR = os.environ.get("FASTEMBED_CACHE", "/app/fastembed_cache")
-IDLE_UNLOAD_SECONDS = max(0, int(os.environ.get("EMBEDDING_IDLE_UNLOAD_SECONDS", "300")))
+# Keep the model warm for 15 minutes of active RAG traffic without pinning ~650 MiB
+# forever on idle low-RAM servers (respects PR #48 tuning; set 0 to keep warm 24/7).
+IDLE_UNLOAD_SECONDS = max(0, int(os.environ.get("EMBEDDING_IDLE_UNLOAD_SECONDS", "900")))
+PRELOAD_ON_STARTUP = os.environ.get("EMBEDDING_PRELOAD", "0").strip().lower() not in ("0", "false", "no")
 
 _lock = threading.Lock()
 _model: TextEmbedding | None = None
@@ -57,6 +60,8 @@ def _idle_reaper() -> None:
 
 
 threading.Thread(target=_idle_reaper, daemon=True, name="embedding-idle-reaper").start()
+if PRELOAD_ON_STARTUP:
+    threading.Thread(target=_get_model, daemon=True, name="embedding-preload").start()
 
 app = FastAPI(title="agentfactory-embeddings")
 

@@ -16,8 +16,8 @@ declare(strict_types=1);
 
 const KNOWLEDGE_AGENT_BUDGET = 40000;      // characters of documents written into one agent's instructions
 const KNOWLEDGE_DOC_MAX_CHARS = 200000;    // characters kept from one file
-const KNOWLEDGE_MAX_FILE_BYTES = 4194304;  // 4 MB uploaded file
-const KNOWLEDGE_MAX_BODY_BYTES = 6291456;  // base64 of the file + JSON
+const KNOWLEDGE_MAX_FILE_BYTES = 15728640; // 15 MB uploaded file
+const KNOWLEDGE_MAX_BODY_BYTES = 23068672; // base64 of the file + JSON (~22 MB)
 const KNOWLEDGE_MAX_DOCS = 150;            // per company
 const KNOWLEDGE_MAX_CIRCLES = 30;          // per company
 const KNOWLEDGE_MEMORY_MARK = '[memory-review]';  // starts the platform's request to an agent: never learned from
@@ -35,7 +35,11 @@ const KNOWLEDGE_SYNC_LEASE_SECONDS = 45;
 const KNOWLEDGE_REVIEW_LEASE_SECONDS = 240;
 const KNOWLEDGE_NOTIFY_CHANNEL = 'knowledge_sync';
 const KNOWLEDGE_COLORS = ['violet', 'blue', 'teal', 'green', 'amber', 'rose'];
-const KNOWLEDGE_TEXT_EXT = ['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'ini', 'html', 'htm'];
+const KNOWLEDGE_TEXT_EXT = [
+    'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'ini', 'html', 'htm',
+    'rtf', 'sql', 'toml', 'conf', 'cfg', 'rst', 'adoc', 'tex',
+    'py', 'js', 'ts', 'tsx', 'jsx', 'php', 'css', 'go', 'rs', 'sh', 'java', 'c', 'cpp', 'h',
+];
 const KNOWLEDGE_EXT = [...KNOWLEDGE_TEXT_EXT, 'pdf', 'docx', 'pptx', 'xlsx', 'odt'];
 
 // ---------------------------------------------------------------- text extraction (pure)
@@ -65,6 +69,22 @@ function knowledge_html_text(string $html): string
     $html = preg_replace('#<(td|th)\b[^>]*>#i', "\t", $html) ?? '';
     $html = preg_replace('#<li\b[^>]*>#i', '- ', $html) ?? '';
     return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+}
+
+function knowledge_rtf_text(string $rtf): string
+{
+    $rtf = preg_replace('/\\\\(par|line|tab)\b ?/i', "\n", $rtf) ?? $rtf;
+    $rtf = preg_replace('/\{\\\\fonttbl.*?\}|\{\\\\colortbl.*?\}|\{\\\\stylesheet.*?\}|\{\\\\info.*?\}/s', '', $rtf) ?? $rtf;
+    $rtf = preg_replace_callback('/\\\\u(-?\d+)\??/', function ($m) {
+        $code = (int)$m[1];
+        if ($code < 0) {
+            $code += 65536;
+        }
+        return mb_chr($code, 'UTF-8') ?: '';
+    }, $rtf) ?? $rtf;
+    $rtf = preg_replace("/\\\\'([0-9a-fA-F]{2})/", ' ', $rtf) ?? $rtf;
+    $rtf = preg_replace('/\\\\[a-zA-Z]+-?\d* ?/', '', $rtf) ?? $rtf;
+    return str_replace(['{', '}'], '', $rtf);
 }
 
 /**
@@ -273,7 +293,7 @@ function knowledge_readable(string $text): bool
     if ($len < 20) {
         return false;
     }
-    $letters = preg_match_all('/[\p{L}\p{N}\s.,;:!?\'"()\-€$%]/u', $text);
+    $letters = preg_match_all('/[\p{L}\p{N}\s.,;:!?،؛؟٪«»–—\/#*_+=|\'"()\-€$%]/u', $text);
     return $letters / $len > 0.85;
 }
 
@@ -298,6 +318,7 @@ function knowledge_extract(string $filename, string $bytes): string
             'xlsx' => knowledge_xlsx_text($bytes),
             'odt' => knowledge_odt_text($bytes),
             'html', 'htm' => knowledge_html_text($bytes),
+            'rtf' => knowledge_rtf_text($bytes),
             default => $bytes,
         };
     } catch (InvalidArgumentException $e) {

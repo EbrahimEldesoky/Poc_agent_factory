@@ -119,6 +119,52 @@ function fine_tune_tokens(string $s): array
     return array_values(array_unique(fine_tune_tokenize($s)));
 }
 
+/**
+ * Lightweight Arabic prefix/suffix stemmer used only as a secondary recall boost
+ * so Arabic queries like "الاسعار" or "والمخبز" match "اسعار" / "مخبز" without
+ * altering the canonical tokens returned by fine_tune_tokenize().
+ */
+function fine_tune_ar_stem(string $t): string
+{
+    if (!preg_match('/^\p{Arabic}+$/u', $t) || mb_strlen($t, 'UTF-8') < 4) {
+        return $t;
+    }
+    foreach (['وال', 'بال', 'كال', 'فال', 'لل', 'ال'] as $p) {
+        $plen = mb_strlen($p, 'UTF-8');
+        if (str_starts_with($t, $p) && mb_strlen($t, 'UTF-8') - $plen >= 3) {
+            $t = mb_substr($t, $plen, null, 'UTF-8');
+            break;
+        }
+    }
+    if (mb_strlen($t, 'UTF-8') >= 5 && preg_match('/^[وفبلك]/u', $t)) {
+        $sub = mb_substr($t, 1, null, 'UTF-8');
+        if (mb_strlen($sub, 'UTF-8') >= 3) {
+            $t = $sub;
+        }
+    }
+    foreach (['ات', 'ون', 'ين', 'ان', 'ها', 'هم', 'هن', 'كم', 'نا'] as $sfx) {
+        if (str_ends_with($t, $sfx) && mb_strlen($t, 'UTF-8') - mb_strlen($sfx, 'UTF-8') >= 3) {
+            $t = mb_substr($t, 0, -mb_strlen($sfx, 'UTF-8'), 'UTF-8');
+            break;
+        }
+    }
+    return $t;
+}
+
+/** Returns canonical tokens plus unique Arabic light-stems (for higher Arabic recall). */
+function fine_tune_expand_tokens(array $tokens): array
+{
+    $out = [];
+    foreach ($tokens as $t) {
+        $out[$t] = true;
+        $stem = fine_tune_ar_stem((string)$t);
+        if ($stem !== $t) {
+            $out[$stem] = true;
+        }
+    }
+    return array_keys($out);
+}
+
 // ---------------------------------------------------------------- pure: sentence-aware chunking
 
 /** @return list<string> */
@@ -325,7 +371,7 @@ function fine_tune_tfidf_search(array $chunks, string $query, int $limit = 4): a
     if ($chunks === [] || $query === '') {
         return [];
     }
-    $qTokens = fine_tune_tokens($query);
+    $qTokens = fine_tune_expand_tokens(fine_tune_tokens($query));
     if ($qTokens === []) {
         return [];
     }
@@ -418,13 +464,17 @@ function fine_tune_retrieve(array $chunks, string $query, int $limit = 4): array
 
 // ---------------------------------------------------------------- pure: BM25 sparse search
 
-/** Term frequencies of one chunk (title + content), duplicates kept for BM25. */
+/** Term frequencies of one chunk (title + content), duplicates kept for BM25, with Arabic light-stems. */
 function fine_tune_chunk_termfreq(array $c): array
 {
     $text = trim((string)($c['title'] ?? '')) . ' ' . (string)($c['content'] ?? '');
     $tf = [];
     foreach (fine_tune_tokenize($text) as $t) {
         $tf[$t] = ($tf[$t] ?? 0) + 1;
+        $stem = fine_tune_ar_stem($t);
+        if ($stem !== $t) {
+            $tf[$stem] = ($tf[$stem] ?? 0) + 1;
+        }
     }
     return $tf;
 }
@@ -459,7 +509,7 @@ function fine_tune_bm25_search(array $chunks, string $query, int $limit = 20): a
     if ($chunks === [] || $query === '') {
         return [];
     }
-    $qTerms = array_values(array_unique(fine_tune_tokens($query)));
+    $qTerms = fine_tune_expand_tokens(array_values(array_unique(fine_tune_tokens($query))));
     if ($qTerms === []) {
         return [];
     }
@@ -667,14 +717,16 @@ function fine_tune_build_context(array $matches, int $maxChars = 4000): string
 }
 
 /** Extract-tive local answer from the indexed chunks; abstains when evidence is weak. */
-function fine_tune_answer(array $chunks, string $question, int $limit = 3, ?array $denseBySeq = null): array
+function fine_tune_answer(array $chunks, string $question, int $limit = 3, ?array $denseBySeq = null, ?array $precomputedMatches = null): array
 {
     $abstain = "I don't know based on the trained material.";
-    $matches = fine_tune_hybrid_retrieve($chunks, $question, $limit, $denseBySeq);
+    $matches = $precomputedMatches !== null
+        ? array_slice($precomputedMatches, 0, max(1, $limit))
+        : fine_tune_hybrid_retrieve($chunks, $question, $limit, $denseBySeq);
     if ($matches === []) {
         return ['answer' => $abstain, 'abstained' => true, 'sources' => [], 'score' => 0.0, 'context' => ''];
     }
-    $qTokens = fine_tune_tokens($question);
+    $qTokens = fine_tune_expand_tokens(fine_tune_tokens($question));
     if ($qTokens === []) {
         return ['answer' => $abstain, 'abstained' => true, 'sources' => [], 'score' => 0.0, 'context' => ''];
     }
@@ -682,7 +734,7 @@ function fine_tune_answer(array $chunks, string $question, int $limit = 3, ?arra
     $bestScore = -1.0;
     foreach (array_slice($matches, 0, 2) as $chunk) {
         foreach (fine_tune_split_sentences($chunk['content']) as $idx => $sentence) {
-            $sTokens = fine_tune_tokens($sentence);
+            $sTokens = fine_tune_expand_tokens(fine_tune_tokens($sentence));
             if ($sTokens === []) {
                 continue;
             }
@@ -1095,12 +1147,14 @@ function fine_tune_analyze(array $run, array $docs, ?callable $onStep = null, ?c
     $bm25 = fine_tune_bm25_index($chunks);
     $ragMeta = ['dense_indexed' => false, 'dense_vectors' => 0, 'qdrant_points' => 0, 'rag_mode' => 'lexical'];
     $denseScorer = null;
+    $denseBatchScorer = null;
     if ($denseIndexer !== null) {
         $emit('index', 'Embed, Qdrant & BM25 index', 'running', 'Embedding chunks into Qdrant + BM25 index', 48);
         $dRes = $denseIndexer($chunks);
         if (is_array($dRes)) {
             $ragMeta = array_merge($ragMeta, $dRes['rag'] ?? []);
             $denseScorer = is_callable($dRes['scorer'] ?? null) ? $dRes['scorer'] : null;
+            $denseBatchScorer = is_callable($dRes['batch_scorer'] ?? null) ? $dRes['batch_scorer'] : null;
         }
     }
     $indexDetail = count($chunks) . ' chunks indexed · ' . (int)$bm25['vocab'] . ' BM25 terms'
@@ -1132,9 +1186,15 @@ function fine_tune_analyze(array $run, array $docs, ?callable $onStep = null, ?c
 
     $verifyMode = !empty($ragMeta['dense_indexed']) ? 'triple-hybrid (Qdrant + BM25 + TF-IDF)' : 'BM25/TF-IDF lexical fusion';
     $emit('verify', 'Hybrid retrieval, rerank & verify', 'running', "Answering checks via $verifyMode", 70);
+    $denseBatchResults = null;
+    if ($denseBatchScorer !== null && $checks !== []) {
+        $denseBatchResults = $denseBatchScorer(array_column($checks, 'question'));
+    }
     $evaluated = [];
-    foreach ($checks as $check) {
-        $denseBySeq = $denseScorer !== null ? $denseScorer($check['question']) : null;
+    foreach ($checks as $ci => $check) {
+        $denseBySeq = is_array($denseBatchResults) && array_key_exists($ci, $denseBatchResults)
+            ? $denseBatchResults[$ci]
+            : ($denseScorer !== null ? $denseScorer($check['question']) : null);
         $res = fine_tune_answer($chunks, $check['question'], 3, $denseBySeq);
         $graded = fine_tune_check_passed($check, $res['answer'], 0.5);
         $evaluated[] = $check + [
@@ -1228,23 +1288,28 @@ function fine_tune_http_json(string $method, string $url, ?array $body = null, i
 {
     $payload = $body !== null ? json_encode($body, JSON_UNESCAPED_UNICODE) : null;
     if (function_exists('curl_init')) {
-        $ch = curl_init($url);
+        static $ch = null;
+        if ($ch === null) {
+            $ch = curl_init();
+        }
         if ($ch === false) {
+            $ch = null;
             return [0, null];
         }
+        curl_reset($ch);
         curl_setopt_array($ch, [
+            CURLOPT_URL => $url,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CUSTOMREQUEST => $method,
             CURLOPT_TIMEOUT => $timeout,
             CURLOPT_CONNECTTIMEOUT => 3,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json'],
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json', 'Connection: keep-alive'],
         ]);
         if ($payload !== null) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
         }
         $raw = curl_exec($ch);
         $status = (int)(curl_getinfo($ch, CURLINFO_RESPONSE_CODE) ?: 0);
-        curl_close($ch);
         if ($raw === false || $status === 0) {
             return [0, null];
         }
@@ -1349,7 +1414,24 @@ function fine_tune_qdrant_delete(array $must): void
 }
 
 /**
- * Indexes a completed run's stored chunks into Qdrant with dense embeddings.
+ * Deterministic, collision-free Qdrant point ID for a chunk.
+ * Uses the positive DB integer ID when available, otherwise a deterministic UUID
+ * derived from (run_id, seq) so pre-insert chunks never overwrite point id 0.
+ */
+function fine_tune_qdrant_point_id(string $runId, int $seq, mixed $dbId = null): int|string
+{
+    if (is_int($dbId) && $dbId > 0) {
+        return $dbId;
+    }
+    if (is_string($dbId) && ctype_digit($dbId) && (int)$dbId > 0) {
+        return (int)$dbId;
+    }
+    $h = hash('sha256', $runId . ':' . $seq);
+    return sprintf('%s-%s-4%s-a%s-%s', substr($h, 0, 8), substr($h, 8, 4), substr($h, 13, 3), substr($h, 17, 3), substr($h, 20, 12));
+}
+
+/**
+ * Indexes a run's chunks into Qdrant with dense embeddings (in CPU-friendly batches).
  * @return array{dense_indexed:bool, dense_vectors:int, qdrant_points:int, rag_mode:string}
  */
 function fine_tune_rag_index_run(array $run, array $storedChunks, string $version): array
@@ -1366,8 +1448,17 @@ function fine_tune_rag_index_run(array $run, array $storedChunks, string $versio
             fn($c) => trim((string)($c['title'] ?? '')) . "\n" . (string)($c['content'] ?? ''),
             $storedChunks
         );
-        $vectors = fine_tune_embed_texts($texts);
-        if ($vectors === null) {
+        $vectors = [];
+        foreach (array_chunk($texts, 32) as $batch) {
+            $bv = fine_tune_embed_texts($batch, 60);
+            if ($bv === null || count($bv) !== count($batch)) {
+                return $fallback;
+            }
+            foreach ($bv as $vec) {
+                $vectors[] = $vec;
+            }
+        }
+        if (count($vectors) !== count($storedChunks)) {
             return $fallback;
         }
         $dim = count($vectors[0]);
@@ -1375,16 +1466,22 @@ function fine_tune_rag_index_run(array $run, array $storedChunks, string $versio
             return $fallback;
         }
         $points = [];
+        $hasDbIds = true;
         foreach ($storedChunks as $i => $c) {
+            $seq = (int)($c['seq'] ?? ($i + 1));
+            $dbId = $c['id'] ?? null;
+            if (!((is_int($dbId) && $dbId > 0) || (is_string($dbId) && ctype_digit($dbId) && (int)$dbId > 0))) {
+                $hasDbIds = false;
+            }
             $points[] = [
-                'id' => (int)$c['id'],
+                'id' => fine_tune_qdrant_point_id($runId, $seq, $dbId),
                 'vector' => $vectors[$i],
                 'payload' => [
                     'tenant_id' => $tenantId,
                     'agent_id' => (string)$run['agent_id'],
                     'run_id' => $runId,
-                    'doc_id' => $c['doc_id'] !== null ? (string)$c['doc_id'] : null,
-                    'seq' => (int)$c['seq'],
+                    'doc_id' => isset($c['doc_id']) && $c['doc_id'] !== null ? (string)$c['doc_id'] : null,
+                    'seq' => $seq,
                     'title' => (string)($c['title'] ?? ''),
                     'filename' => (string)($c['filename'] ?? ''),
                     'source' => (string)($c['source'] ?? $c['title'] ?? ''),
@@ -1403,7 +1500,9 @@ function fine_tune_rag_index_run(array $run, array $storedChunks, string $versio
         if ($status < 200 || $status >= 300) {
             return $fallback;
         }
-        q('UPDATE fine_tune_chunks SET dense_indexed=true WHERE run_id=? AND tenant_id=?', $runId, $tenantId);
+        if ($hasDbIds) {
+            q('UPDATE fine_tune_chunks SET dense_indexed=true WHERE run_id=? AND tenant_id=?', $runId, $tenantId);
+        }
         return [
             'dense_indexed' => true,
             'dense_vectors' => count($points),
@@ -1416,65 +1515,110 @@ function fine_tune_rag_index_run(array $run, array $storedChunks, string $versio
 }
 
 /**
+ * Dense scores from Qdrant for one already-embedded query vector, as seq => cosine.
+ * @return ?array<int, float>
+ */
+function fine_tune_dense_scores_for_vector(string $tenantId, string $agentId, string $runId, array $storedChunks, array $vector, int $limit = 12): ?array
+{
+    $seqById = [];
+    foreach ($storedChunks as $i => $c) {
+        $seq = (int)($c['seq'] ?? ($i + 1));
+        if (isset($c['id']) && $c['id'] !== null) {
+            $seqById[(string)$c['id']] = $seq;
+        }
+        $seqById[(string)fine_tune_qdrant_point_id($runId, $seq, $c['id'] ?? null)] = $seq;
+    }
+    $cfg = fine_tune_rag_config();
+    [$status, $data] = fine_tune_http_json('POST', $cfg['qdrant_url'] . '/collections/' . rawurlencode($cfg['collection']) . '/points/query', [
+        'query' => $vector,
+        'filter' => ['must' => [
+            ['key' => 'tenant_id', 'match' => ['value' => $tenantId]],
+            ['key' => 'agent_id', 'match' => ['value' => $agentId]],
+            ['key' => 'run_id', 'match' => ['value' => $runId]],
+        ]],
+        'limit' => max(1, min(50, $limit)),
+        'with_payload' => ['seq'],
+    ], 20);
+    if ($status < 200 || $status >= 300 || !is_array($data) || !isset($data['result'])) {
+        return null;
+    }
+    $result = $data['result'];
+    $points = is_array($result) && isset($result['points']) && is_array($result['points'])
+        ? $result['points']
+        : (is_array($result) ? $result : []);
+    $scores = [];
+    foreach ($points as $point) {
+        if (!is_array($point) || !isset($point['score']) || (float)$point['score'] <= 0.0) {
+            continue;
+        }
+        $seq = null;
+        if (isset($point['payload']['seq']) && is_numeric($point['payload']['seq'])) {
+            $seq = (int)$point['payload']['seq'];
+        } elseif (isset($point['id'])) {
+            $seq = $seqById[(string)$point['id']] ?? null;
+        }
+        if ($seq !== null && $seq > 0) {
+            $scores[$seq] = (float)$point['score'];
+        }
+    }
+    return $scores === [] ? null : $scores;
+}
+
+/**
  * Dense scores for one query from Qdrant, as seq => cosine (best first).
  * Returns null when the dense leg is unavailable so callers degrade to lexical hybrid.
  * @return ?array<int, float>
  */
-function fine_tune_dense_scores(string $tenantId, string $agentId, string $runId, array $storedChunks, string $query, int $limit = 12): ?array
+function fine_tune_dense_scores(string $tenantId, string $agentId, string $runId, array $storedChunks, string $query, int $limit = 12, bool $allowUnflagged = false): ?array
 {
     try {
         if ($storedChunks === []) {
             return null;
         }
-        $hasDense = false;
-        $seqById = [];
-        foreach ($storedChunks as $c) {
-            $seqById[(string)$c['id']] = (int)$c['seq'];
-            if (!empty($c['dense_indexed'])) {
-                $hasDense = true;
+        if (!$allowUnflagged) {
+            $hasDense = false;
+            foreach ($storedChunks as $c) {
+                if (!empty($c['dense_indexed'])) {
+                    $hasDense = true;
+                    break;
+                }
             }
-        }
-        if (!$hasDense) {
-            return null;
+            if (!$hasDense) {
+                return null;
+            }
         }
         $vector = fine_tune_embed_one($query);
         if ($vector === null) {
             return null;
         }
-        $cfg = fine_tune_rag_config();
-        [$status, $data] = fine_tune_http_json('POST', $cfg['qdrant_url'] . '/collections/' . rawurlencode($cfg['collection']) . '/points/query', [
-            'query' => $vector,
-            'filter' => ['must' => [
-                ['key' => 'tenant_id', 'match' => ['value' => $tenantId]],
-                ['key' => 'agent_id', 'match' => ['value' => $agentId]],
-                ['key' => 'run_id', 'match' => ['value' => $runId]],
-            ]],
-            'limit' => max(1, min(50, $limit)),
-            'with_payload' => false,
-        ], 20);
-        if ($status < 200 || $status >= 300 || !is_array($data) || !isset($data['result'])) {
-            return null;
-        }
-        // Qdrant >= 1.10 answers points/query with {result: {points: [...]}};
-        // older shapes return the point list directly under result.
-        $result = $data['result'];
-        $points = is_array($result) && isset($result['points']) && is_array($result['points'])
-            ? $result['points']
-            : (is_array($result) ? $result : []);
-        $scores = [];
-        foreach ($points as $point) {
-            if (!is_array($point) || !isset($point['id'], $point['score'])) {
-                continue;
-            }
-            $seq = $seqById[(string)$point['id']] ?? null;
-            if ($seq !== null && (float)$point['score'] > 0.0) {
-                $scores[$seq] = (float)$point['score'];
-            }
-        }
-        return $scores === [] ? null : $scores;
+        return fine_tune_dense_scores_for_vector($tenantId, $agentId, $runId, $storedChunks, $vector, $limit);
     } catch (Throwable) {
         return null;
     }
+}
+
+/**
+ * Batch dense scoring for multiple queries (embeds all queries in ONE HTTP request).
+ * @return array<int, ?array<int, float>>
+ */
+function fine_tune_dense_scores_batch(string $tenantId, string $agentId, string $runId, array $storedChunks, array $queries, int $limit = 12): array
+{
+    $out = array_fill(0, count($queries), null);
+    if ($storedChunks === [] || $queries === []) {
+        return $out;
+    }
+    try {
+        $vectors = fine_tune_embed_texts(array_values($queries), 45);
+        if ($vectors === null || count($vectors) !== count($queries)) {
+            return $out;
+        }
+        foreach ($vectors as $idx => $vec) {
+            $out[$idx] = fine_tune_dense_scores_for_vector($tenantId, $agentId, $runId, $storedChunks, $vec, $limit);
+        }
+    } catch (Throwable) {
+        // Degrade gracefully to lexical hybrid.
+    }
+    return $out;
 }
 
 // ---------------------------------------------------------------- database: access & output
@@ -1794,7 +1938,7 @@ function fine_tune_retrieve_api(array $u, string $runId, array $b): array
     // Dense leg from Qdrant when available; any failure degrades to the lexical hybrid.
     $denseBySeq = fine_tune_dense_scores($u['tenant_id'], (string)$run['agent_id'], $run['id'], $chunks, $query, max(12, $limit * 3));
     $matches = fine_tune_hybrid_retrieve($chunks, $query, $limit, $denseBySeq);
-    $ans = fine_tune_answer($chunks, $query, $limit, $denseBySeq);
+    $ans = fine_tune_answer($chunks, $query, $limit, $denseBySeq, $matches);
     return [
         'query' => $query,
         'rag_mode' => $denseBySeq !== null && $denseBySeq !== [] ? 'hybrid' : 'lexical',
@@ -2031,10 +2175,7 @@ function fine_tune_unpublish(array $u, string $agentId): array
     q("UPDATE agents SET fine_tune_hash='' WHERE id=? AND tenant_id=?", $agent['id'], $u['tenant_id']);
     q('UPDATE fine_tune_runs SET applied_at=NULL WHERE agent_id=? AND tenant_id=?', $agent['id'], $u['tenant_id']);
     try {
-        fine_tune_qdrant_delete([
-            ['key' => 'tenant_id', 'match' => ['value' => $u['tenant_id']]],
-            ['key' => 'agent_id', 'match' => ['value' => $agent['id']]],
-        ]);
+        fine_tune_qdrant_delete(['tenant_id' => $u['tenant_id'], 'agent_id' => $agent['id']]);
     } catch (Throwable) {
         // Best-effort cleanup when Qdrant is offline.
     }
@@ -2202,18 +2343,20 @@ function fine_tune_process_run(array $run): void
         );
 
         // Build a dense Qdrant indexer callback so step 3 embeds into Qdrant BEFORE step 5 verifies!
-        $denseIndexedChunks = [];
-        $denseIndexer = function (array $chunks) use ($run, $tenantId, $agentId, $runId, &$denseIndexedChunks): array {
+        $denseIndexer = function (array $chunks) use ($run, $tenantId, $agentId, $runId): array {
             $version = hash('sha256', json_encode(array_column($chunks, 'content_hash')));
             $rag = fine_tune_rag_index_run($run, $chunks, $version);
-            $denseIndexedChunks = $chunks;
             $scorer = null;
+            $batchScorer = null;
             if (!empty($rag['dense_indexed'])) {
                 $scorer = function (string $question) use ($tenantId, $agentId, $runId, $chunks): ?array {
-                    return fine_tune_dense_scores($tenantId, $agentId, $runId, $chunks, $question, 12);
+                    return fine_tune_dense_scores($tenantId, $agentId, $runId, $chunks, $question, 12, true);
+                };
+                $batchScorer = function (array $questions) use ($tenantId, $agentId, $runId, $chunks): array {
+                    return fine_tune_dense_scores_batch($tenantId, $agentId, $runId, $chunks, $questions, 12);
                 };
             }
-            return ['rag' => $rag, 'scorer' => $scorer];
+            return ['rag' => $rag, 'scorer' => $scorer, 'batch_scorer' => $batchScorer];
         };
 
         $res = fine_tune_analyze($run, $docs, $onStep, $denseIndexer, $customChecks);
