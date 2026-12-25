@@ -3874,5 +3874,17 @@ test('auto_redeploy_tick respects window, busy guards, and queues one idle Herme
     putenv('AUTO_REDEPLOY_INTERVAL_HOURS');
 });
 
+test('Agent Father smart chat titles: sanitization, greeting guards, and set_chat_title MCP tool', function () {
+    assert_eq('بوت حجوزات Trip Composer', af_sanitize_chat_title('  "بوت حجوزات Trip Composer..."  '));
+    assert_eq('New chat', af_chat_title_from_text('hi'));
+    assert_eq('New chat', af_chat_title_from_text('مرحبا'));
+    assert_eq('Rihla booking bot', af_chat_title_from_text('Design a new AI agent for our company: Rihla booking bot'));
+    assert_true(af_is_placeholder_chat_title('Agent Father'));
+    assert_true(af_is_placeholder_chat_title('hello'));
+    assert_true(!af_is_placeholder_chat_title('رفع ملفات RAG'));
+    assert_true(in_array('set_chat_title', array_column(af_mcp_tools(), 'name'), true), 'set_chat_title exposed to Agent Father');
+    assert_true(str_contains(af_soul_md(), 'set_chat_title'), 'SOUL.md guides concise AI chat titles');
+});
+
 echo "\nSummary: $passed passed, $failed failed\n";
 exit($failed > 0 ? 1 : 0);

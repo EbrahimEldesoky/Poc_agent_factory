@@ -1893,7 +1893,7 @@ function renderProposalCard(p: AfProposal): string {
     ? '<span class="badge active">Applied</span>'
     : p.status === 'rejected'
       ? '<span class="badge inactive">Dismissed</span>'
-      : '<span class="badge starting">Pending confirmation</span>';
+      : '';
   const cfg = ((p.payload?.config ?? {}) as Partial<AgentConfig>);
   const wa = p.action_type === 'create' && p.status !== 'rejected' ? proposalWhatsappLinks(p) : null;
   const waBtns = wa
@@ -2143,7 +2143,7 @@ function renderChatRowsHtml(sessions: AfChatSummary[]): string {
       ? '<span class="side-chat-chan tg" title="Telegram conversation" aria-label="Telegram">TG</span>'
       : s.channel === 'whatsapp'
         ? '<span class="side-chat-chan wa" title="WhatsApp conversation" aria-label="WhatsApp">WA</span>'
-        : '<span class="side-chat-dot" aria-hidden="true"></span>';
+        : '';
     const canDel = sessions.length > 1 && !afBusy;
     const chanSuffix = s.channel === 'telegram' ? ' · Telegram' : s.channel === 'whatsapp' ? ' · WhatsApp' : '';
     return `<div class="side-chat-row ${rowCls}" role="listitem">
