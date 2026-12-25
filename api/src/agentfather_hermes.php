@@ -111,23 +111,86 @@ function ensure_hermes_session(array $runtime, string $hermesSessionId): void
     }
 }
 
-function send_hermes_chat_turn(array $runtime, string $hermesSessionId, string $message): string
+/** Validates optional pasted/attached images sent with an Agent Father chat turn. */
+function af_sanitize_chat_images(array $raw): array
+{
+    if ($raw === []) {
+        return [];
+    }
+    $allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    $out = [];
+    foreach (array_slice($raw, 0, 4) as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $mime = strtolower(trim((string)($item['mime_type'] ?? '')));
+        if (!in_array($mime, $allowed, true)) {
+            api_fail(422, 'Unsupported image type. Use PNG, JPEG, WebP, or GIF.');
+        }
+        $b64 = trim((string)($item['data_base64'] ?? ''));
+        if ($b64 === '') {
+            continue;
+        }
+        // Strip optional data URI prefix if passed.
+        if (str_contains($b64, ',')) {
+            $b64 = substr($b64, strpos($b64, ',') + 1);
+        }
+        $decoded = base64_decode($b64, true);
+        if ($decoded === false || $decoded === '') {
+            api_fail(422, 'One of the attached images could not be read.');
+        }
+        if (strlen($decoded) > 4 * 1024 * 1024) {
+            api_fail(413, 'Each attached image must be under 4 MB.');
+        }
+        $name = trim(basename(str_replace('\\', '/', (string)($item['name'] ?? 'image.png'))));
+        $name = mb_substr($name !== '' ? $name : 'image.png', 0, 120);
+        $out[] = [
+            'name' => $name,
+            'mime_type' => $mime,
+            'data_base64' => base64_encode($decoded),
+            'bytes' => strlen($decoded),
+        ];
+    }
+    return $out;
+}
+
+function send_hermes_chat_turn(array $runtime, string $hermesSessionId, string $message, array $images = []): string
 {
     ensure_hermes_session($runtime, $hermesSessionId);
+    $payload = ['message' => $message];
+    if ($images !== []) {
+        $payload['images'] = array_map(fn(array $img): array => [
+            'name' => $img['name'],
+            'mime_type' => $img['mime_type'],
+            'data' => $img['data_base64'],
+            'url' => 'data:' . $img['mime_type'] . ';base64,' . $img['data_base64'],
+        ], $images);
+    }
     [$code, $resp] = hermes_api_call(
         $runtime,
         'POST',
         '/api/sessions/' . rawurlencode($hermesSessionId) . '/chat',
-        ['message' => $message],
+        $payload,
         150
     );
+    // Fallback cleanly if an older Hermes API server rejects the optional images field.
+    if ($images !== [] && in_array($code, [400, 422], true)) {
+        $note = implode(', ', array_map(fn(array $img): string => $img['name'], $images));
+        [$code, $resp] = hermes_api_call(
+            $runtime,
+            'POST',
+            '/api/sessions/' . rawurlencode($hermesSessionId) . '/chat',
+            ['message' => $message . "\n\n[User attached image(s): {$note}]"],
+            150
+        );
+    }
     if ($code === 404) {
         ensure_hermes_session($runtime, $hermesSessionId);
         [$code, $resp] = hermes_api_call(
             $runtime,
             'POST',
             '/api/sessions/' . rawurlencode($hermesSessionId) . '/chat',
-            ['message' => $message],
+            $payload,
             150
         );
     }
@@ -289,15 +352,19 @@ function af_chat_out(array $chat): array
     ];
 }
 
-function af_chat_send_message(string $chatId, array $u, string $rawText): array
+function af_chat_send_message(string $chatId, array $u, string $rawText, array $rawImages = []): array
 {
     // If the browser connection drops mid-turn, still finish saving Agent Father's reply so the UI recovers it cleanly.
     if (function_exists('ignore_user_abort')) {
         ignore_user_abort(true);
     }
+    $images = af_sanitize_chat_images($rawImages);
     $text = trim(redact($rawText));
-    if ($text === '') {
+    if ($text === '' && $images === []) {
         api_fail(422, 'Type a message for Agent Father.');
+    }
+    if ($text === '' && $images !== []) {
+        $text = 'Please review the attached image' . (count($images) === 1 ? '' : 's') . '.';
     }
     if (mb_strlen($text) > 24000) {
         api_fail(422, 'Message (including attached files) must be under 24,000 characters.');
@@ -309,7 +376,12 @@ function af_chat_send_message(string $chatId, array $u, string $rawText): array
     if (!is_array($msgs)) {
         $msgs = [];
     }
-    $msgs[] = ['role' => 'user', 'content' => $text];
+    $storedText = $text;
+    if ($images !== []) {
+        $imgList = implode(', ', array_map(fn(array $img): string => $img['name'], $images));
+        $storedText .= "\n\n[Attached image" . (count($images) === 1 ? '' : 's') . ": {$imgList}]";
+    }
+    $msgs[] = ['role' => 'user', 'content' => $storedText];
     $nextTitle = $chat['title'] === 'Agent Father' ? af_chat_title_from_text($text) : $chat['title'];
     q(
         'UPDATE agentfather_chats SET title=?, messages=?::jsonb, pending_question=NULL, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
@@ -342,7 +414,7 @@ function af_chat_send_message(string $chatId, array $u, string $rawText): array
             $u['tenant_id'],
             $u['id']
         );
-        $reply = redact(send_hermes_chat_turn($runtime, $chat['hermes_session_id'], $text));
+        $reply = redact(send_hermes_chat_turn($runtime, $chat['hermes_session_id'], $text, $images));
     } finally {
         q(
             'UPDATE agentfather_chats SET active_turn_id=NULL, active_turn_expires_at=NULL WHERE id=? AND active_turn_id=?',

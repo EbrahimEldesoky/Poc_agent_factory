@@ -770,9 +770,10 @@ if ($route('POST', '/api/agent-father/extract')) {
 }
 
 if ($route('POST', '/api/agent-father/chats/([0-9a-f-]+)/messages')) {
-    $b = body();
+    $b = body(12 * 1024 * 1024);
     $msg = is_string($b['message'] ?? null) ? $b['message'] : '';
-    json_out(af_chat_send_message($m[1], $u, $msg));
+    $images = is_array($b['images'] ?? null) ? $b['images'] : [];
+    json_out(af_chat_send_message($m[1], $u, $msg, $images));
 }
 
 if ($route('POST', '/api/voice/transcribe')) {
