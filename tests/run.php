@@ -2508,7 +2508,7 @@ test('shared memory: conversations reviewed (never the review itself), facts par
     $v = validate_manifest($m, $m['agent_id']);
     assert_eq(0, substr_count(agents_md($v), SHARED_MEMORY_START), 'Hermes: not in SOUL.md (cached per conversation)');
     assert_true(str_contains(hermes_memory_plugin_files()['plugins/af-shared-memory/__init__.py'], 'shared_memory.md')
-        && str_contains(hermes_config($v), 'enabled: [af-shared-memory]') && str_contains(hermes_config($v), 'max_chars: 20000'),
+        && str_contains(hermes_config($v), 'enabled: [af-shared-memory, af-fine-tune]') && str_contains(hermes_config($v), 'max_chars: 20000'),
         'Hermes: a plugin adds shared_memory.md to every message');
     $md = agents_md(['runtime' => 'openclaw'] + $v);
     assert_eq(1, substr_count($md, SHARED_MEMORY_START), 'OpenClaw: deployed with its shared memory, in the rewritable section');
@@ -2957,8 +2957,10 @@ test('fine tuning: broker manifest, instructions section, prompts and Hermes/Ope
     $without = validate_manifest($base, $aid);
     $plainMd = agents_md($without);
     assert_true(!str_contains($plainMd, FINE_TUNE_START));
-    assert_true(!str_contains(hermes_config($without), 'af-fine-tune') && !str_contains(hermes_config($without), 'context_file_max_chars'));
-    assert_true(str_contains(hermes_config($without), 'enabled: [af-shared-memory]'));
+    assert_true(str_contains(hermes_config($without), 'enabled: [af-shared-memory, af-fine-tune]'),
+        'Hermes always enables af-fine-tune so live-published training works without redeploy');
+    assert_true(str_contains(hermes_config($without), 'context_file_max_chars: 70000'),
+        'Hermes always reserves context_file_max_chars so live-published SOUL.md is never truncated');
 
     $with = validate_manifest($base + ['fine_tune' => $analysis['manifest']], $aid);
     assert_eq($analysis['manifest']['docs'], $with['fine_tune']['docs']);

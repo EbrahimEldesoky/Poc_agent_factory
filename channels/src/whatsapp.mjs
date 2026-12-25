@@ -59,7 +59,20 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
   const pendingProposalByChat = new Map();
   const failedCodeChats = new Map(); // chatId → timestamp of last failed #code attempt (non-self-chat)
   const FAILED_CODE_TTL_MS = 15 * 60 * 1000;
+  const resolveCache = new Map(); // key → { route, at } (short TTL to keep switching snappy)
+  const RESOLVE_CACHE_TTL_MS = 30 * 1000;
   const agentRoutes = createAgentRouteStore(dataDir);
+
+  function startTypingKeepAlive(chatId) {
+    sock?.sendPresenceUpdate('composing', chatId).catch(() => {});
+    const timer = setInterval(() => {
+      sock?.sendPresenceUpdate('composing', chatId).catch(() => {});
+    }, 7000);
+    return () => {
+      clearInterval(timer);
+      sock?.sendPresenceUpdate('paused', chatId).catch(() => {});
+    };
+  }
 
   let sock = null;
   let status = 'disconnected'; // disconnected | pairing | connecting | connected | expired | error
@@ -169,7 +182,7 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
 
   async function handleInboundText({ chatId, senderId, isSelfChat, text, pushName }) {
     if (!sock) return;
-    await sock.sendPresenceUpdate('composing', chatId).catch(() => {});
+    const stopTyping = startTypingKeepAlive(chatId);
     try {
       const pendingProp = pendingProposalByChat.get(chatId);
       if (pendingProp && pendingProp.status === 'pending') {
@@ -275,7 +288,7 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
         isSelfChat
       ).catch(() => {});
     } finally {
-      await sock?.sendPresenceUpdate('paused', chatId).catch(() => {});
+      stopTyping();
     }
   }
 
@@ -295,13 +308,19 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
   async function pickAgent(text, canUseAgentFather, chatId = null) {
     const code = parseAgentCode(text);
     if (code) {
+      const cached = resolveCache.get(`code:${code}`);
+      if (cached && Date.now() - cached.at < RESOLVE_CACHE_TTL_MS) {
+        return { route: cached.route, body: stripAgentCode(text) };
+      }
       let lastErr = null;
       // If a newly created agent is still starting up, retry quietly for a few seconds so the user
       // connects smoothly without seeing a premature "not running" error.
       for (let attempt = 0; attempt < 6; attempt += 1) {
         try {
           const res = await apiClient.resolveAgent({ code });
-          return { route: { agent_id: res.agent_id, name: res.name }, body: stripAgentCode(text) };
+          const route = { agent_id: res.agent_id, name: res.name };
+          resolveCache.set(`code:${code}`, { route, at: Date.now() });
+          return { route, body: stripAgentCode(text) };
         } catch (err) {
           lastErr = err;
           if (err?.status === 409 && /starting up/i.test(String(err?.message || '')) && attempt < 5) {
@@ -316,9 +335,16 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
     }
     const mention = canUseAgentFather ? parseAgentMention(text) : null;
     if (mention) {
+      const mKey = `name:${mention.name.toLowerCase()}`;
+      const cached = resolveCache.get(mKey);
+      if (cached && Date.now() - cached.at < RESOLVE_CACHE_TTL_MS) {
+        return { route: cached.route, body: mention.rest };
+      }
       try {
         const res = await apiClient.resolveAgent({ name: mention.name, owner: true });
-        return { route: { agent_id: res.agent_id, name: res.name }, body: mention.rest };
+        const route = { agent_id: res.agent_id, name: res.name };
+        resolveCache.set(mKey, { route, at: Date.now() });
+        return { route, body: mention.rest };
       } catch (err) {
         if (err?.status === 404) return null; // not an agent name: the message goes to Agent Father
         throw err;
@@ -379,24 +405,34 @@ export function createWhatsAppController({ dataDir, apiClient, channelsToken, on
     }
 
     failedCodeChats.delete(chatId);
-    await sock?.sendPresenceUpdate('composing', chatId).catch(() => {});
+    const stopTyping = startTypingKeepAlive(chatId);
     try {
       let body = text;
+      let introHeader = '';
       if (picked) {
         agentRoutes.set(chatId, route);
         body = picked.body;
-        if (!current || current.agent_id !== route.agent_id) {
-          await sendAgentReply(chatId, route.name, `💬 You are now chatting with *${route.name}*. Send *exit* to leave.`, isSelfChat);
+        const switched = !current || current.agent_id !== route.agent_id;
+        if (!body) {
+          if (switched) {
+            await sendAgentReply(chatId, route.name, `💬 You are now chatting with *${route.name}*. Send *exit* to leave.`, isSelfChat);
+          }
+          return true;
         }
-        if (!body) return true;
+        if (switched) {
+          introHeader = `💬 _Connected to *${route.name}* (send *exit* to leave)_\n\n`;
+        }
       }
       const res = await apiClient.agentMessage({ agent_id: route.agent_id, sender_id: senderId, text: body });
-      await sendAgentReply(chatId, route.name, res.reply || '…', isSelfChat);
+      await sendAgentReply(chatId, route.name, `${introHeader}${res.reply || '…'}`, isSelfChat);
     } catch (err) {
-      if (err?.status === 404) agentRoutes.delete(chatId);
+      if (err?.status === 404) {
+        agentRoutes.delete(chatId);
+        resolveCache.clear();
+      }
       await sendAgentReply(chatId, route.name, `⚠️ ${err?.message || `${route.name} could not answer right now.`}`, isSelfChat).catch(() => {});
     } finally {
-      await sock?.sendPresenceUpdate('paused', chatId).catch(() => {});
+      stopTyping();
     }
     return true;
   }

@@ -757,6 +757,18 @@ if ($route('DELETE', '/api/agent-father/chats/([0-9a-f-]+)')) {
     json_out(af_chat_delete($m[1], $u));
 }
 
+if ($route('POST', '/api/agent-father/extract')) {
+    [$title, $filename, $text] = knowledge_doc_input(body(KNOWLEDGE_MAX_BODY_BYTES));
+    $trimmed = mb_substr($text, 0, 18000);
+    json_out([
+        'title' => $title,
+        'filename' => $filename,
+        'chars' => mb_strlen($text),
+        'truncated' => mb_strlen($text) > mb_strlen($trimmed),
+        'text' => $trimmed,
+    ]);
+}
+
 if ($route('POST', '/api/agent-father/chats/([0-9a-f-]+)/messages')) {
     $b = body();
     $msg = is_string($b['message'] ?? null) ? $b['message'] : '';

@@ -15,101 +15,89 @@
   <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
     <div class="side-head-row">
       <a class="brand" href="#agent-father" id="brand-link" data-tooltip="Agent Factory — Workspace home">
-        <span class="logo-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2.5L14.6 8.2L20.8 9.2L16.2 13.6L17.3 19.8L12 16.8L6.7 19.8L7.8 13.6L3.2 9.2L9.4 8.2L12 2.5Z"/>
-            <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
-          </svg>
-        </span>
-        <span class="brand-text">Agent Factory</span>
+        <span class="brand-text"><b>Agent</b> <span class="brand-muted">Factory</span></span>
       </a>
-      <div class="side-head-btns">
-        <button class="rail-icon-btn" id="cmd-search-btn" type="button" data-tooltip="Search workspace (Ctrl+K)" aria-label="Search workspace">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        </button>
-        <button class="rail-icon-btn" id="sidebar-toggle" type="button" data-tooltip="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="sidebar">
-          <svg class="ico-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
-          <svg class="ico-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path d="M13 10l2.5 2-2.5 2"/></svg>
-        </button>
-      </div>
+      <button class="rail-icon-btn side-collapse-top" id="sidebar-toggle" type="button" data-tooltip="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="sidebar">
+        <svg class="ico-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h16"/><path d="M18 9l-3 3 3 3"/></svg>
+        <svg class="ico-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h16"/><path d="M15 9l3 3-3 3"/></svg>
+      </button>
     </div>
 
     <div class="side-scroll-area" id="side-scroll-area">
-      <div class="side-primary-group">
+      <div class="side-group" role="group" aria-labelledby="side-grp-command">
+        <div class="side-group-title" id="side-grp-command">Command</div>
         <button class="side-item side-action-item" id="side-new-chat" type="button" data-tooltip="New chat — Start a fresh conversation">
           <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           </span>
           <span class="side-lbl">New chat</span>
         </button>
+        <button class="side-item side-chats-rail-btn" id="side-chats-rail-btn" type="button" data-tooltip="Saved chats" aria-label="Open saved chats" aria-haspopup="true" aria-expanded="false" aria-controls="rail-chats-popover">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </span>
+          <span class="side-count" id="rail-chats-count" hidden>0</span>
+        </button>
       </div>
 
-      <div class="side-divider" aria-hidden="true"></div>
-
       <div class="side-group" role="group" aria-labelledby="side-grp-workspace">
-        <div class="side-group-title" id="side-grp-workspace">Workspace</div>
+        <div class="side-group-title" id="side-grp-workspace">Orchestrate</div>
         <a class="side-item side-nav-item" href="#agents" id="nav-agents" data-tooltip="Agents">
           <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           </span>
           <span class="side-lbl">Agents</span>
           <span class="side-count" id="nav-agents-count" hidden>0</span>
         </a>
-        <a class="side-item side-nav-item" href="#company" id="nav-company" data-tooltip="Company profile">
+        <a class="side-item side-nav-item" href="#knowledge" id="nav-knowledge" data-tooltip="Knowledge &amp; RAG">
           <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 17h6"/></svg>
-          </span>
-          <span class="side-lbl">Company</span>
-        </a>
-        <a class="side-item side-nav-item" href="#skills" id="nav-skills" data-tooltip="Skills & tools">
-          <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          </span>
-          <span class="side-lbl">Skills</span>
-        </a>
-        <a class="side-item side-nav-item" href="#providers" id="nav-providers" data-tooltip="Model providers">
-          <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z"/></svg>
-          </span>
-          <span class="side-lbl">Model providers</span>
-        </a>
-        <a class="side-item side-nav-item" href="#knowledge" id="nav-knowledge" data-tooltip="Knowledge">
-          <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.4"/><circle cx="18" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="M8.3 7.6h7.4M7.2 9.1l3.6 6.8M16.8 9.1l-3.6 6.8"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           </span>
           <span class="side-lbl">Knowledge</span>
         </a>
+        <a class="side-item side-nav-item" href="#skills" id="nav-skills" data-tooltip="Skills &amp; tools">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg>
+          </span>
+          <span class="side-lbl">Skills</span>
+        </a>
+      </div>
+
+      <div class="side-group" role="group" aria-labelledby="side-grp-manage">
+        <div class="side-group-title" id="side-grp-manage">Manage</div>
+        <a class="side-item side-nav-item" href="#company" id="nav-company" data-tooltip="Company profile">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 17h6"/></svg>
+          </span>
+          <span class="side-lbl">Company</span>
+          <span class="side-chev" aria-hidden="true">›</span>
+        </a>
+        <a class="side-item side-nav-item" href="#providers" id="nav-providers" data-tooltip="Model providers &amp; channels">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </span>
+          <span class="side-lbl">Providers</span>
+          <span class="side-chev" aria-hidden="true">›</span>
+        </a>
         <a class="side-item side-nav-item" href="#team" id="nav-team" data-tooltip="Team" hidden>
           <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.9-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="17" cy="9" r="2.4"/><path d="M15.6 14.4c2.3.1 4.2 1.6 4.9 4.1"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.9-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="17" cy="9" r="2.4"/><path d="M15.6 14.4c2.3.1 4.2 1.6 4.9 4.1"/></svg>
           </span>
           <span class="side-lbl">Team</span>
+          <span class="side-chev" aria-hidden="true">›</span>
         </a>
-      </div>
-
-      <div class="side-divider" aria-hidden="true"></div>
-
-      <div class="side-group" role="group" aria-labelledby="side-grp-env">
-        <div class="side-group-title" id="side-grp-env">Environment</div>
         <a class="side-item side-nav-item" href="/office" id="nav-office" data-tooltip="3D Office">
           <span class="side-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
           </span>
           <span class="side-lbl">3D Office</span>
-          <span class="side-ext" aria-hidden="true">↗</span>
+          <span class="side-chev side-ext" aria-hidden="true">↗</span>
         </a>
       </div>
-
-      <button class="side-item side-chats-rail-btn" id="side-chats-rail-btn" type="button" data-tooltip="Saved chats" aria-label="Open saved chats" aria-haspopup="true" aria-expanded="false" aria-controls="rail-chats-popover">
-        <span class="side-ico" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        </span>
-        <span class="side-count" id="rail-chats-count" hidden>0</span>
-      </button>
 
       <div class="side-group side-chats-group" id="side-chats-group" role="group" aria-labelledby="side-grp-chats">
         <div class="side-group-head">
-          <div class="side-group-title" id="side-grp-chats">Chats</div>
+          <div class="side-group-title" id="side-grp-chats">History</div>
           <span class="side-group-count" id="side-chats-count" hidden>0</span>
         </div>
         <div class="side-chats-list" id="af-chat-list" role="list"></div>
@@ -117,27 +105,31 @@
     </div>
 
     <div class="sidebar-foot">
+      <a class="side-status-card" href="#agents" id="side-status-card" data-tooltip="View active agents">
+        <b class="side-status-title">Agent Factory</b>
+        <span class="side-status-sub" id="side-status-sub">Hybrid RAG · Hermes runtime &amp; live channels.</span>
+      </a>
+      <div class="foot-util-grid">
+        <button class="foot-util-btn" id="cmd-search-btn" type="button" data-tooltip="Search workspace (Ctrl+K)" aria-label="Search workspace">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        </button>
+        <button class="foot-util-btn" id="foot-settings-btn" type="button" data-tooltip="Account &amp; settings" aria-label="Account and settings" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        </button>
+        <button class="foot-util-btn foot-expand-btn-always" id="sidebar-expand-foot" type="button" data-tooltip="Toggle sidebar" aria-label="Toggle sidebar" aria-expanded="true" aria-controls="sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+        </button>
+        <button class="foot-util-btn foot-logout-btn" id="logout" type="button" data-tooltip="Sign out" aria-label="Sign out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </div>
       <button class="user-card-btn" id="account-menu-btn" type="button" data-tooltip="Account &amp; settings" aria-label="Account and settings" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover">
         <span class="user-avatar" id="me-avatar" aria-hidden="true">AF</span>
         <div class="user-meta">
           <span class="user-line" id="me" dir="auto">Loading…</span>
           <span class="user-sub" id="me-sub" dir="auto" hidden></span>
         </div>
-        <span class="user-caret" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>
-        </span>
       </button>
-      <div class="foot-actions">
-        <button class="rail-icon-btn" id="foot-settings-btn" type="button" data-tooltip="Account &amp; settings" aria-label="Account and settings" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
-        </button>
-        <button class="rail-icon-btn foot-expand-btn" id="sidebar-expand-foot" type="button" data-tooltip="Expand sidebar" aria-label="Expand sidebar" aria-expanded="false" aria-controls="sidebar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path d="M13 10l2.5 2-2.5 2"/></svg>
-        </button>
-        <button class="rail-icon-btn foot-logout-btn" id="logout" type="button" data-tooltip="Sign out" aria-label="Sign out">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
-        </button>
-      </div>
     </div>
   </aside>
 
@@ -306,10 +298,10 @@
                 <div class="ft-agents" id="ft-agents"></div>
                 <div id="ft-workspace"></div>
                 <p class="ft-limits muted small" id="ft-limits"></p>
-                <input type="file" id="ft-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm">
+                <input type="file" id="ft-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm,.sql,.toml,.conf,.cfg,.rst,.adoc,.tex,.py,.js,.ts,.tsx,.jsx,.php,.css,.go,.rs,.sh,.java,.c,.cpp,.h">
               </div>
             </section>
-            <input type="file" id="kn-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm">
+            <input type="file" id="kn-file" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm,.sql,.toml,.conf,.cfg,.rst,.adoc,.tex,.py,.js,.ts,.tsx,.jsx,.php,.css,.go,.rs,.sh,.java,.c,.cpp,.h">
           </div>
         </div>
 
@@ -461,11 +453,13 @@
                 </div>
               </div>
               <form class="af-composer" id="af-form">
+                <div class="af-attach-tray" id="af-attach-tray" hidden></div>
+                <input type="file" id="af-file-input" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.odt,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.ini,.html,.htm,.sql,.toml,.conf,.cfg,.rst,.adoc,.tex,.py,.js,.ts,.tsx,.jsx,.php,.css,.go,.rs,.sh,.java,.c,.cpp,.h">
                 <textarea id="af-input" rows="2" dir="auto" placeholder="Assign a task to Agent Father or type / for commands…"></textarea>
 
                 <div class="af-comp-bar">
                   <div class="af-comp-left">
-                    <button type="button" class="comp-circle-btn" id="af-plus-btn" title="Agent blueprints &amp; quick tasks" aria-label="Agent blueprints">
+                    <button type="button" class="comp-circle-btn" id="af-plus-btn" title="Attach local files" aria-label="Attach local files">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
                     </button>
                     <button type="button" class="comp-connect-btn" id="af-connect-btn" title="Connect apps" aria-label="Connect apps">

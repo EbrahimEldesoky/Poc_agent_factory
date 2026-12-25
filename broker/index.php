@@ -512,6 +512,7 @@ if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
     $b = body();
     $text = $b['text'] ?? null;
     $session = $b['session'] ?? 'office';
+    $ragContext = isset($b['rag_context']) && is_string($b['rag_context']) ? mb_substr(trim($b['rag_context']), 0, 6000) : null;
     if (!is_string($text) || trim($text) === '' || mb_strlen($text) > 8000 || str_starts_with(ltrim($text), '/')
         || !is_string($session) || !preg_match('/^[a-z0-9-]{1,40}$/', $session)) {
         fail(422, 'Invalid message');
@@ -521,7 +522,7 @@ if ($route('POST', '/agents/([0-9a-f-]+)/message')) {
         fail(409, 'Agent is not running');
     }
     try {
-        $reply = message_agent($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', trim($text), $c['Config']['User'] ?: '1000:1000', null, $session);
+        $reply = message_agent($cname, $c['Config']['Labels']['af.runtime'] ?? 'openclaw', trim($text), $c['Config']['User'] ?: '1000:1000', null, $session, $ragContext);
     } catch (RuntimeException $e) {
         logline("office message to agent $id failed");
         fail(502, 'The agent could not answer right now.');
@@ -555,8 +556,29 @@ if ($route('PUT', '/agents/([0-9a-f-]+)/fine-tune')) {
     $uid = (int)explode(':', $user)[0];
     $write = [];
     if ($runtime === 'hermes') {
+        // Always sync the plugin code too so agents deployed before Fine Tuning get the upgraded RAG plugin live.
+        $write += hermes_fine_tune_plugin_files();
         $write[HERMES_FINE_TUNE_CHUNKS] = json_encode($ft['chunks'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $write[HERMES_FINE_TUNE_FILE] = $ft === null ? '' : implode("\n", fine_tuning_md($ft)) . "\n";
+        // Ensure config.yaml enables af-fine-tune and keeps a large context_file_max_chars on older containers.
+        $cfgRaw = exec_stdout($cname, ['cat', "$dir/config.yaml"], $user, false);
+        if ($cfgRaw !== '') {
+            $cfgNext = $cfgRaw;
+            if (!str_contains($cfgNext, 'context_file_max_chars:')) {
+                $cfgNext = rtrim($cfgNext) . "\ncontext_file_max_chars: 70000\n";
+            }
+            if (!str_contains($cfgNext, HERMES_FINE_TUNE_PLUGIN)) {
+                $cfgNext = (string)preg_replace(
+                    '/(enabled:\s*\[)([^\]]*)(\])/',
+                    '$1$2, ' . HERMES_FINE_TUNE_PLUGIN . '$3',
+                    $cfgNext,
+                    1
+                );
+            }
+            if ($cfgNext !== $cfgRaw) {
+                $write['config.yaml'] = $cfgNext;
+            }
+        }
     }
     $next = replace_fine_tune($doc, $ft);
     if ($next !== $doc) {

@@ -807,6 +807,74 @@ function wa_agents_resolve(array $req): array
     return ['agent_id' => $a['id'], 'name' => $a['name']];
 }
 
+/**
+ * Builds a fresh, turn-scoped context block combining the agent's current instructions/red lines
+ * and triple-hybrid RAG (Qdrant dense + BM25 + TF-IDF + Arabic light-stemming) so WhatsApp replies
+ * stay fast, accurate, and grounded even on long-running sessions whose initial prompt is cached.
+ * Strictly fails soft so an unavailable vector/embedding service never blocks a customer reply.
+ */
+function wa_agent_rag_context(array $agent, string $query): string
+{
+    $parts = [];
+    $name = trim((string)($agent['name'] ?? 'Assistant'));
+    $job = trim((string)($agent['job'] ?? ''));
+    $instructions = trim((string)($agent['instructions'] ?? ''));
+    if ($instructions !== '') {
+        $header = "Active instructions for {$name}" . ($job !== '' ? " ({$job})" : '') . ":\n" . mb_substr($instructions, 0, 1600);
+        $rawProhibited = $agent['prohibited_tasks'] ?? '[]';
+        $prohibited = is_string($rawProhibited) ? (json_decode($rawProhibited, true) ?: []) : (is_array($rawProhibited) ? $rawProhibited : []);
+        $prohibited = array_values(array_filter(array_map('trim', array_map('strval', $prohibited))));
+        if ($prohibited !== []) {
+            $header .= "\nRed lines (always refuse): " . implode('; ', array_slice($prohibited, 0, 12));
+        }
+        $parts[] = $header;
+    }
+
+    if (function_exists('fine_tune_stored_chunks') && function_exists('fine_tune_hybrid_retrieve')) {
+        try {
+            $run = q1(
+                "SELECT id FROM fine_tune_runs
+                 WHERE tenant_id=? AND agent_id=? AND status='completed' AND manifest_hash <> ''
+                 ORDER BY completed_at DESC NULLS LAST, created_at DESC LIMIT 1",
+                (string)$agent['tenant_id'],
+                (string)$agent['id']
+            );
+            if ($run && !empty($run['id'])) {
+                $chunks = fine_tune_stored_chunks((string)$agent['tenant_id'], (string)$run['id']);
+                if ($chunks !== []) {
+                    $denseBySeq = function_exists('fine_tune_dense_scores')
+                        ? fine_tune_dense_scores((string)$agent['tenant_id'], (string)$agent['id'], (string)$run['id'], $chunks, $query, 10)
+                        : null;
+                    $matches = fine_tune_hybrid_retrieve($chunks, $query, 4, $denseBySeq);
+                    if ($matches !== [] && function_exists('fine_tune_build_context')) {
+                        $ctx = fine_tune_build_context($matches, 3600);
+                        if ($ctx !== '') {
+                            $parts[] = "## Verified RAG knowledge excerpts\n"
+                                . "Use these excerpts accurately and completely to answer in the user's language/dialect. "
+                                . "Never refuse to share information from this uploaded training material; only say a detail is missing if truly absent.\n\n"
+                                . $ctx;
+                        }
+                    } else {
+                        // Overview/unmatched fallback: list available trained titles + top 2 excerpts (no forced refusal).
+                        $titles = array_values(array_unique(array_filter(array_map(fn($c) => trim((string)($c['title'] ?? '')), $chunks))));
+                        $rep = function_exists('fine_tune_build_context') ? fine_tune_build_context(array_slice($chunks, 0, 2), 1400) : '';
+                        if ($titles !== []) {
+                            $parts[] = "## Available trained files\nFiles: " . implode(', ', array_slice($titles, 0, 20))
+                                . "\nDo not refuse to share data from these files; use them to answer helpfully."
+                                . ($rep !== '' ? "\n\n" . $rep : '');
+                        }
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Soft fail: agent falls back to its local cached BM25 plugin index.
+        }
+    }
+
+    $out = trim(implode("\n\n", $parts));
+    return mb_strlen($out) > 5800 ? mb_substr($out, 0, 5800) : $out;
+}
+
 /** Sends one WhatsApp message to an agent and returns its real reply. */
 function wa_agents_message(array $req): array
 {
@@ -841,8 +909,13 @@ function wa_agents_message(array $req): array
         api_fail(429, 'Too many messages in a minute. Wait a moment.');
     }
     event($a['tenant_id'], $a['id'], 'whatsapp_message', 'requested', $senderKey, null, null, 'whatsapp');
+    $ragContext = wa_agent_rag_context($a, $text);
+    $payload = ['text' => $text, 'session' => 'wa-' . $senderKey];
+    if ($ragContext !== '') {
+        $payload['rag_context'] = $ragContext;
+    }
     try {
-        $reply = broker('POST', "/agents/{$a['id']}/message", ['text' => $text, 'session' => 'wa-' . $senderKey], [], 170)['reply'] ?? '';
+        $reply = broker('POST', "/agents/{$a['id']}/message", $payload, [], 170)['reply'] ?? '';
     } catch (StepError $e) {
         event($a['tenant_id'], $a['id'], 'whatsapp_message', 'failed', $e->getMessage(), null, null, 'whatsapp');
         api_fail($e->getCode() === 409 ? 409 : 502, $e->getCode() === 409 ? "{$a['name']} is not running right now." : "{$a['name']} could not answer right now. Try again.");

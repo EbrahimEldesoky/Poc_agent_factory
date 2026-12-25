@@ -299,8 +299,8 @@ function af_chat_send_message(string $chatId, array $u, string $rawText): array
     if ($text === '') {
         api_fail(422, 'Type a message for Agent Father.');
     }
-    if (mb_strlen($text) > 4000) {
-        api_fail(422, 'Message must be under 4000 characters.');
+    if (mb_strlen($text) > 24000) {
+        api_fail(422, 'Message (including attached files) must be under 24,000 characters.');
     }
     $chat = af_chat_row($chatId, $u);
 
