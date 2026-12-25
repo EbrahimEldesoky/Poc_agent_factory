@@ -766,7 +766,7 @@ function af_mcp_tools(): array
         ],
         [
             'name' => 'ask_user_question',
-            'description' => 'Display 1 to 3 well-reformulated interactive clarification questions with clickable options (with the single best Recommended choice first) in the UI dock directly above the input box. Reformulate vague user requests into sharp, domain-specific decision questions with trade-off descriptions across key dimensions (purpose, workflow, audience, tone/dialect, runtime, model, access, skills, or features).',
+            'description' => 'Show 1-2 (max 3) crisp, domain-specific clarification questions with short clickable options (best Recommended choice first) in the UI dock above the input. Keep labels 2-5 words and descriptions a single short line (<= 12 words). Skip questioning and call propose_* directly when the request is already clear.',
             'inputSchema' => [
                 'type' => 'object',
                 'properties' => [
@@ -786,8 +786,8 @@ function af_mcp_tools(): array
                                     'items' => [
                                         'type' => 'object',
                                         'properties' => [
-                                            'label' => ['type' => 'string', 'description' => 'Concise option label'],
-                                            'description' => ['type' => 'string', 'description' => 'Optional short note on this angle'],
+                                            'label' => ['type' => 'string', 'description' => 'Short 2-5 word option label'],
+                                            'description' => ['type' => 'string', 'description' => 'One concise line (<= 12 words) on the trade-off'],
                                             'recommended' => ['type' => 'boolean', 'description' => 'True on the best recommended choice'],
                                         ],
                                         'required' => ['label'],
@@ -1089,7 +1089,7 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
             return [
                 'status' => 'question_displayed_to_user',
                 'question_count' => count($payload['questions']),
-                'note' => 'The interactive question card with clickable options (and Recommended badge) is now shown above the input box. Reply with 1-2 short sentences: first restate/reformulate what you understood the owner wants for their company, then invite them to pick from the choices below (never repeat the options in text).',
+                'note' => 'Interactive question card is now shown above the input. Reply with 1 short sentence restating what you understood for their company and inviting them to pick below (never repeat the options in text).',
             ];
 
         case 'propose_create_agent':

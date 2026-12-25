@@ -388,6 +388,10 @@ const afChanState: {
 };
 let afChat: AfChat | null = null;
 let afBusy = false;
+let afTurnAbort: AbortController | null = null;
+let afTurnCancelled = false;
+let afTurnStartedAt = 0;
+let afChatNotice: string | null = null;
 let afChatError: string | null = null;
 let afQId: string | null = null;
 let afQStep = 0;
@@ -1327,7 +1331,7 @@ function isTransientNetworkError(e: unknown): boolean {
   return /failed to fetch|networkerror|load failed|network request failed|connection was interrupted|connection reset|502|503|504/i.test(msg);
 }
 
-async function api<T>(path: string, opts: {method?: string; body?: unknown} = {}): Promise<T> {
+async function api<T>(path: string, opts: {method?: string; body?: unknown; signal?: AbortSignal} = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = {'content-type': 'application/json'};
   if (method !== 'GET' && csrfToken) {
@@ -1342,10 +1346,16 @@ async function api<T>(path: string, opts: {method?: string; body?: unknown} = {}
         method,
         headers,
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: opts.signal,
       });
       lastErr = null;
       break;
     } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError' || opts.signal?.aborted) {
+        const abortErr = new Error('Stopped by user.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       lastErr = err;
       if (attempt < maxAttempts) {
         await new Promise((res) => setTimeout(res, 600));
@@ -1801,23 +1811,32 @@ async function renderAgentSide(): Promise<void> {
 function renderProposalDetails(p: AfProposal): string {
   const pay = p.payload;
   const rows: Array<[string, string]> = [];
+  let longInstructions = '';
   if (p.action_type === 'create') {
     const cfg = (pay.config ?? {}) as Partial<AgentConfig>;
     const sks = (pay.skills ?? []) as SkillEntry[];
     const feats = (pay.features ?? {}) as AgentFeatures;
     if (cfg.name) rows.push(['Name', cfg.name]);
-    if (cfg.job) rows.push(['Job', cfg.job]);
+    if (cfg.job) rows.push(['Role', cfg.job]);
     if (cfg.runtime) rows.push(['Runtime', RUNTIME_LABEL[cfg.runtime] ?? cfg.runtime]);
     if (cfg.model) rows.push(['Model', MODEL_LABEL[cfg.model] ?? cfg.model]);
-    if (cfg.instructions) rows.push(['Instructions', cfg.instructions]);
-    if (cfg.prohibited_tasks?.length) rows.push(['Red lines', cfg.prohibited_tasks.join('; ')]);
     if (sks.length) rows.push(['Skills', sks.map((s) => s.name).join(', ')]);
     const fList = featureTags(feats);
     if (fList.length) rows.push(['Features', fList.join(', ')]);
+    if (cfg.prohibited_tasks?.length) rows.push(['Red lines', cfg.prohibited_tasks.join(' · ')]);
+    if (cfg.instructions) {
+      if (cfg.instructions.length > 220) longInstructions = cfg.instructions;
+      else rows.push(['Instructions', cfg.instructions]);
+    }
   } else if (p.action_type === 'edit') {
     const patch = (pay.patch ?? {}) as Record<string, unknown>;
     for (const [k, v] of Object.entries(patch)) {
-      rows.push([k, Array.isArray(v) ? v.join(', ') : String(v ?? '')]);
+      const val = Array.isArray(v) ? v.join(' · ') : String(v ?? '');
+      if (k === 'instructions' && val.length > 220) {
+        longInstructions = val;
+      } else {
+        rows.push([k.replace(/_/g, ' '), val]);
+      }
     }
   } else if (p.action_type === 'skills') {
     const sks = (pay.skills ?? []) as SkillEntry[];
@@ -1826,15 +1845,21 @@ function renderProposalDetails(p: AfProposal): string {
   } else if (p.action_type === 'features') {
     const feats = (pay.features ?? {}) as Record<string, unknown>;
     for (const [k, v] of Object.entries(feats)) {
-      rows.push([k, String(v)]);
+      rows.push([k.replace(/_/g, ' '), String(v)]);
     }
   } else if (p.action_type === 'email_send') {
     if (pay.to) rows.push(['To', String(pay.to)]);
     if (pay.subject) rows.push(['Subject', String(pay.subject)]);
     if (pay.body) rows.push(['Message', String(pay.body)]);
   }
-  if (!rows.length) return '';
-  return `<dl class="af-prop-details">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+  if (!rows.length && !longInstructions) return '';
+  const dlHtml = rows.length
+    ? `<dl class="af-prop-details">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd dir="auto">${esc(v)}</dd>`).join('')}</dl>`
+    : '';
+  const instHtml = longInstructions
+    ? `<details class="af-prop-inst"><summary>View instructions (${longInstructions.length.toLocaleString()} chars)</summary><pre dir="auto">${esc(longInstructions)}</pre></details>`
+    : '';
+  return dlHtml + instHtml;
 }
 
 /** Builds WhatsApp direct-chat and share-on-WhatsApp links for an Agent Father create proposal. */
@@ -1930,8 +1955,8 @@ function renderProposalCard(p: AfProposal): string {
       <span class="af-prop-type ${typeCls}">${esc(p.action_type)}</span>
       ${statusBadge}
     </div>
-    <div class="af-prop-title">${esc(p.title)}</div>
-    <p class="af-prop-summary">${esc(p.summary)}</p>
+    <div class="af-prop-title" dir="auto">${esc(p.title)}</div>
+    <p class="af-prop-summary" dir="auto">${esc(p.summary)}</p>
     ${isManualEdit ? editForm : renderProposalDetails(p)}
     ${waHint}
     ${buttons}
@@ -2005,16 +2030,22 @@ function renderAfQuestionDock(): void {
   const answeredCount = pq.questions.filter((_, idx) => (afQPicked.get(idx)?.size ?? 0) > 0).length;
   const multiMode = q.multi_select || total > 1;
   const allAnswered = answeredCount === total;
-  const tabs = total > 1
-    ? `<div class="af-q-tabs">${pq.questions.map((_, idx) => {
-        const ans = (afQPicked.get(idx)?.size ?? 0) > 0;
-        return `<button type="button" class="af-q-tab ${idx === afQStep ? 'active' : ''} ${ans ? 'answered' : ''}" data-q-tab="${idx}">Q${idx + 1}${ans ? ' ✓' : ''}</button>`;
-      }).join('')}</div>`
+  const progressPct = total > 1 ? Math.round(((answeredCount || (afQStep > 0 ? afQStep : 0.15)) / total) * 100) : 0;
+
+  const stepDots = total > 1
+    ? `<div class="af-q-steps" role="tablist" aria-label="Questions">
+        ${pq.questions.map((_, idx) => {
+          const ans = (afQPicked.get(idx)?.size ?? 0) > 0;
+          return `<button type="button" class="af-q-dot${idx === afQStep ? ' active' : ''}${ans ? ' answered' : ''}" data-q-tab="${idx}" role="tab" aria-selected="${idx === afQStep ? 'true' : 'false'}" aria-label="Question ${idx + 1}${ans ? ' (answered)' : ''}">${idx + 1}</button>`;
+        }).join('')}
+        <span class="af-q-counter">${afQStep + 1} / ${total}</span>
+      </div>`
     : '';
+
   const optsHtml = q.options.map((opt, idx) => {
     const isSel = picked.has(opt.label);
-    return `<button type="button" class="af-q-opt ${isSel ? 'selected' : ''}" data-q-opt="${idx}">
-      <span class="af-q-num">${q.multi_select ? (isSel ? '✓' : '') : idx + 1}</span>
+    return `<button type="button" class="af-q-opt${isSel ? ' selected' : ''}${q.multi_select ? ' is-multi' : ''}" data-q-opt="${idx}">
+      <span class="af-q-num" aria-hidden="true">${q.multi_select ? (isSel ? '✓' : '') : idx + 1}</span>
       <span class="af-q-main">
         <span class="af-q-label-row">
           <span class="af-q-label" dir="auto">${esc(opt.label)}</span>
@@ -2024,32 +2055,29 @@ function renderAfQuestionDock(): void {
       </span>
     </button>`;
   }).join('');
+
   const backBtn = total > 1 && afQStep > 0
-    ? '<button type="button" class="af-q-back" id="af-q-back">← Back</button>'
+    ? '<button type="button" class="af-q-link" id="af-q-back">← Back</button>'
     : '';
   const nextBtn = total > 1 && !allAnswered && afQStep < total - 1 && picked.size > 0
-    ? '<button type="button" class="btn primary small" id="af-q-next">Next →</button>'
+    ? '<button type="button" class="af-q-cta" id="af-q-next">Next →</button>'
     : '';
   const submitBtn = multiMode
-    ? `<button type="button" class="btn primary small" id="af-q-submit" ${allAnswered ? '' : 'disabled'}>${total > 1 ? (allAnswered ? `Confirm (${total})` : `Submit (${answeredCount}/${total})`) : 'Continue'}</button>`
+    ? `<button type="button" class="af-q-cta" id="af-q-submit" ${allAnswered ? '' : 'disabled'}>${total > 1 ? `Send (${answeredCount}/${total})` : 'Continue'}</button>`
     : '';
-  const hint = total > 1
-    ? `Step ${afQStep + 1} of ${total} · ${answeredCount}/${total} selected — ${q.multi_select ? 'select all that apply' : 'pick an option or type below'}`
-    : (q.multi_select ? 'Select one or more options, then continue' : 'Click an option or type your own answer below');
+
   dock.hidden = false;
   dock.innerHTML = `
+    ${total > 1 ? `<div class="af-q-progress" aria-hidden="true"><i style="width:${Math.max(8, Math.min(100, progressPct))}%"></i></div>` : ''}
     <div class="af-q-head">
-      <div>
-        <div class="af-q-title" dir="auto">${esc(q.question)}</div>
-        <div class="af-q-hint">${esc(hint)}</div>
-      </div>
-      ${tabs}
+      <div class="af-q-title" dir="auto">${esc(q.question)}</div>
+      ${stepDots}
     </div>
     <div class="af-q-options">${optsHtml}</div>
     <div class="af-q-foot">
       <div class="af-q-foot-left">
         ${backBtn}
-        <button type="button" class="af-q-other" id="af-q-other">Type a custom answer below…</button>
+        <button type="button" class="af-q-link is-custom" id="af-q-other">Write custom answer</button>
       </div>
       <div class="af-q-actions">
         ${nextBtn}
@@ -2428,19 +2456,58 @@ function buildAfOutgoingMessage(typed: string, attachments: AfAttachment[]): {te
   return {text: (header + blocks.join('')).slice(0, 23800), images};
 }
 
+const AF_SEND_ARROW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
+const AF_STOP_SQUARE_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4"/></svg>';
+
 function syncComposerState(): void {
   const inp = $<HTMLTextAreaElement>('#af-input');
   const send = $<HTMLButtonElement>('#af-send');
   const plus = document.getElementById('af-plus-btn') as HTMLButtonElement | null;
   const hasContent = Boolean(inp.value.trim()) || afAttachments.length > 0;
   inp.disabled = afBusy;
-  send.disabled = afBusy || afAttachingCount > 0 || !hasContent;
+  if (afBusy) {
+    send.type = 'button';
+    send.disabled = false;
+    send.classList.add('is-stop');
+    send.title = 'Stop response';
+    send.setAttribute('aria-label', 'Stop response');
+    if (send.dataset.mode !== 'stop') {
+      send.innerHTML = AF_STOP_SQUARE_SVG;
+      send.dataset.mode = 'stop';
+    }
+  } else {
+    send.type = 'submit';
+    send.disabled = afAttachingCount > 0 || !hasContent;
+    send.classList.remove('is-stop');
+    send.title = 'Send message';
+    send.setAttribute('aria-label', 'Send message');
+    if (send.dataset.mode !== 'send') {
+      send.innerHTML = AF_SEND_ARROW_SVG;
+      send.dataset.mode = 'send';
+    }
+  }
   if (plus) plus.disabled = afBusy;
-  inp.placeholder = afChat?.pending_question && !afBusy
-    ? 'Or type your custom answer here to reply directly to Agent Father…'
-    : 'Assign a task to Agent Father or type / for commands…';
+  inp.placeholder = afBusy
+    ? 'Agent Father is working… click ■ to stop'
+    : afChat?.pending_question
+      ? 'Or write your own answer…'
+      : 'Ask Agent Father or type / for commands…';
   inp.style.height = 'auto';
   inp.style.height = `${Math.min(Math.max(inp.scrollHeight, 50), 190)}px`;
+}
+
+function stopActiveAfTurn(): void {
+  if (!afBusy) return;
+  afTurnCancelled = true;
+  if (afTurnAbort) {
+    afTurnAbort.abort();
+    afTurnAbort = null;
+  }
+  stopAfReveal();
+  afBusy = false;
+  afChatNotice = 'Stopped — you can send a new message whenever you’re ready.';
+  renderAfChat();
+  $<HTMLTextAreaElement>('#af-input').focus();
 }
 
 // Magical progressive typewriter state for the newest Agent Father reply.
@@ -2551,6 +2618,7 @@ function renderAfChat(): void {
   $('#af-head-controls').hidden = currentView !== 'agentfather' || (!active && window.innerWidth > 900);
 
   if (active) {
+    const nearBottom = threadWrap.scrollHeight - threadWrap.scrollTop - threadWrap.clientHeight < 140;
     const msgs = visibleAfMessages(afChat);
     const streamingNow = afRevealKey !== null && afRevealKey.startsWith(`${afChat.id}:`);
     let html = msgs.map((m, i) => {
@@ -2561,26 +2629,45 @@ function renderAfChat(): void {
       if (isThisStreaming) {
         const partial = afRevealTokens(m.content).slice(0, afRevealPos).join('');
         return `<div class="af-msg assistant" data-af-streaming="1" title="Click to show full reply">
-          <div class="af-md is-streaming">${formatChatText(partial)}</div>
+          <div class="af-md is-streaming" dir="auto">${formatChatText(partial)}</div>
         </div>`;
       }
       return `<div class="af-msg assistant">
-        <div class="af-md">${formatChatText(m.content)}</div>
+        <div class="af-md" dir="auto">${formatChatText(m.content)}</div>
+        <div class="af-msg-actions">
+          <button type="button" class="af-msg-act" data-af-copy-idx="${i}" title="Copy reply" aria-label="Copy reply">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Copy</span>
+          </button>
+        </div>
       </div>`;
     }).join('');
     if (afChat.proposals.length && !(streamingNow && afRevealDeferredProposals)) {
       html += afChat.proposals.map(renderProposalCard).join('');
     }
     if (afBusy) {
-      const stepHint = afThinkingText && afThinkingText !== AF_DEFAULT_THINKING
-        ? `<span class="af-think-step">${esc(afThinkingText)}</span>`
-        : '';
-      html += `<div class="af-thinking-row" title="${esc(afThinkingText)}" aria-label="Thinking"><span>Thinking</span><span class="af-think-dots" aria-hidden="true"><i></i><i></i><i></i></span>${stepHint}</div>`;
+      const elapsedSec = afTurnStartedAt ? Math.max(0, Math.floor((Date.now() - afTurnStartedAt) / 1000)) : 0;
+      const stepLabel = afThinkingText && afThinkingText !== AF_DEFAULT_THINKING ? afThinkingText : 'Working';
+      html += `<div class="af-thinking-row" title="${esc(afThinkingText)}" aria-label="${esc(stepLabel)}">
+        <span class="af-think-orb" aria-hidden="true"></span>
+        <span class="af-think-label">${esc(stepLabel)}</span>
+        <span class="af-think-elapsed" id="af-think-elapsed">${elapsedSec > 0 ? `${elapsedSec}s` : ''}</span>
+      </div>`;
+    }
+    if (afChatNotice && !afBusy) {
+      html += `<p class="af-chat-notice">${esc(afChatNotice)}</p>`;
     }
     if (afChatError) {
       html += `<p class="error">${esc(afChatError)}</p>`;
     }
     body.innerHTML = html;
+    renderAfSessions();
+    renderAfQuestionDock();
+    syncComposerState();
+    if (afRevealKey === null && (nearBottom || afBusy)) {
+      threadWrap.scrollTop = threadWrap.scrollHeight;
+    }
+    return;
   } else {
     body.innerHTML = '';
   }
@@ -2588,9 +2675,6 @@ function renderAfChat(): void {
   renderAfSessions();
   renderAfQuestionDock();
   syncComposerState();
-  if (active && afRevealKey === null) {
-    threadWrap.scrollTop = threadWrap.scrollHeight;
-  }
 }
 
 const AF_BLUEPRINTS: Array<{title: string; desc: string; prompt: string}> = [
@@ -3319,7 +3403,12 @@ async function sendAfMessage(text: string, images: Array<{name: string; mime_typ
     ? `${clean}${clean ? '\n\n' : ''}[Attached image${images.length === 1 ? '' : 's'}: ${images.map((i) => i.name).join(', ')}]`
     : clean;
   afBusy = true;
+  afTurnCancelled = false;
+  afTurnStartedAt = Date.now();
+  afTurnAbort = new AbortController();
+  const activeAbort = afTurnAbort;
   afThinkingText = describeAfThinking();
+  afChatNotice = null;
   afChatError = null;
   const chatId = afChat.id;
   const prevAssistantCount = visibleAfMessages(afChat).filter((m) => m.role === 'assistant').length;
@@ -3327,28 +3416,27 @@ async function sendAfMessage(text: string, images: Array<{name: string; mime_typ
   afChat = {...afChat, messages: optimistic};
   renderAfChat();
   let newReplyToReveal: {index: number; content: string} | null = null;
+  const elapsedTimer = window.setInterval(() => {
+    if (!afBusy || afTurnCancelled) return;
+    const el = document.getElementById('af-think-elapsed');
+    if (el) {
+      const s = Math.max(1, Math.floor((Date.now() - afTurnStartedAt) / 1000));
+      el.textContent = `${s}s`;
+    }
+  }, 1000);
   const pollTimer = setInterval(() => {
-    if (!afBusy) return;
+    if (!afBusy || afTurnCancelled) return;
     void api<{agent_father?: {status_detail?: string}}>('/office?after=0&after_af=0')
       .then((snap) => {
-        if (!afBusy) return;
+        if (!afBusy || afTurnCancelled) return;
         const next = describeAfThinking(snap?.agent_father?.status_detail);
         if (next !== afThinkingText) {
           afThinkingText = next;
           const row = document.querySelector<HTMLElement>('.af-thinking-row');
           if (row) {
             row.title = next;
-            let stepEl = row.querySelector<HTMLElement>('.af-think-step');
-            if (next !== AF_DEFAULT_THINKING) {
-              if (!stepEl) {
-                stepEl = document.createElement('span');
-                stepEl.className = 'af-think-step';
-                row.appendChild(stepEl);
-              }
-              stepEl.textContent = next;
-            } else if (stepEl) {
-              stepEl.remove();
-            }
+            const lbl = row.querySelector<HTMLElement>('.af-think-label');
+            if (lbl) lbl.textContent = next !== AF_DEFAULT_THINKING ? next : 'Working';
           }
         }
       })
@@ -3360,7 +3448,9 @@ async function sendAfMessage(text: string, images: Array<{name: string; mime_typ
     const updated = await api<AfChat>(`/agent-father/chats/${chatId}/messages`, {
       method: 'POST',
       body: bodyPayload,
+      signal: activeAbort.signal,
     });
+    if (afTurnCancelled) return;
     setAfChat(updated);
     const vis = visibleAfMessages(updated);
     const lastAssistantIdx = vis.map((m, i) => (m.role === 'assistant' ? i : -1)).filter((i) => i >= 0).pop() ?? -1;
@@ -3371,15 +3461,19 @@ async function sendAfMessage(text: string, images: Array<{name: string; mime_typ
     afRuntime = await api<AfRuntimeStatus>('/agent-father/runtime').catch(() => afRuntime);
     void refresh();
   } catch (e) {
+    if (afTurnCancelled || (e as Error)?.name === 'AbortError') {
+      return;
+    }
     const recoverReply = isTransientNetworkError(e);
     let recovered = false;
     if (recoverReply) {
       // The browser connection dropped, but the server often keeps running the turn and saves the reply.
       // Poll briefly to recover the completed reply seamlessly instead of showing "Failed to fetch".
       const deadline = Date.now() + 120_000;
-      while (Date.now() < deadline && afChat?.id === chatId) {
+      while (Date.now() < deadline && afChat?.id === chatId && !afTurnCancelled) {
         try {
           const polled = await api<AfChat & {turn_active?: boolean}>(`/agent-father/chats/${chatId}`);
+          if (afTurnCancelled) return;
           setAfChat(polled);
           const vis = visibleAfMessages(polled);
           const lastAssistantIdx = vis.map((m, i) => (m.role === 'assistant' ? i : -1)).filter((i) => i >= 0).pop() ?? -1;
@@ -3399,7 +3493,7 @@ async function sendAfMessage(text: string, images: Array<{name: string; mime_typ
         await new Promise((res) => setTimeout(res, 2000));
       }
     }
-    if (!recovered) {
+    if (!recovered && !afTurnCancelled) {
       afChatError = recoverReply
         ? 'Connection was interrupted while waiting for Agent Father. Your message was sent — please refresh the chat in a moment or send it again.'
         : (e as Error).message;
@@ -3410,10 +3504,13 @@ async function sendAfMessage(text: string, images: Array<{name: string; mime_typ
       }
     }
   } finally {
+    window.clearInterval(elapsedTimer);
     clearInterval(pollTimer);
+    if (afTurnAbort === activeAbort) afTurnAbort = null;
     afBusy = false;
+    afTurnStartedAt = 0;
     afThinkingText = describeAfThinking();
-    if (newReplyToReveal && afChat && afChat.id === chatId) {
+    if (!afTurnCancelled && newReplyToReveal && afChat && afChat.id === chatId) {
       startAfReveal(chatId, newReplyToReveal.index, newReplyToReveal.content);
     }
     renderAfChat();
@@ -4318,6 +4415,25 @@ $('#af-question-dock').addEventListener('click', (e) => {
   }
   renderAfQuestionDock();
 });
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || afBusy) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+  if (document.querySelector('dialog[open]')) return;
+  const pq = afChat?.pending_question;
+  if (!pq || !pq.questions.length || currentView !== 'agentfather') return;
+  if (/^[1-5]$/.test(e.key)) {
+    const idx = Number(e.key) - 1;
+    const btn = document.querySelector<HTMLButtonElement>(`#af-question-dock [data-q-opt="${idx}"]`);
+    if (btn) {
+      e.preventDefault();
+      btn.click();
+    }
+  } else if (e.key === 'Escape') {
+    const inp = $<HTMLTextAreaElement>('#af-input');
+    if (inp) inp.focus();
+  }
+});
 $('#af-starter-grid').addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-starter]');
   const kind = btn?.dataset.starter;
@@ -4585,11 +4701,23 @@ $('#af-slash-menu').addEventListener('click', (e) => {
   if (cmd) applySlashCommand(cmd);
 });
 
+document.getElementById('af-send')?.addEventListener('click', (e) => {
+  if (afBusy) {
+    e.preventDefault();
+    e.stopPropagation();
+    stopActiveAfTurn();
+  }
+});
+
 $('#af-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  if (afBusy) {
+    stopActiveAfTurn();
+    return;
+  }
   const inp = $<HTMLTextAreaElement>('#af-input');
   const typed = inp.value.trim();
-  if ((!typed && afAttachments.length === 0) || afBusy || afAttachingCount > 0) return;
+  if ((!typed && afAttachments.length === 0) || afAttachingCount > 0) return;
   const outgoing = buildAfOutgoingMessage(typed, afAttachments);
   inp.value = '';
   afAttachments = [];
@@ -4664,6 +4792,25 @@ $('#af-input').addEventListener('keydown', (e) => {
 });
 $('#af-chat-body').addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
+  const copyBtn = el.closest<HTMLButtonElement>('[data-af-copy-idx]');
+  if (copyBtn && afChat) {
+    const idx = Number(copyBtn.dataset.afCopyIdx);
+    const msg = visibleAfMessages(afChat)[idx];
+    if (msg) {
+      void navigator.clipboard?.writeText(msg.content).then(() => {
+        const lbl = copyBtn.querySelector('span');
+        if (lbl) {
+          lbl.textContent = 'Copied';
+          copyBtn.classList.add('is-copied');
+          setTimeout(() => {
+            lbl.textContent = 'Copy';
+            copyBtn.classList.remove('is-copied');
+          }, 1500);
+        }
+      }).catch(() => undefined);
+    }
+    return;
+  }
   if (afRevealKey !== null && el.closest('[data-af-streaming="1"]') && !window.getSelection()?.toString()) {
     stopAfReveal();
     renderAfChat();
