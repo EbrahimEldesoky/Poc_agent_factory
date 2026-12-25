@@ -506,17 +506,10 @@ function renderSidebarUser(): void {
 function renderSidebarBadges(): void {
   const navCount = $('#nav-agents-count');
   const n = agents.length;
-  const activeCount = agents.filter((a) => a.state === 'active').length;
   navCount.textContent = String(n);
   navCount.hidden = n === 0;
   navCount.setAttribute('aria-label', `${n} ${n === 1 ? 'agent' : 'agents'} in workspace`);
   $('#nav-agents').dataset.tooltip = n > 0 ? `Agents (${n})` : 'Agents';
-  const statusSub = document.getElementById('side-status-sub');
-  if (statusSub) {
-    statusSub.textContent = n > 0
-      ? `${activeCount} active · ${n} total agent${n === 1 ? '' : 's'} · Hybrid RAG ready.`
-      : 'Hybrid RAG · Hermes runtime & live channels.';
-  }
 }
 
 function syncNavActiveState(el: HTMLElement, active: boolean): void {
@@ -2178,17 +2171,37 @@ function afChatHasActivity(chat: AfChat | null): boolean {
     || Boolean(afChatError);
 }
 
-// Local files attached to the current Agent Father draft message (extracted cleanly via /api/agent-father/extract).
+// Local files, pasted text snippets, and pasted/dropped images attached to the Agent Father composer.
 interface AfAttachment {
   id: string;
+  kind: 'file' | 'pasted' | 'image';
   name: string;
   filename: string;
   chars: number;
+  lines?: number;
   truncated: boolean;
   text: string;
+  mimeType?: string;
+  dataBase64?: string;
+  previewUrl?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
 }
+const AF_PASTE_TEXT_MIN_CHARS = 450;
+const AF_PASTE_TEXT_MIN_LINES = 8;
+const AF_MAX_IMAGES = 4;
+const AF_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 let afAttachments: AfAttachment[] = [];
 let afAttachingCount = 0;
+let afPasteSeq = 0;
+let afImageSeq = 0;
+
+function afFormatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
 
 function renderAfAttachTray(): void {
   const tray = document.getElementById('af-attach-tray');
@@ -2199,20 +2212,146 @@ function renderAfAttachTray(): void {
     return;
   }
   const chips = afAttachments.map((att) => {
-    const ext = (att.filename.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+    if (att.kind === 'image' && att.previewUrl) {
+      const dims = att.width && att.height ? `${att.width}×${att.height} · ` : '';
+      const meta = `${dims}${afFormatBytes(att.bytes ?? 0)}`;
+      return `<span class="af-attach-chip is-clickable" data-af-attach-preview="${esc(att.id)}" title="${esc(att.name)} — click to preview">
+        <img class="af-attach-thumb" src="${att.previewUrl}" alt="${esc(att.name)}">
+        <span class="af-attach-name">${esc(att.name)}</span>
+        <span class="af-attach-meta">${esc(meta)}</span>
+        <button type="button" class="af-attach-x" data-af-attach-rm="${esc(att.id)}" aria-label="Remove ${esc(att.name)}">✕</button>
+      </span>`;
+    }
+    const isPasted = att.kind === 'pasted';
+    const badge = isPasted ? 'PASTED' : (att.filename.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
     const sizeLbl = att.chars >= 1000 ? `${(att.chars / 1000).toFixed(1)}k chars` : `${att.chars} chars`;
-    return `<span class="af-attach-chip" title="${esc(att.filename)}${att.truncated ? ' (trimmed to fit turn)' : ''}">
-      <span class="af-attach-ext">${esc(ext)}</span>
+    const meta = isPasted && att.lines ? `${att.lines} lines · ${sizeLbl}` : sizeLbl;
+    return `<span class="af-attach-chip is-clickable" data-af-attach-preview="${esc(att.id)}" title="${esc(att.filename)}${att.truncated ? ' (trimmed to fit turn)' : ''} — click to preview">
+      <span class="af-attach-ext${isPasted ? ' is-pasted' : ''}">${esc(badge)}</span>
       <span class="af-attach-name">${esc(att.name)}</span>
-      <span class="af-attach-meta">${esc(sizeLbl)}${att.truncated ? ' · trim' : ''}</span>
+      <span class="af-attach-meta">${esc(meta)}${att.truncated ? ' · trim' : ''}</span>
       <button type="button" class="af-attach-x" data-af-attach-rm="${esc(att.id)}" aria-label="Remove ${esc(att.name)}">✕</button>
     </span>`;
   }).join('');
   const loading = afAttachingCount > 0
-    ? `<span class="af-attach-chip is-loading"><span class="ft-spin" aria-hidden="true"></span><span>Reading ${afAttachingCount} file${afAttachingCount === 1 ? '' : 's'}…</span></span>`
+    ? `<span class="af-attach-chip is-loading"><span class="ft-spin" aria-hidden="true"></span><span>Reading ${afAttachingCount} item${afAttachingCount === 1 ? '' : 's'}…</span></span>`
     : '';
   tray.innerHTML = chips + loading;
   tray.hidden = false;
+}
+
+function openAfAttachmentPreview(att: AfAttachment): void {
+  const existing = document.getElementById('af-attach-preview-dlg') as HTMLDialogElement | null;
+  existing?.remove();
+  const dlg = document.createElement('dialog');
+  dlg.id = 'af-attach-preview-dlg';
+  dlg.className = 'ft-doc-dialog';
+  const meta = att.kind === 'image'
+    ? `${att.width && att.height ? `${att.width}×${att.height} · ` : ''}${afFormatBytes(att.bytes ?? 0)}`
+    : `${att.lines ? `${att.lines} lines · ` : ''}${att.chars.toLocaleString()} chars`;
+  const body = att.kind === 'image' && att.previewUrl
+    ? `<img class="af-attach-preview-img" src="${att.previewUrl}" alt="${esc(att.name)}">`
+    : `<pre class="af-attach-preview-text">${esc(att.text)}</pre>`;
+  dlg.innerHTML = `<form method="dialog" class="ft-doc-dialog-form">
+    <div class="ft-doc-dialog-head">
+      <div><h3>${esc(att.name)}</h3><small class="muted">${esc(att.filename)} · ${esc(meta)}</small></div>
+      <button class="btn small" value="close" type="submit">Close</button>
+    </div>
+    <div class="af-attach-preview-body">${body}</div>
+  </form>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+}
+
+function afAddPastedText(raw: string): void {
+  const text = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = text.split('\n').length;
+  const firstLine = text.split('\n').map((l) => l.trim()).find((l) => l.length >= 3) ?? '';
+  const shortTitle = firstLine && firstLine.length <= 36 ? firstLine : `Pasted text #${++afPasteSeq}`;
+  const safeName = shortTitle.replace(/[^a-zA-Z0-9\u0600-\u06FF _.-]+/g, '').trim() || `pasted-${afPasteSeq}`;
+  const trimmed = text.length > 18000 ? text.slice(0, 18000) : text;
+  afAttachments.push({
+    id: `paste-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'pasted',
+    name: safeName,
+    filename: `${safeName.replace(/\s+/g, '-').toLowerCase().slice(0, 32) || 'pasted'}.txt`,
+    chars: text.length,
+    lines,
+    truncated: text.length > 18000,
+    text: trimmed,
+  });
+  renderAfAttachTray();
+  syncComposerState();
+}
+
+async function afPrepareImage(file: File): Promise<{mimeType: string; dataBase64: string; previewUrl: string; width: number; height: number; bytes: number}> {
+  const rawMime = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) ? file.type : 'image/png';
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(new Error('Could not read image'));
+    r.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Invalid image file'));
+    el.src = rawUrl;
+  });
+  const maxDim = 1600;
+  let w = img.naturalWidth || img.width;
+  let h = img.naturalHeight || img.height;
+  const needsResize = rawMime !== 'image/gif' && (w > maxDim || h > maxDim || file.size > 1.8 * 1024 * 1024);
+  if (!needsResize) {
+    const b64 = rawUrl.includes(',') ? rawUrl.slice(rawUrl.indexOf(',') + 1) : rawUrl;
+    return {mimeType: rawMime, dataBase64: b64, previewUrl: rawUrl, width: w, height: h, bytes: file.size};
+  }
+  const scale = Math.min(1, maxDim / Math.max(w, h));
+  w = Math.max(1, Math.round(w * scale));
+  h = Math.max(1, Math.round(h * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const b64 = rawUrl.includes(',') ? rawUrl.slice(rawUrl.indexOf(',') + 1) : rawUrl;
+    return {mimeType: rawMime, dataBase64: b64, previewUrl: rawUrl, width: w, height: h, bytes: file.size};
+  }
+  ctx.drawImage(img, 0, 0, w, h);
+  const outMime = rawMime === 'image/png' && file.size < 1.5 * 1024 * 1024 ? 'image/png' : 'image/jpeg';
+  const outUrl = canvas.toDataURL(outMime, 0.86);
+  const b64 = outUrl.slice(outUrl.indexOf(',') + 1);
+  const approxBytes = Math.round((b64.length * 3) / 4);
+  return {mimeType: outMime, dataBase64: b64, previewUrl: outUrl, width: w, height: h, bytes: approxBytes};
+}
+
+async function afAttachImage(file: File): Promise<void> {
+  const existingImages = afAttachments.filter((a) => a.kind === 'image').length;
+  if (existingImages >= AF_MAX_IMAGES) {
+    throw new Error(`You can attach up to ${AF_MAX_IMAGES} images per message.`);
+  }
+  const prepared = await afPrepareImage(file);
+  if (prepared.bytes > AF_MAX_IMAGE_BYTES) {
+    throw new Error(`${file.name || 'Image'}: larger than 4 MB after compression.`);
+  }
+  const ext = prepared.mimeType.split('/')[1] === 'jpeg' ? 'jpg' : prepared.mimeType.split('/')[1];
+  const label = file.name && file.name !== 'image.png' ? file.name : `Screenshot ${++afImageSeq}.${ext}`;
+  afAttachments.push({
+    id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'image',
+    name: label,
+    filename: label,
+    chars: 0,
+    truncated: false,
+    text: '',
+    mimeType: prepared.mimeType,
+    dataBase64: prepared.dataBase64,
+    previewUrl: prepared.previewUrl,
+    width: prepared.width,
+    height: prepared.height,
+    bytes: prepared.bytes,
+  });
 }
 
 async function afAttachFiles(fileList: FileList | File[]): Promise<void> {
@@ -2225,6 +2364,10 @@ async function afAttachFiles(fileList: FileList | File[]): Promise<void> {
   syncComposerState();
   for (const file of files) {
     try {
+      if (file.type.startsWith('image/')) {
+        await afAttachImage(file);
+        continue;
+      }
       if (file.size > maxBytes) {
         errors.push(`${file.name}: larger than ${Math.round(maxBytes / 1048576)} MB`);
         continue;
@@ -2236,6 +2379,7 @@ async function afAttachFiles(fileList: FileList | File[]): Promise<void> {
       );
       afAttachments.push({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: 'file',
         name: res.title || file.name,
         filename: res.filename || file.name,
         chars: res.chars,
@@ -2243,7 +2387,7 @@ async function afAttachFiles(fileList: FileList | File[]): Promise<void> {
         text: res.text,
       });
     } catch (err) {
-      errors.push(`${file.name}: ${(err as Error).message}`);
+      errors.push(`${file.name || 'Attachment'}: ${(err as Error).message}`);
     } finally {
       afAttachingCount = Math.max(0, afAttachingCount - 1);
       renderAfAttachTray();
@@ -2257,21 +2401,31 @@ async function afAttachFiles(fileList: FileList | File[]): Promise<void> {
   $<HTMLTextAreaElement>('#af-input').focus();
 }
 
-function buildAfOutgoingMessage(typed: string, attachments: AfAttachment[]): string {
-  if (!attachments.length) return typed;
+function buildAfOutgoingMessage(typed: string, attachments: AfAttachment[]): {text: string; images: Array<{name: string; mime_type: string; data_base64: string}>} {
+  const textItems = attachments.filter((a) => a.kind !== 'image');
+  const images = attachments
+    .filter((a) => a.kind === 'image' && a.dataBase64 && a.mimeType)
+    .map((a) => ({name: a.name, mime_type: a.mimeType!, data_base64: a.dataBase64!}));
+  if (!textItems.length) {
+    return {
+      text: typed || (images.length ? `Please review the attached image${images.length === 1 ? '' : 's'}.` : ''),
+      images,
+    };
+  }
   const totalBudget = 22500;
-  const header = typed || `Please review the attached file${attachments.length === 1 ? '' : 's'}.`;
+  const header = typed || `Please review the attached file${textItems.length === 1 ? '' : 's'}.`;
   let remaining = Math.max(500, totalBudget - header.length - 60);
   const blocks: string[] = [];
-  for (const att of attachments) {
+  for (const att of textItems) {
     if (remaining < 200) break;
     const perFile = Math.min(att.text.length, Math.max(200, Math.floor(remaining)));
     const snippet = att.text.slice(0, perFile);
-    const block = `\n\n[Attached file: ${att.filename || att.name}]\n${snippet}`;
+    const label = att.kind === 'pasted' ? 'Pasted text' : 'Attached file';
+    const block = `\n\n[${label}: ${att.filename || att.name}]\n${snippet}`;
     blocks.push(block);
     remaining -= block.length;
   }
-  return (header + blocks.join('')).slice(0, 23800);
+  return {text: (header + blocks.join('')).slice(0, 23800), images};
 }
 
 function syncComposerState(): void {
@@ -3156,17 +3310,20 @@ async function deleteAfChatById(targetId: string): Promise<void> {
   renderAfChat();
 }
 
-async function sendAfMessage(text: string): Promise<void> {
-  if (!afChat || afBusy || !text.trim()) return;
+async function sendAfMessage(text: string, images: Array<{name: string; mime_type: string; data_base64: string}> = []): Promise<void> {
+  if (!afChat || afBusy || (!text.trim() && images.length === 0)) return;
   stopAfReveal();
   closeTopAndComposerPopovers();
   const clean = text.trim();
+  const display = images.length
+    ? `${clean}${clean ? '\n\n' : ''}[Attached image${images.length === 1 ? '' : 's'}: ${images.map((i) => i.name).join(', ')}]`
+    : clean;
   afBusy = true;
   afThinkingText = describeAfThinking();
   afChatError = null;
   const chatId = afChat.id;
   const prevAssistantCount = visibleAfMessages(afChat).filter((m) => m.role === 'assistant').length;
-  const optimistic = [...afChat.messages, {role: 'user' as const, content: clean}];
+  const optimistic = [...afChat.messages, {role: 'user' as const, content: display}];
   afChat = {...afChat, messages: optimistic};
   renderAfChat();
   let newReplyToReveal: {index: number; content: string} | null = null;
@@ -3198,9 +3355,11 @@ async function sendAfMessage(text: string): Promise<void> {
       .catch(() => undefined);
   }, 1200);
   try {
+    const bodyPayload: Record<string, unknown> = {message: clean};
+    if (images.length > 0) bodyPayload.images = images;
     const updated = await api<AfChat>(`/agent-father/chats/${chatId}/messages`, {
       method: 'POST',
-      body: {message: clean},
+      body: bodyPayload,
     });
     setAfChat(updated);
     const vis = visibleAfMessages(updated);
@@ -4217,11 +4376,20 @@ document.getElementById('af-file-input')?.addEventListener('change', (e) => {
   }
 });
 document.getElementById('af-attach-tray')?.addEventListener('click', (e) => {
-  const rm = (e.target as HTMLElement).closest<HTMLElement>('[data-af-attach-rm]')?.dataset.afAttachRm;
-  if (!rm) return;
-  afAttachments = afAttachments.filter((a) => a.id !== rm);
-  renderAfAttachTray();
-  syncComposerState();
+  const el = e.target as HTMLElement;
+  const rm = el.closest<HTMLElement>('[data-af-attach-rm]')?.dataset.afAttachRm;
+  if (rm) {
+    e.stopPropagation();
+    afAttachments = afAttachments.filter((a) => a.id !== rm);
+    renderAfAttachTray();
+    syncComposerState();
+    return;
+  }
+  const prevId = el.closest<HTMLElement>('[data-af-attach-preview]')?.dataset.afAttachPreview;
+  if (prevId) {
+    const att = afAttachments.find((a) => a.id === prevId);
+    if (att) openAfAttachmentPreview(att);
+  }
 });
 const afComposerShell = document.querySelector<HTMLElement>('.af-composer-shell');
 if (afComposerShell) {
@@ -4427,7 +4595,34 @@ $('#af-form').addEventListener('submit', (e) => {
   afAttachments = [];
   renderAfAttachTray();
   syncComposerState();
-  void sendAfMessage(outgoing);
+  void sendAfMessage(outgoing.text, outgoing.images);
+});
+$('#af-input').addEventListener('paste', (e) => {
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const files: File[] = [];
+  if (cd.items) {
+    for (const item of Array.from(cd.items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+  }
+  if (!files.length && cd.files && cd.files.length > 0) {
+    files.push(...Array.from(cd.files));
+  }
+  if (files.length > 0) {
+    e.preventDefault();
+    void afAttachFiles(files);
+    return;
+  }
+  const pastedText = cd.getData('text/plain') || '';
+  const lineCount = pastedText.split(/\r\n|\r|\n/).length;
+  if (pastedText.length >= AF_PASTE_TEXT_MIN_CHARS || lineCount >= AF_PASTE_TEXT_MIN_LINES) {
+    e.preventDefault();
+    afAddPastedText(pastedText);
+  }
 });
 $('#af-input').addEventListener('input', () => {
   slashSelectedIdx = 0;
