@@ -250,13 +250,56 @@ function af_chat_delete(string $chatId, array $u): array
     return ['deleted' => true];
 }
 
+/** Cleans an AI-generated or heuristic chat title (single line, no quotes/markdown, max 60 chars). */
+function af_sanitize_chat_title(string $raw): string
+{
+    $t = trim(str_replace(["\r", "\n", "\t"], ' ', $raw));
+    $t = preg_replace('/^[#*_`"\'«»]+|[#*_`"\'«»]+$/u', '', $t) ?? $t;
+    $t = preg_replace('/\s+/u', ' ', trim($t)) ?? trim($t);
+    $t = preg_replace('/[.،,;؛:!؟?…]+$/u', '', $t) ?? $t;
+    $t = trim($t);
+    if ($t === '') {
+        return '';
+    }
+    if (mb_strlen($t, 'UTF-8') > 60) {
+        $slice = mb_substr($t, 0, 58, 'UTF-8');
+        $sp = mb_strrpos($slice, ' ', 0, 'UTF-8');
+        $t = trim($sp !== false && $sp >= 12 ? mb_substr($slice, 0, $sp, 'UTF-8') : $slice);
+    }
+    return $t;
+}
+
+/** True when a chat title is still default or just a greeting and should be replaced with a real topic title. */
+function af_is_placeholder_chat_title(string $title): bool
+{
+    $norm = mb_strtolower(trim($title), 'UTF-8');
+    if ($norm === '' || $norm === 'agent father' || $norm === 'new chat' || $norm === 'untitled') {
+        return true;
+    }
+    return (bool)preg_match('/^(hi|hello|hey|yo|hola|salut|bonjour|مرحبا|اهلا|أهلا|هلا|سلام|السلام عليكم|ازيك|إزيك|صباح الخير|مساء الخير)[!.\s]*$/u', $norm);
+}
+
+/** Builds a clean, ChatGPT/Claude-style concise fallback title (used instantly before set_chat_title updates it). */
 function af_chat_title_from_text(string $text): string
 {
-    $line = trim((string)preg_replace('/\s+/', ' ', $text));
-    if (mb_strlen($line) <= 48) {
-        return $line;
+    $line = trim((string)preg_replace('/\s+/u', ' ', $text));
+    if ($line === '' || af_is_placeholder_chat_title($line)) {
+        return 'New chat';
     }
-    return mb_substr($line, 0, 45) . '…';
+    // Strip verbose prompt openers and starter boilerplate so titles read cleanly.
+    $clean = preg_replace('/\[(?:Attached file|Pasted text|Attached image)s?:[^\]]*\]/iu', '', $line) ?? $line;
+    $clean = preg_replace('/^(please\s+|can you\s+|could you\s+|i want you to\s+|help me\s+|من فضلك\s+|لو سمحت\s+|ممكن\s+|عاوزك\s+|عايزك\s+|أريد\s+|اريد\s+)/iu', '', trim($clean)) ?? $clean;
+    $clean = preg_replace('/^(design a new ai agent( for our company)?|create a new ai agent( for)?|show all my current agents[^.]*|in \d+ (short |brief )?paragraphs?)/iu', '', trim($clean)) ?? $clean;
+    $clean = trim(ltrim($clean, ':-—·,، '));
+    if ($clean === '') {
+        $clean = $line;
+    }
+    $words = preg_split('/\s+/u', $clean, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    if (count($words) > 6) {
+        $clean = implode(' ', array_slice($words, 0, 6));
+    }
+    $title = af_sanitize_chat_title($clean);
+    return $title !== '' ? $title : 'New chat';
 }
 
 function af_chat_get_or_create(array $u): array
@@ -382,7 +425,9 @@ function af_chat_send_message(string $chatId, array $u, string $rawText, array $
         $storedText .= "\n\n[Attached image" . (count($images) === 1 ? '' : 's') . ": {$imgList}]";
     }
     $msgs[] = ['role' => 'user', 'content' => $storedText];
-    $nextTitle = $chat['title'] === 'Agent Father' ? af_chat_title_from_text($text) : $chat['title'];
+    $nextTitle = af_is_placeholder_chat_title((string)$chat['title']) ? af_chat_title_from_text($text) : $chat['title'];
+    $titleBeforeTurn = $nextTitle;
+    $proposalsBefore = count(q('SELECT id FROM agentfather_proposals WHERE chat_id=? AND tenant_id=?', $chat['id'], $u['tenant_id']));
     q(
         'UPDATE agentfather_chats SET title=?, messages=?::jsonb, pending_question=NULL, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
         $nextTitle,
@@ -431,8 +476,25 @@ function af_chat_send_message(string $chatId, array $u, string $rawText, array $
     }
     $freshMsgs[] = ['role' => 'assistant', 'content' => $reply];
 
+    // If the AI didn't call set_chat_title during the turn, promote a newly staged proposal title when available.
+    $finalTitle = (string)$fresh['title'];
+    if ($finalTitle === $titleBeforeTurn || af_is_placeholder_chat_title($finalTitle)) {
+        $newProposals = q(
+            'SELECT title FROM agentfather_proposals WHERE chat_id=? AND tenant_id=? ORDER BY created_at DESC LIMIT 1',
+            $chat['id'],
+            $u['tenant_id']
+        );
+        if (count($newProposals) > 0 && $proposalsBefore === 0) {
+            $cand = af_sanitize_chat_title((string)($newProposals[0]['title'] ?? ''));
+            if ($cand !== '') {
+                $finalTitle = $cand;
+            }
+        }
+    }
+
     q(
-        'UPDATE agentfather_chats SET messages=?::jsonb, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
+        'UPDATE agentfather_chats SET title=?, messages=?::jsonb, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
+        $finalTitle,
         json_encode($freshMsgs, JSON_UNESCAPED_UNICODE),
         $chat['id'],
         $u['tenant_id'],
@@ -765,6 +827,17 @@ function af_mcp_tools(): array
             ],
         ],
         [
+            'name' => 'set_chat_title',
+            'description' => 'Set a crisp, ChatGPT/Claude-style title (2-5 words, plain text, no quotes or trailing ellipsis, in the user language) for the current conversation in History. Call once on the first substantive user request (skip pure greetings like hi/hello).',
+            'inputSchema' => [
+                'type' => 'object',
+                'properties' => [
+                    'title' => ['type' => 'string', 'description' => 'Short 2-5 word conversation title in the user language'],
+                ],
+                'required' => ['title'],
+            ],
+        ],
+        [
             'name' => 'ask_user_question',
             'description' => 'Show 1-2 (max 3) crisp, domain-specific clarification questions with short clickable options (best Recommended choice first) in the UI dock above the input. Keep labels 2-5 words and descriptions a single short line (<= 12 words). Skip questioning and call propose_* directly when the request is already clear.',
             'inputSchema' => [
@@ -1076,6 +1149,20 @@ function mcp_call_tool(string $name, array $args, ?array $ctxOverride = null): a
                     . "agent's runtime needs its key in Model providers first (say so).",
                 'features' => feature_catalog(),
             ];
+
+        case 'set_chat_title':
+            $cleanTitle = af_sanitize_chat_title((string)($args['title'] ?? ''));
+            if (mb_strlen($cleanTitle, 'UTF-8') < 2) {
+                api_fail(422, 'Provide a short title (2-60 characters).');
+            }
+            q(
+                'UPDATE agentfather_chats SET title=?, updated_at=now() WHERE id=? AND tenant_id=? AND user_id=?',
+                $cleanTitle,
+                $ctx['chat_id'],
+                $ctx['tenant_id'],
+                $ctx['user_id']
+            );
+            return ['ok' => true, 'title' => $cleanTitle];
 
         case 'ask_user_question':
             $payload = validate_pending_questions($args['questions'] ?? null);

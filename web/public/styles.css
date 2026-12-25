@@ -282,18 +282,11 @@ a { color: var(--blue); }
   border-color: rgba(255, 255, 255, 0.08);
 }
 .side-chat-row.active {
-  background: rgba(217, 119, 6, 0.12);
-  border-color: rgba(217, 119, 6, 0.3);
+  background: #1d1d21;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 .side-chat-row.active::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 3px;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 999px;
-  background: var(--accent);
+  display: none;
 }
 
 .side-chat-btn {
@@ -303,14 +296,14 @@ a { color: var(--blue); }
   align-items: center;
   gap: 7px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   padding-block: 7px;
   padding-inline-start: 11px;
-  padding-inline-end: 32px;
+  padding-inline-end: 30px;
   text-align: start;
   font-size: 13px;
-  color: var(--text-soft);
+  color: #b4b4be;
   cursor: pointer;
 }
 .side-chat-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; color: #ffffff; }
@@ -1270,10 +1263,10 @@ code {
   overflow: auto;
 }
 
-/* Proposal Action Cards */
+/* Proposal Action Cards (clean black frame) */
 .af-proposal-card {
-  border: 1px solid rgba(91, 155, 248, 0.3);
-  background: #25262b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #09090b;
   border-radius: 14px;
   padding: 16px;
   display: flex;
@@ -1281,8 +1274,8 @@ code {
   gap: 10px;
   width: 100%;
 }
-.af-proposal-card.applied { border-color: rgba(74, 222, 128, 0.35); background: #212925; }
-.af-proposal-card.rejected { border-color: var(--border-subtle); background: #222224; opacity: 0.72; }
+.af-proposal-card.applied { border-color: rgba(74, 222, 128, 0.35); background: #090d0b; }
+.af-proposal-card.rejected { border-color: rgba(255, 255, 255, 0.08); background: #0a0a0c; opacity: 0.72; }
 .af-prop-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .af-prop-type {
   font-size: 11px;
@@ -1291,16 +1284,16 @@ code {
   letter-spacing: 0.05em;
   padding: 2px 9px;
   border-radius: 999px;
-  background: var(--blue-bg);
-  color: var(--blue);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e4e4e7;
 }
 .af-prop-type.delete { background: var(--red-bg); color: var(--red); }
 .af-prop-title { font-weight: 600; font-size: 15px; color: #f4f4f6; }
 .af-prop-summary { font-size: 13.5px; color: var(--text-soft); margin: 0; }
 .af-prop-details {
   font-size: 12.5px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
+  background: #121215;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   padding: 10px 12px;
   display: grid;
@@ -1839,19 +1832,15 @@ code {
   background: #2563eb;
   color: #ffffff;
   cursor: pointer;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
-  animation: afStopPulse 1.8s ease-in-out infinite;
+  box-shadow: none;
+  animation: none;
 }
 .comp-send-btn.is-stop:hover {
   background: #1d4ed8;
-  transform: scale(1.05);
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.32);
+  transform: none;
+  box-shadow: none;
 }
-.comp-send-btn.is-stop svg { width: 14px; height: 14px; }
-@keyframes afStopPulse {
-  0%, 100% { box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22); }
-  50% { box-shadow: 0 0 0 5px rgba(37, 99, 235, 0.36); }
-}
+.comp-send-btn.is-stop svg { width: 13px; height: 13px; }
 .comp-send-btn svg { width: 16px; height: 16px; display: block; }
 
 /* Popovers anchored above composer */
